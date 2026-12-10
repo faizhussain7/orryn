@@ -11,6 +11,7 @@ use crate::models::{
 };
 use crate::paths;
 use crate::storage;
+use crate::suggest::Starters;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppSettings {
@@ -114,6 +115,7 @@ pub struct OrrynState {
     pub settings: AppSettings,
     pub memories: Vec<MemoryItem>,
     pub sessions: Vec<ChatSession>,
+    pub starters: Vec<Starters>,
     pub model_status: HashMap<ModelId, ModelStatus>,
     pub downloads: HashMap<ModelId, DownloadProgress>,
     pub catalog: Vec<ModelInfo>,
@@ -158,7 +160,15 @@ impl OrrynState {
             &key,
         );
 
+        let starters = storage::load_vault::<Starters>(
+            &dir,
+            storage::STARTERS_ENC,
+            storage::STARTERS_PLAIN,
+            &key,
+        );
+
         let mut state = Self {
+            starters: starters.items,
             settings,
             storage_warning: memories.warning.or(sessions.warning),
             memories_locked: memories.locked,
@@ -191,6 +201,7 @@ impl OrrynState {
             settings: AppSettings::default(),
             memories: Vec::new(),
             sessions: Vec::new(),
+            starters: Vec::new(),
             model_status: HashMap::new(),
             downloads: HashMap::new(),
             catalog: fallback_catalog(&device),
@@ -280,7 +291,24 @@ impl OrrynState {
         saved
     }
 
+    pub fn save_starters(&mut self, starters: Starters) {
+        self.starters = vec![starters];
+        self.write_starters();
+    }
+
+    fn write_starters(&mut self) {
+        if !self.ephemeral {
+            let result = write_vault(false, storage::STARTERS_ENC, &self.starters);
+            self.note_save(&result);
+        }
+    }
+
     pub fn save_memories(&mut self) -> Result<(), String> {
+        if let Some(starters) = self.starters.first_mut() {
+            starters.made_at = 0;
+            starters.questions.clear();
+            self.write_starters();
+        }
         if self.ephemeral {
             return Ok(());
         }

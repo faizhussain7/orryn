@@ -91,3 +91,5 @@ icon!(
     "o-share",
     r#"<path d="M12 15V4M8 8l4-4 4 4M5 13v7h14v-7"/>"#
 );
+icon!(BACK, "o-back", r#"<path d="M15 5l-7 7 7 7"/>"#);
+icon!(NEXT, "o-next", r#"<path d="M9 5l7 7-7 7"/>"#);

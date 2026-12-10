@@ -234,6 +234,8 @@ public final class OrrynBridge {
             case "sms":
             case "smsto":
             case "mailto": action = Intent.ACTION_SENDTO; break;
+            case "http":
+            case "https": return OrrynBrowser.open(activity.get(), uri);
             default: action = Intent.ACTION_VIEW;
         }
         return start(new Intent(action, uri));

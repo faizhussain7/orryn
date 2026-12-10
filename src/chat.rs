@@ -1,6 +1,7 @@
 use crate::agent::{AgentStep, Progress, Request, StepKind, StepStatus, Turn, Wake};
 use crate::genui::UiBlock;
 use crate::llm::ChatMsg;
+use crate::reader;
 use crate::state::{ChatSession, OrrynState, SavedMessage, SharedState};
 use crate::tools;
 use crate::web;
@@ -182,9 +183,18 @@ impl Chat {
         let slash_tool = tools::parse_slash_tool(&prompt);
         let wants_image = web_on && slash_tool.is_none() && web::wants_image(&prompt);
         let image = wants_image.then(|| self.image_subject()).flatten();
-        let do_web =
-            (web_on && web::should_auto_search(&prompt) && slash_tool.is_none() && image.is_none())
-                || prompt.to_ascii_lowercase().starts_with("/web ");
+        let links = if web_on && slash_tool.is_none() {
+            reader::urls_in(&prompt)
+        } else {
+            Vec::new()
+        };
+        let do_web = (web_on
+            && web::should_auto_search(&prompt)
+            && slash_tool.is_none()
+            && image.is_none()
+            && links.is_empty())
+            || prompt.to_ascii_lowercase().starts_with("/web ");
+        let search_query = do_web.then(|| web::contextual_query(&prompt, self.previous_question()));
         let attachment = if slash_tool.is_none() {
             self.attachment.take()
         } else {
@@ -194,11 +204,7 @@ impl Chat {
         let first_step = if let Some(tool) = &slash_tool {
             AgentStep::running(StepKind::Tool, tool.step_label(), None)
         } else if do_web {
-            AgentStep::running(
-                StepKind::Web,
-                "Searching web…",
-                Some(web::normalize_query(&prompt)),
-            )
+            AgentStep::running(StepKind::Web, "Searching web…", search_query.clone())
         } else {
             AgentStep::running(
                 StepKind::Model,
@@ -225,7 +231,9 @@ impl Chat {
             memory_context,
             memory_count,
             slash_tool,
-            web: do_web,
+            web: search_query,
+            web_enabled: web_on,
+            links,
             device_tools,
             cards,
             image,
@@ -233,6 +241,15 @@ impl Chat {
         };
         self.turn = Some((reply_id, Turn::start(request, state.clone(), wake)));
         true
+    }
+
+    fn previous_question(&self) -> Option<&str> {
+        self.messages
+            .iter()
+            .rev()
+            .filter(|m| m.user)
+            .nth(1)
+            .map(|m| m.body.as_str())
     }
 
     fn image_subject(&self) -> Option<String> {
@@ -262,6 +279,7 @@ impl Chat {
     fn history(&self) -> Vec<ChatMsg> {
         self.messages
             .iter()
+            .filter(|m| m.user || (!m.body.trim().is_empty() && m.body != INTERRUPTED))
             .map(|m| {
                 if m.user {
                     ChatMsg::User(m.body.clone())

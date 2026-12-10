@@ -6,13 +6,14 @@ use rune_kit::{
 };
 
 use super::logo::{logo, mark};
+use super::surface;
 use super::theme::{Kind, Pal, button, chip, display, icon_button, label};
 use super::{App, COLUMN, Layout, SHORT, Sheet, Tab, cards, downloaded, icons};
 use crate::agent::{AgentStep, StepKind, StepStatus};
-use crate::chat::{INTERRUPTED, Message};
-use crate::compose::{Segment, compose, follow_ups};
+use crate::chat::Message;
 use crate::device::human_bytes;
-use crate::genui::{GenUiAction, UiBlock};
+use crate::genui::{GenUiAction, SuggestionChip, UiBlock};
+use crate::surface::{Part, split};
 
 fn greeting(hour: u32) -> &'static str {
     match hour {
@@ -118,6 +119,17 @@ fn welcome(app: &App, pal: &Pal, width: f32, layout: Layout) -> El {
                 .transition(arrive())
                 .on_press(move |app: &mut App, tx: &mut Tx| app.send(prompt.clone(), tx))
                 .child(label(question.clone(), 13.0, pal.text).min_w(0.0).wrap()),
+        );
+    }
+    if !questions.is_empty() && !app.suggest.thinking() {
+        ideas = ideas.child(
+            button(pal, "starter-refresh", "New ideas", Kind::Ghost).on_press(
+                |app: &mut App, tx: &mut Tx| {
+                    let wake = app.wake();
+                    app.suggest.refresh(&app.state, wake);
+                    app.tap(tx);
+                },
+            ),
         );
     }
     if app.suggest.thinking() && questions.len() < 4 {
@@ -274,34 +286,18 @@ fn bubble(app: &App, pal: &Pal, kit: &Kit, message: &Message, width: f32, last: 
         }
     }
     if !message.body.is_empty() {
-        match crate::genui::parse_structured_envelope(&message.body, message.id) {
-            Some((summary, blocks)) if !message.streaming => {
-                if !summary.is_empty() {
-                    reply = reply.child(markdown(kit, summary, &format!("{key}-sum")));
-                }
-                for (index, block) in blocks.iter().enumerate() {
-                    reply = reply.child(cards::block(
-                        app,
-                        pal,
-                        kit,
-                        block,
-                        &format!("{key}-s{index}"),
-                        width,
-                    ));
-                }
+        if app.state.read().settings.show_cards {
+            for (index, part) in split(&message.body).into_iter().enumerate() {
+                reply = reply.child(match part {
+                    Part::Markdown(text) => markdown(kit, text, &format!("{key}-md{index}")),
+                    Part::Surface(nodes) => {
+                        let scope = format!("{key}-ui{index}");
+                        surface::view(app, pal, kit, &nodes, &scope, width).transition(arrive())
+                    }
+                });
             }
-            _ if app.state.read().settings.show_cards => {
-                for (index, segment) in compose(&message.body, message.id).into_iter().enumerate() {
-                    reply = reply.child(match segment {
-                        Segment::Text(text) => markdown(kit, text, &format!("{key}-md{index}")),
-                        Segment::Block(block) => {
-                            let key = format!("{key}-gen{index}");
-                            cards::block(app, pal, kit, &block, &key, width).transition(arrive())
-                        }
-                    });
-                }
-            }
-            _ => reply = reply.child(markdown(kit, message.body.clone(), &format!("{key}-md"))),
+        } else {
+            reply = reply.child(markdown(kit, message.body.clone(), &format!("{key}-md")));
         }
     }
 
@@ -351,17 +347,23 @@ fn bubble(app: &App, pal: &Pal, kit: &Kit, message: &Message, width: f32, last: 
             );
         }
         reply = reply.child(actions);
-        if last
-            && app.state.read().settings.show_cards
-            && !message.body.is_empty()
-            && message.body != INTERRUPTED
-        {
-            let segments = compose(&message.body, message.id);
-            let next = UiBlock::Suggestions {
-                items: follow_ups(&message.body, &segments, message.id),
-            };
-            let key = format!("{key}-next");
-            reply = reply.child(cards::block(app, pal, kit, &next, &key, width));
+        if last && app.state.read().settings.show_cards {
+            let items: Vec<SuggestionChip> = app
+                .follow
+                .questions(&app.chat.session_id, id)
+                .into_iter()
+                .enumerate()
+                .map(|(i, question)| SuggestionChip {
+                    id: format!("next-{id}-{i}"),
+                    label: question.clone(),
+                    prompt: question,
+                })
+                .collect();
+            if !items.is_empty() {
+                let next = UiBlock::Suggestions { items };
+                let key = format!("{key}-next");
+                reply = reply.child(cards::block(app, pal, kit, &next, &key, width));
+            }
         }
     }
     reply

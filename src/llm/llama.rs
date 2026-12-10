@@ -17,7 +17,12 @@ use serde_json::{Map, Value, json};
 
 use super::{ChatMsg, GenerationStats, InferenceEngine};
 
-const N_CTX: u32 = 4096;
+const N_CTX: u32 = if cfg!(target_os = "android") {
+    6144
+} else {
+    8192
+};
+const REPLY_RESERVE: usize = 1024;
 const N_BATCH: usize = 512;
 const N_UBATCH: u32 = 256;
 
@@ -195,7 +200,7 @@ impl LlamaEngine {
     ) -> (String, bool) {
         let mut system_parts: Vec<String> = Vec::new();
         if !memory_context.trim().is_empty() {
-            system_parts.push(format!("Context:\n{}", memory_context.trim()));
+            system_parts.push(memory_context.trim().to_string());
         }
         let system_text = system_parts.join("\n\n");
 
@@ -391,22 +396,38 @@ impl InferenceEngine for LlamaEngine {
         let rt = ensure_runtime(&mut guard, &self.path)?;
         let model: &LlamaModel = unsafe { &*rt.model };
 
-        let (prompt, add_bos) = Self::render_prompt(rt, model, messages, tools, memory_context);
+        let vocab = model.vocab();
+        let max_prompt = (N_CTX as usize).saturating_sub(REPLY_RESERVE);
+        let mut first = 0;
+        let tokens = loop {
+            let (prompt, add_bos) =
+                Self::render_prompt(rt, model, &messages[first..], tools, memory_context);
+            let mut tokens = vocab.tokenize(prompt.as_bytes(), add_bos, true);
+            if tokens.len() <= max_prompt {
+                break tokens;
+            }
+            let later = messages
+                .iter()
+                .enumerate()
+                .skip(first + 1)
+                .find(|(_, m)| matches!(m, ChatMsg::User(_)));
+            match later {
+                Some((index, _)) => first = index,
+                None => {
+                    let tail = tokens.split_off(tokens.len() - max_prompt * 2 / 3);
+                    tokens.truncate(max_prompt / 3);
+                    tokens.extend(tail);
+                    break tokens;
+                }
+            }
+        };
+        if tokens.is_empty() {
+            return Err("Prompt tokenized to 0 tokens".into());
+        }
         let ctx = rt
             .ctx
             .as_mut()
             .ok_or_else(|| "Inference context missing".to_string())?;
-        let vocab = model.vocab();
-        let mut tokens = vocab.tokenize(prompt.as_bytes(), add_bos, true);
-        if tokens.is_empty() {
-            return Err("Prompt tokenized to 0 tokens".into());
-        }
-
-        let max_prompt = (N_CTX as usize).saturating_sub(512).max(256);
-        if tokens.len() > max_prompt {
-            let keep_from = tokens.len() - max_prompt;
-            tokens = tokens.split_off(keep_from);
-        }
 
         let mut lcp = 0usize;
         let max_cmp = rt.cached_tokens.len().min(tokens.len().saturating_sub(1));

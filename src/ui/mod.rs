@@ -7,7 +7,9 @@ mod models;
 mod palette;
 mod scenes;
 mod settings;
+mod surface;
 mod theme;
+mod viewer;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -29,7 +31,7 @@ use crate::genui::GenUiAction;
 use crate::library::Library;
 use crate::models::{ModelInfo, ModelStatus};
 use crate::state::{OrrynState, SharedState, shared_state};
-use crate::suggest::Suggestions;
+use crate::suggest::{FollowUps, Suggestions};
 use crate::tools::{self, DevicePerm};
 use theme::{Kind, Pal, button, display, label, strong};
 
@@ -117,11 +119,17 @@ pub struct App {
     pictures: Mutex<HashMap<String, Image>>,
     settled: bool,
     pub suggest: Suggestions,
+    pub follow: FollowUps,
+    pub viewer: Option<viewer::Viewer>,
+    pub zoom: rune_kit::ImageZoom,
     system_dark: AtomicBool,
     bars: AtomicU8,
     tool_cache: Mutex<HashMap<String, bool>>,
     pub checked: HashSet<String>,
     pub picks: HashMap<String, usize>,
+    pub values: HashMap<String, String>,
+    pub fields: HashMap<String, TextEdit>,
+    blank: TextEdit,
     pub sheet: Option<Sheet>,
     pub toast: Option<(String, Instant)>,
     pub copied: Option<(u64, Instant)>,
@@ -155,11 +163,17 @@ impl App {
             pictures: Mutex::default(),
             settled: false,
             suggest: Suggestions::default(),
+            follow: FollowUps::default(),
+            viewer: None,
+            zoom: rune_kit::ImageZoom::new(),
             system_dark: AtomicBool::new(true),
             bars: AtomicU8::new(0),
             tool_cache: Mutex::default(),
             checked: HashSet::new(),
             picks: HashMap::new(),
+            values: HashMap::new(),
+            fields: HashMap::new(),
+            blank: TextEdit::new(""),
             sheet: None,
             toast: None,
             copied: None,
@@ -364,10 +378,15 @@ impl App {
     }
 
     pub fn send(&mut self, prompt: String, tx: &mut Tx) {
-        if !self.state.read().settings.web_search && crate::web::wants_image(&prompt) {
-            self.say("Turn on Web search in Settings to see pictures", tx);
+        if !self.state.read().settings.web_search {
+            if crate::web::wants_image(&prompt) {
+                self.say("Turn on Web search in Settings to see pictures", tx);
+            } else if !crate::reader::urls_in(&prompt).is_empty() {
+                self.say("Turn on Web search in Settings to read links", tx);
+            }
         }
         self.suggest.stop();
+        self.follow.stop();
         let wake = self.wake();
         if self.chat.send(&prompt, &self.state, wake) {
             self.tap(tx);
@@ -388,17 +407,23 @@ impl App {
     }
 
     pub fn new_chat(&mut self, tx: &mut Tx) {
+        self.follow.stop();
         self.chat.new_session(&self.state);
         self.checked.clear();
         self.picks.clear();
+        self.values.clear();
+        self.fields.clear();
         self.go(Tab::Chat, tx);
         tx.request_poll();
     }
 
     pub fn open_session(&mut self, id: &str, tx: &mut Tx) {
+        self.follow.stop();
         self.chat.open_session(id, &self.state);
         self.checked.clear();
         self.picks.clear();
+        self.values.clear();
+        self.fields.clear();
         self.go(Tab::Chat, tx);
         tx.scroll_to_bottom("transcript");
     }
@@ -482,6 +507,16 @@ impl App {
                 }
             }
             GenUiAction::SendPrompt(prompt) => self.send(prompt, tx),
+            GenUiAction::SetValue(key, value) => {
+                self.fields.remove(&key);
+                self.values.insert(key, value);
+                self.tap(tx);
+            }
+            GenUiAction::ViewPictures(items, at) => {
+                self.zoom.reset();
+                self.viewer = Some(viewer::Viewer { items, at });
+                tx.blur();
+            }
             GenUiAction::OpenUrl(url) => match tools::open_url(&url) {
                 Ok(message) => self.say(message, tx),
                 Err(_) => {
@@ -528,6 +563,27 @@ impl App {
         }
     }
 
+    fn suggest_follow_ups(&mut self) {
+        if !self.state.read().settings.show_cards {
+            return;
+        }
+        let mut latest = self.chat.messages.iter().rev();
+        let (Some(reply), Some(question)) = (latest.next(), latest.find(|m| m.user)) else {
+            return;
+        };
+        if reply.user || reply.speed_tag.is_none() {
+            return;
+        }
+        let wake = self.wake();
+        self.follow.start(
+            (&self.chat.session_id, reply.id),
+            &question.body,
+            &reply.body,
+            &self.state,
+            wake,
+        );
+    }
+
     fn poll(&mut self, tx: &mut Tx) -> bool {
         if !self.settled && !self.frozen {
             self.settled = true;
@@ -539,6 +595,11 @@ impl App {
         changed |= self.math.changed();
         if streaming && !self.chat.pending() {
             tx.haptic(Haptic::Notify(rune::HapticOutcome::Success));
+            self.suggest_follow_ups();
+        }
+        changed |= self.follow.changed();
+        if self.zoom.gliding() {
+            changed |= self.zoom.poll(tx.clock(), tx);
         }
 
         let was_downloading = self.library.downloading().is_some();
@@ -598,7 +659,10 @@ impl App {
     fn key(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
         match event.key {
             Key::Escape => {
-                if self.menu.take().is_some() || self.sheet.take().is_some() {
+                if self.viewer.take().is_some()
+                    || self.menu.take().is_some()
+                    || self.sheet.take().is_some()
+                {
                     true
                 } else if self.tab != Tab::Chat {
                     self.go(Tab::Chat, tx);
@@ -807,6 +871,13 @@ fn view(app: &App, cx: &mut Cx<App>) -> El {
     let mut layer = Vec::new();
     let shell = chat::message_menu(app, &kit, shell, &mut layer);
     sheets(app, &pal, &kit, layout, &mut layer);
+    layer.extend(viewer::view(
+        app,
+        &pal,
+        &kit,
+        [width, height],
+        [top, right, bottom, left],
+    ));
     if app.dropping {
         layer.push(
             col()
