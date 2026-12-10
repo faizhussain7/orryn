@@ -241,11 +241,7 @@ pub fn block(app: &App, pal: &Pal, kit: &Kit, block: &UiBlock, key: &str, width:
                     GenUiAction::SelectTab(sort_key.clone(), next),
                 ));
             }
-            let mut table = col()
-                .key(format!("{key}-grid"))
-                .w_full()
-                .scroll_x()
-                .child(head);
+            let mut table = col().child(head);
             for cells in shown {
                 let mut line = row().gap(0.0);
                 for index in 0..columns {
@@ -257,7 +253,13 @@ pub fn block(app: &App, pal: &Pal, kit: &Kit, block: &UiBlock, key: &str, width:
             let mut copy = vec![headers.join(" | ")];
             copy.extend(rows.iter().map(|r| r.join(" | ")));
             card.child(header(pal, title, Some(format!("{} rows", rows.len()))))
-                .child(table)
+                .child(
+                    row()
+                        .key(format!("{key}-grid"))
+                        .w_full()
+                        .scroll_x()
+                        .child(table),
+                )
                 .child(act(
                     button(pal, format!("{key}-copy"), "Copy table", Kind::Ghost),
                     GenUiAction::CopyText(copy.join("\n")),
