@@ -1,49 +1,119 @@
 <p align="center">
-  <img src="assets/orryn-logo.svg" width="120" alt="Orryn logo">
+  <img src="docs/media/banner.png" alt="Orryn: a private AI companion that runs the model on your own device. Android, macOS and Windows." width="100%">
 </p>
-
-<h1 align="center">Orryn</h1>
 
 <p align="center">
-  A private AI companion that runs the model on your own phone or computer.<br>
-  Android, macOS and Windows, from one Rust codebase.
+  <a href="LICENSE"><img src="https://img.shields.io/badge/code-MIT-E5A446?style=flat-square&labelColor=101011" alt="MIT license"></a>
+  <img src="https://img.shields.io/badge/runs_on-Android_%7C_macOS_%7C_Windows-E5A446?style=flat-square&labelColor=101011" alt="Runs on Android, macOS and Windows">
+  <img src="https://img.shields.io/badge/built_in-Rust-E5A446?style=flat-square&labelColor=101011" alt="Built in Rust">
 </p>
 
-## What it does
+<p align="center">
+  Orryn is a chat companion for people who would rather not send their thoughts to a server.<br>
+  Download an open model once, and replies are written on your own phone or computer. No account.
+</p>
 
-- **Offline chat** with GGUF models through llama.cpp. After the model is downloaded, replies are generated on the device.
-- **Model library** from Hugging Face, filtered to what fits your hardware, with each maker's logo, license, context length, downloads and likes.
-- **Memory vault** for facts you want every reply to know, encrypted on disk.
-- **Device tools** such as status, calendar, contacts and sharing on Android.
-- **Web lookups and pictures** only when you switch Web on.
-- **Rich replies**: Markdown, code highlighting, math, diagrams, charts and checklists.
-- **Command palette** (Cmd/Ctrl+K), chat history, message menus and swipe actions.
-- **Desktop extras**: tray icon, Cmd/Ctrl+Shift+Space to bring Orryn forward, native menus and drag-and-drop text files.
+<p align="center">
+  <a href="docs/media/orryn-launch.mp4">
+    <img src="docs/media/preview.webp" alt="Preview of the Orryn launch film: a question typed on a phone, a reply building into a timeline, tables and charts, and the app on phone and desktop." width="860">
+  </a>
+  <br>
+  <a href="docs/media/orryn-launch.mp4"><b>Watch the 45 second film</b></a>
+</p>
 
-The interface is built with [Rune](https://github.com/anomalyco/rune), a GPU UI framework for Rust, and adapts to portrait, landscape and desktop windows.
+## Replies that take shape
 
-## Build
+The model can answer with a timeline, table, chart, checklist, code block, diagram or math, drawn as part of the reply instead of pasted in as plain text.
 
-You need [rustup](https://rustup.rs) (the toolchain is pinned in `rust-toolchain.toml`) and CMake for llama.cpp.
+<table>
+  <tr>
+    <td width="33%" valign="top"><img src="docs/media/chat.png" alt="A reply laid out as a four step weekly timeline"></td>
+    <td width="33%" valign="top"><img src="docs/media/cards.png" alt="A reply with a bar chart of study hours and a checklist"></td>
+    <td width="33%" valign="top"><img src="docs/media/table.png" alt="A reply comparing three coffee brewing methods in a table"></td>
+  </tr>
+  <tr>
+    <td align="center">Plan</td>
+    <td align="center">Review</td>
+    <td align="center">Compare</td>
+  </tr>
+</table>
 
-### macOS
+## Yours, and kept that way
+
+<table>
+  <tr>
+    <td width="33%" valign="top"><img src="docs/media/memory.png" alt="The memory vault with three saved facts"></td>
+    <td width="33%" valign="top"><img src="docs/media/models.png" alt="The model library showing which models run well on this phone"></td>
+    <td width="33%" valign="top"><img src="docs/media/browser.png" alt="The built-in browser's start page with bookmarks and history"></td>
+  </tr>
+  <tr>
+    <td valign="top"><b>Memory vault.</b> Save what every reply should know. Encrypted on disk.</td>
+    <td valign="top"><b>Model library.</b> GGUF models from Hugging Face, marked by what your hardware can run.</td>
+    <td valign="top"><b>Built-in browser.</b> Links open in Orryn, with tabs, bookmarks, a private window and tracker blocking.</td>
+  </tr>
+</table>
+
+## On the desktop too
+
+<p align="center">
+  <img src="docs/media/desktop.png" alt="Orryn on macOS with a sidebar, recent chats and a timeline reply" width="860">
+</p>
+
+One interface adapts to portrait, landscape and desktop windows, in dark or light. Desktop builds add a tray icon, <kbd>Cmd/Ctrl</kbd> <kbd>Shift</kbd> <kbd>Space</kbd> to bring Orryn forward, native menus and drag-and-drop text files. <kbd>Cmd/Ctrl</kbd> <kbd>K</kbd> opens the command palette.
+
+<sub>Screenshots and film show the real interface filled with sample data. The replies in them are examples, not captured model output.</sub>
+
+## Also in the box
+
+- **Offline chat** through llama.cpp once a model is downloaded.
+- **Replies that keep going** on Android when you leave the app.
+- **Web lookups, page reading and image search**, off until you switch Web on.
+- **Device tools** on Android: status, calendar, contacts and sharing.
+
+## Privacy
+
+| | |
+|---|---|
+| **Where replies are made** | On your device |
+| **Chats and memories** | Encrypted with ChaCha20-Poly1305 |
+| **Vault key** | Protected by Android Keystore, macOS Keychain or Windows Credential Manager |
+| **Downloaded models** | Checked against their published SHA-256 |
+| **When it goes online** | Listing and downloading models from Hugging Face, and the web features you turn on |
+
+Details and limits are in [SECURITY.md](SECURITY.md).
+
+## Get started
+
+There are no prebuilt releases yet, so you build it from source. You need [rustup](https://rustup.rs) (the toolchain is pinned in [rust-toolchain.toml](rust-toolchain.toml)) and CMake for llama.cpp.
 
 ```bash
+git clone https://github.com/faizhussain7/orryn.git
+cd orryn
 cargo run --release
+```
+
+<details>
+<summary><b>macOS app bundle</b></summary>
+
+```bash
 scripts/bundle-macos.sh
 ```
 
-The second command writes `dist/Orryn.app`, signed ad hoc for local use.
+Writes `dist/Orryn.app`, signed ad hoc for local use.
+</details>
 
-### Windows
+<details>
+<summary><b>Windows</b></summary>
 
 Install the Visual Studio C++ build tools, CMake and LLVM, then:
 
 ```powershell
 cargo run --release
 ```
+</details>
 
-### Android
+<details>
+<summary><b>Android</b></summary>
 
 You need the Android SDK, NDK `28.2.13676358`, JDK 17 and `cargo install cargo-ndk --locked`.
 
@@ -54,33 +124,41 @@ cd android/gradle && ./gradlew installDebug
 ```
 
 Only `arm64-v8a` is built.
+</details>
 
-### Built-in browser
+<details>
+<summary><b>The built-in browser</b></summary>
 
-Links open in Orryn's own browser, in [browser/](browser/), built on the [Servo](https://servo.org) engine written in Rust. It has tabs, bookmarks, history and settings. Servo does not yet handle every site, and videos on sites such as YouTube do not play.
-
-It is a separate crate with a long first build. `scripts/bundle-macos.sh` and `scripts/package-android-libs.sh` include it unless `ORRYN_SKIP_BROWSER=1` is set. For `cargo run`, build it once into the same folder:
+It lives in [browser/](browser/) and is built on the [Servo](https://servo.org) engine. It is a separate crate with a long first build. `scripts/bundle-macos.sh` and `scripts/package-android-libs.sh` include it unless `ORRYN_SKIP_BROWSER=1` is set. For `cargo run`, build it once into the same folder:
 
 ```bash
 cargo build --release --manifest-path browser/Cargo.toml --target-dir target
 ```
 
-Without it, links open in your system browser. On Android it needs Android 12 or later.
+Without it, links open in your system browser.
+</details>
 
-### Without a model engine
+<details>
+<summary><b>Faster interface work</b></summary>
 
-`--no-default-features` skips llama.cpp, which makes interface work much faster to compile:
+`--no-default-features` skips llama.cpp, which compiles much faster:
 
 ```bash
 cargo run --no-default-features
 cargo test --no-default-features
 ```
+</details>
 
-## Network use
+## Known limits
 
-Orryn goes online to list and download models and show their details from Hugging Face, and for the web features you turn on. See [SECURITY.md](SECURITY.md).
+- Reply speed and quality depend on the model you pick and the device it runs on.
+- The browser needs Android 12 or later.
+- Servo does not handle every site yet. Videos on sites such as YouTube do not play, and file uploads and downloads are not supported.
+- The browser has not been built on Windows yet.
 
-## License
+## Contributing and license
+
+Start with [CONTRIBUTING.md](CONTRIBUTING.md). The interface is built with [Rune](https://github.com/anomalyco/rune), a GPU UI framework for Rust.
 
 Code is [MIT](LICENSE). The Orryn name, logo and icons are reserved; see [NOTICE](NOTICE). Bundled and linked components are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
