@@ -101,7 +101,9 @@ Details and limits are in [SECURITY.md](SECURITY.md).
 
 ## Get started
 
-There are no prebuilt releases yet, so you build it from source. You need [rustup](https://rustup.rs) (the toolchain is pinned in [rust-toolchain.toml](rust-toolchain.toml)) and CMake for llama.cpp.
+**[Download Orryn](https://github.com/faizhussain7/orryn/releases)** for Android 12 or later (64-bit ARM) or 64-bit Windows. These are early builds, and the desktop one is not code signed.
+
+To build from source instead, you need [rustup](https://rustup.rs) (the toolchain is pinned in [rust-toolchain.toml](rust-toolchain.toml)) and CMake for llama.cpp.
 
 ```bash
 git clone https://github.com/faizhussain7/orryn.git
@@ -169,9 +171,9 @@ cargo test --no-default-features
 ## Known limits
 
 - Reply speed and quality depend on the model you pick and the device it runs on.
-- The browser needs Android 12 or later.
+- Android needs version 12 or later, and running a model needs a processor with dot-product instructions.
 - Servo does not handle every site yet. Videos on sites such as YouTube do not play, and file uploads and downloads are not supported.
-- The browser has not been built on Windows yet.
+- The Windows build compiles but has not been tried on a Windows PC yet.
 
 ## Contributing and license
 
