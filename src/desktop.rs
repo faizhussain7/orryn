@@ -79,11 +79,19 @@ pub fn run() {
         item("Settings", "View", "mod+4", |app, tx| {
             app.go(Tab::Settings, tx)
         }),
+        item("Settings…", "File", "mod+comma", |app, tx| {
+            app.go(Tab::Settings, tx)
+        }),
+        item("Check for Updates…", "Help", "", |app, tx| {
+            app.check_updates(tx)
+        }),
     ];
     let app = menus
         .into_iter()
         .fold(
-            rune::App::new(ui::spec()).standard_menus(),
+            rune::App::new(ui::spec())
+                .titlebar(rune::Titlebar::new(ui::TITLE_BAR))
+                .standard_menus(),
             rune::App::menu_item,
         )
         .global_shortcut(SUMMON, |app, tx| {

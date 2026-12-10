@@ -78,7 +78,7 @@ Your messages go to the model without a built-in system prompt. Saved memories a
   <img src="docs/media/desktop.png" alt="Orryn on macOS with a sidebar, recent chats and a timeline reply" width="860">
 </p>
 
-One interface adapts to portrait, landscape and desktop windows, in dark or light. Desktop builds add a tray icon, <kbd>Cmd/Ctrl</kbd> <kbd>Shift</kbd> <kbd>Space</kbd> to bring Orryn forward, native menus and drag-and-drop text files. <kbd>Cmd/Ctrl</kbd> <kbd>K</kbd> opens the command palette.
+One interface adapts to portrait, landscape and desktop windows, in dark or light. Desktop builds add a title bar drawn into the window, a launch screen, a tray icon, <kbd>Cmd/Ctrl</kbd> <kbd>Shift</kbd> <kbd>Space</kbd> to bring Orryn forward, native menus, opening at login, in-app updates and drag-and-drop text files. <kbd>Cmd/Ctrl</kbd> <kbd>K</kbd> opens the command palette.
 
 <sub>Screenshots and film show the real interface filled with sample data. The replies in them are examples, not captured model output. Film music is from Mixkit under the <a href="https://mixkit.co/license/">Mixkit Stock Music Free License</a> and is not covered by this repository's MIT license.</sub>
 
@@ -97,13 +97,15 @@ One interface adapts to portrait, landscape and desktop windows, in dark or ligh
 | **Chats and memories** | Encrypted with ChaCha20-Poly1305 |
 | **Vault key** | Protected by Android Keystore, macOS Keychain or Windows Credential Manager |
 | **Downloaded models** | Checked against their published SHA-256 |
-| **When it goes online** | Listing and downloading models from Hugging Face, and the web features you turn on |
+| **When it goes online** | Listing and downloading models from Hugging Face, the web features you turn on and, on macOS and Windows, an update check on GitHub at launch that you can turn off |
 
 Details and limits are in [SECURITY.md](SECURITY.md).
 
 ## Get started
 
 **[Download Orryn](https://github.com/faizhussain7/orryn/releases)** for Android 12 or later (64-bit ARM), Apple silicon Macs or 64-bit Windows. These are early builds, and the desktop ones are not signed with a developer certificate.
+
+From 0.7.0 the Mac and Windows apps update themselves: **Settings > Startup and updates** checks GitHub, downloads the new version, checks its SHA-256 and restarts.
 
 The Mac app is not notarized yet, so macOS blocks it the first time. Drag Orryn to Applications, open it once and choose **Done**, then go to **System Settings > Privacy & Security** and click **Open Anyway**.
 

@@ -1,3 +1,5 @@
+use std::sync::atomic::Ordering;
+
 use rune::{El, ScrollSpec, Tx, col, el, icon, row};
 use rune_kit::{Kit, Switch};
 
@@ -8,6 +10,7 @@ use super::{App, COLUMN, Layout, MOBILE, icons};
 use crate::device::human_bytes;
 use crate::state::AppSettings;
 use crate::tools;
+use crate::update::{Phase, SUPPORTED};
 
 fn line(pal: &Pal, title: &str, hint: impl Into<String>, control: El) -> El {
     row()
@@ -239,6 +242,63 @@ fn permissions(app: &App, pal: &Pal) -> El {
         )
 }
 
+fn desktop(app: &App, pal: &Pal, kit: &Kit, settings: &AppSettings) -> El {
+    let login = app.login.load(Ordering::Relaxed);
+    let toggle = Switch::new(login)
+        .label("Open at login")
+        .hide_label()
+        .on_toggle_tx(|app: &mut App, tx: &mut Tx| app.toggle_login(tx))
+        .build(kit)
+        .key("switch-login");
+    let mut card = panel(pal).shrink().child(
+        pressable(
+            pal,
+            line(
+                pal,
+                "Open at login",
+                "Start Orryn when you sign in to this computer",
+                toggle,
+            ),
+            "Open at login",
+        )
+        .on_press(|app: &mut App, tx: &mut Tx| app.toggle_login(tx)),
+    );
+    if !SUPPORTED {
+        return card;
+    }
+    card = card.child(switch_line(
+        pal,
+        kit,
+        "Check for updates",
+        "Ask GitHub for a newer version when Orryn opens",
+        settings.check_updates,
+        |s| s.check_updates = !s.check_updates,
+    ));
+    let (hint, action) = match app.update.phase() {
+        Phase::Idle => (
+            concat!("You have ", env!("CARGO_PKG_VERSION")).to_string(),
+            "Check now",
+        ),
+        Phase::Checking => ("Checking".to_string(), ""),
+        Phase::Current => (
+            concat!(env!("CARGO_PKG_VERSION"), " is the newest version").to_string(),
+            "Check now",
+        ),
+        Phase::Available(version) => (format!("Version {version} is available"), "Update"),
+        Phase::Downloading(version, percent) => (format!("Downloading {version}, {percent}%"), ""),
+        Phase::Installing(version) => (format!("Installing {version}"), ""),
+        Phase::Ready(version) => (format!("Version {version} is installed"), "Restart"),
+        Phase::Failed(error) => (error, "Try again"),
+    };
+    let control = if action.is_empty() {
+        el()
+    } else {
+        button(pal, "update-action", action, Kind::Secondary)
+            .on_press(|app: &mut App, tx: &mut Tx| app.update_action(tx))
+    };
+    card.child(line(pal, "Updates", hint, control))
+}
+
 pub fn view(app: &App, pal: &Pal, kit: &Kit, layout: Layout) -> El {
     let width = (layout.content_w - 28.0).min(COLUMN);
     let (settings, device, engine_ready, engine_label, saved, facts) = {
@@ -329,6 +389,11 @@ pub fn view(app: &App, pal: &Pal, kit: &Kit, layout: Layout) -> El {
             .child(permissions(app, pal));
     }
     page = page.child(section_title(pal, "System")).child(system(pal));
+    if !MOBILE {
+        page = page
+            .child(section_title(pal, "Startup and updates"))
+            .child(desktop(app, pal, kit, &settings));
+    }
 
     let tile = |name: &str, value: String| {
         col()

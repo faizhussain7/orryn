@@ -23,6 +23,7 @@ pub mod surface;
 mod testutil;
 pub mod tools;
 pub mod ui;
+pub mod update;
 pub mod web;
 
 #[cfg(target_os = "android")]

@@ -12,6 +12,11 @@ on:
           - android
           - macos
           - windows
+  workflow_call:
+    inputs:
+      platform:
+        type: string
+        default: all
 
 permissions:
   contents: read

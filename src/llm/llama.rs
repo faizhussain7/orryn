@@ -519,36 +519,55 @@ impl InferenceEngine for LlamaEngine {
             lcp += 1;
         }
 
+        if lcp > 0
+            && lcp < rt.cached_tokens.len()
+            && !matches!(
+                ctx.clear_kv_cache_seq(Some(0), Some(lcp as u32), None),
+                Ok(true)
+            )
+        {
+            lcp = 0;
+        }
         if lcp == 0 {
             ctx.clear_kv_cache();
-        } else if lcp < rt.cached_tokens.len() {
-            let _ = ctx.clear_kv_cache_seq(Some(0), Some(lcp as u32), None);
         }
         rt.cached_tokens.truncate(lcp);
 
         let mut batch = LlamaBatch::new(N_BATCH, 1);
         let mut pos: i32 = lcp as i32;
         let total_prompt = tokens.len();
-        for chunk in tokens[lcp..].chunks(N_BATCH) {
-            if cancel.load(Ordering::Relaxed) {
-                return Ok(GenerationStats {
-                    model_name: self.label.clone(),
-                    tokens: 0,
-                    tok_per_sec: 0.0,
-                    truncated: false,
-                });
+        let mut retried = false;
+        'prompt: loop {
+            for chunk in tokens[pos as usize..].chunks(N_BATCH) {
+                if cancel.load(Ordering::Relaxed) {
+                    return Ok(GenerationStats {
+                        model_name: self.label.clone(),
+                        tokens: 0,
+                        tok_per_sec: 0.0,
+                        truncated: false,
+                    });
+                }
+                batch.clear();
+                for (i, &tok) in chunk.iter().enumerate() {
+                    let is_last_overall = (pos as usize) + i + 1 == total_prompt;
+                    batch
+                        .add(tok, pos + i as i32, &[0], is_last_overall)
+                        .map_err(|e| format!("Batch add failed: {e}"))?;
+                }
+                if let Err(error) = ctx.decode(&mut batch) {
+                    if retried {
+                        return Err(format!("Prompt decode failed: {error}"));
+                    }
+                    retried = true;
+                    ctx.clear_kv_cache();
+                    rt.cached_tokens.clear();
+                    pos = 0;
+                    continue 'prompt;
+                }
+                rt.cached_tokens.extend_from_slice(chunk);
+                pos += chunk.len() as i32;
             }
-            batch.clear();
-            for (i, &tok) in chunk.iter().enumerate() {
-                let is_last_overall = (pos as usize) + i + 1 == total_prompt;
-                batch
-                    .add(tok, pos + i as i32, &[0], is_last_overall)
-                    .map_err(|e| format!("Batch add failed: {e}"))?;
-            }
-            ctx.decode(&mut batch)
-                .map_err(|e| format!("Prompt decode failed: {e}"))?;
-            rt.cached_tokens.extend_from_slice(chunk);
-            pos += chunk.len() as i32;
+            break;
         }
 
         let seed = std::time::SystemTime::now()
