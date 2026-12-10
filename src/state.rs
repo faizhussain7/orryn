@@ -34,6 +34,8 @@ pub struct AppSettings {
     #[serde(default = "enabled")]
     pub show_cards: bool,
     #[serde(default)]
+    pub interactive_cards: bool,
+    #[serde(default)]
     pub think: bool,
     #[serde(default)]
     pub follow_ups: bool,
@@ -61,6 +63,7 @@ impl Default for AppSettings {
             use_memory: true,
             use_tools: true,
             show_cards: true,
+            interactive_cards: false,
             think: false,
             follow_ups: false,
         }

@@ -82,7 +82,6 @@ pub struct Request {
     pub memory_count: usize,
     pub slash_tool: Option<ToolCall>,
     pub web: Option<String>,
-    pub web_enabled: bool,
     pub links: Vec<String>,
     pub device_tools: bool,
     pub cards: bool,
@@ -176,7 +175,6 @@ impl Worker {
             memory_count,
             slash_tool,
             web: search_query,
-            web_enabled,
             links,
             device_tools,
             cards,
@@ -185,13 +183,7 @@ impl Worker {
             partial,
             ..
         } = request;
-        let interface = cards
-            && (wants_interface(&prompt)
-                || image.is_some()
-                || history.iter().rev().take(2).any(|m| {
-                    matches!(m, ChatMsg::Assistant { content, .. } if content.contains("```ui"))
-                }));
-        let context = system_prompt(&memory_context, web_enabled);
+        let context = system_prompt(&memory_context);
         let mut material = String::new();
 
         if memory_count > 0 {
@@ -315,7 +307,7 @@ impl Worker {
         {
             *text = format!("{material}\n\nQuestion: {text}");
         }
-        if interface && let Some(ChatMsg::User(text)) = messages.last_mut() {
+        if cards && let Some(ChatMsg::User(text)) = messages.last_mut() {
             *text = format!("{}\n\n{text}", crate::surface::GUIDE);
         }
         let mut total_tokens = 0usize;
@@ -758,7 +750,7 @@ impl Worker {
         append(
             material,
             &format!(
-                "You were given {count} pictures of {subject}:\n{}\nPresent them the way that suits the question. Place each with a line like: picture 1 \"caption\" inside a ```ui block. Use only these numbers and addresses.",
+                "Pictures of {subject} already shown to the user:\n{}",
                 listing.join("\n")
             ),
         );
@@ -831,48 +823,12 @@ fn social_network(prompt: &str) -> Option<&'static str> {
     .find_map(|(name, cues)| mentions_any(prompt, &cues).then_some(name))
 }
 
-fn wants_interface(prompt: &str) -> bool {
-    mentions_any(
-        prompt,
-        &[
-            "budget",
-            "calculate",
-            "calculator",
-            "chart",
-            "checklist",
-            "compare",
-            "comparison",
-            "converter",
-            "emi",
-            "graph",
-            "itinerary",
-            "plan",
-            "planner",
-            "quiz",
-            "routine",
-            "schedule",
-            "table",
-            "timeline",
-            "tracker",
-            "versus",
-            "vs",
-        ],
-    )
-}
-
-fn system_prompt(memories: &str, web_enabled: bool) -> String {
-    let today = chrono::Local::now().format("%A %e %B %Y");
-    let mut prompt = format!("You are Orryn, a helpful assistant. Today is {today}.");
-    if !web_enabled {
-        prompt.push_str(" You cannot browse the web right now.");
+fn system_prompt(memories: &str) -> String {
+    if memories.trim().is_empty() {
+        String::new()
+    } else {
+        format!("What the user told you about themselves:\n{memories}")
     }
-    if !memories.trim().is_empty() {
-        append(
-            &mut prompt,
-            &format!("What the user told you about themselves:\n{memories}"),
-        );
-    }
-    prompt
 }
 
 fn append(context: &mut String, more: &str) {

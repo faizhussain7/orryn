@@ -40,7 +40,9 @@
 
 ## Replies that take shape
 
-The model can answer with a timeline, table, chart, checklist, code block, diagram or math, drawn as part of the reply instead of pasted in as plain text.
+Tables, code, diagrams and math are drawn as part of the reply. With **Interactive cards** switched on in Settings, the model can also build timelines, charts, checklists and live controls.
+
+Your messages go to the model without a built-in system prompt. Saved memories and anything you attach or search for are added only when you use them.
 
 <table>
   <tr>
