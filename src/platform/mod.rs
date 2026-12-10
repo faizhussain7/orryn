@@ -43,6 +43,19 @@ pub mod permissions {
     }
 }
 
+#[cfg(target_os = "android")]
+pub mod replies {
+    use super::*;
+
+    pub fn start() {
+        let _ = call::<bool>("replyStart", json!({}));
+    }
+
+    pub fn stop(completed: bool) {
+        let _ = call::<bool>("replyStop", json!({ "completed": completed }));
+    }
+}
+
 pub mod intents {
     use super::*;
 

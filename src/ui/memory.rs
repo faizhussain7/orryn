@@ -94,7 +94,11 @@ pub fn view(app: &App, pal: &Pal, kit: &Kit, layout: Layout) -> El {
         1 => "One thing remembered".to_string(),
         n => format!("{n} things remembered"),
     };
-    let mut page = col().w(width).gap(12.0).py(14.0);
+    let mut page = col()
+        .w(width)
+        .gap(12.0)
+        .pt(14.0 + layout.under_bar)
+        .pb(14.0 + layout.over_dock);
     if layout.wide {
         page = page.child(display("Memory", 28.0, pal.text));
     }

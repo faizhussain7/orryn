@@ -1,9 +1,9 @@
 use rune::{El, Tx, col, el, row};
 use rune_kit::{BarChart, Kit};
 
-use super::theme::{Kind, Pal, button, chip, divider, label, panel, pill, strong};
+use super::theme::{Kind, Pal, button, chip, divider, label, panel, strong};
 use super::{App, icons};
-use crate::genui::{GenUiAction, MetricItem, NativeAction, UiBlock};
+use crate::genui::{GenUiAction, MetricItem, NativeAction, Picture, UiBlock};
 use crate::surface::number;
 
 fn act(element: El, action: GenUiAction) -> El {
@@ -99,6 +99,41 @@ fn status_mark(pal: &Pal, status: &str) -> El {
         .mt(4.0)
 }
 
+pub(super) fn picture(
+    app: &App,
+    pal: &Pal,
+    kit: &Kit,
+    item: &Picture,
+    id: &str,
+    caption: &str,
+    width: f32,
+) -> El {
+    let image = app.picture(id, &item.bytes);
+    let frame = match image.as_ref().and_then(|i| i.size().map(|size| (i, size))) {
+        Some((image, [w, h])) => {
+            let height = (width * h as f32 / w.max(1) as f32).min(width * 1.3);
+            el().pixels(image.pixels())
+                .size(height * w as f32 / h.max(1) as f32, height)
+                .max_w(width)
+                .clip_rounded(10.0)
+                .transition(rune::Transition::opacity())
+        }
+        None => rune_kit::Skeleton::new()
+            .width(width)
+            .height(width * 0.7)
+            .build(kit),
+    };
+    col()
+        .key(id)
+        .role("button")
+        .label(caption)
+        .focusable(true)
+        .w(width)
+        .gap(4.0)
+        .child(frame)
+        .child(label(caption, 11.0, pal.muted).w_full().truncate())
+}
+
 pub fn block(app: &App, pal: &Pal, kit: &Kit, block: &UiBlock, key: &str, width: f32) -> El {
     let card = panel(pal).key(key).shrink();
     match block {
@@ -111,36 +146,9 @@ pub fn block(app: &App, pal: &Pal, kit: &Kit, block: &UiBlock, key: &str, width:
             };
             let tile = ((inner - 8.0 * (columns - 1.0)) / columns).floor();
             let mut grid = row().w_full().gap(8.0).flex_wrap().items_start();
-            for (index, picture) in items.iter().enumerate() {
+            for (index, item) in items.iter().enumerate() {
                 let id = format!("{key}-pic{index}");
-                let image = app.picture(&id, &picture.bytes);
-                let frame = match image.as_ref().and_then(|i| i.size().map(|size| (i, size))) {
-                    Some((image, [w, h])) => {
-                        let height = (tile * h as f32 / w.max(1) as f32).min(tile * 1.3);
-                        el().pixels(image.pixels())
-                            .size(height * w as f32 / h.max(1) as f32, height)
-                            .max_w(tile)
-                            .clip_rounded(10.0)
-                            .transition(rune::Transition::opacity())
-                    }
-                    None => rune_kit::Skeleton::new()
-                        .width(tile)
-                        .height(tile * 0.7)
-                        .build(kit),
-                };
-                let link = col()
-                    .key(id)
-                    .role("button")
-                    .label(picture.title.clone())
-                    .focusable(true)
-                    .w(tile)
-                    .gap(4.0)
-                    .child(frame)
-                    .child(
-                        label(picture.title.clone(), 11.0, pal.muted)
-                            .w_full()
-                            .truncate(),
-                    );
+                let link = picture(app, pal, kit, item, &id, &item.title, tile);
                 grid = grid.child(act(link, GenUiAction::ViewPictures(items.clone(), index)));
             }
             card.child(header(
@@ -150,30 +158,7 @@ pub fn block(app: &App, pal: &Pal, kit: &Kit, block: &UiBlock, key: &str, width:
             ))
             .child(grid)
         }
-        UiBlock::Sources { query, items } => {
-            let mut card = card.child(header(pal, query, Some(format!("{} sources", items.len()))));
-            for (index, source) in items.iter().enumerate() {
-                let line = col()
-                    .key(format!("{key}-src{index}"))
-                    .role("link")
-                    .label(source.title.clone())
-                    .focusable(true)
-                    .w_full()
-                    .padding(8.0)
-                    .gap(2.0)
-                    .radius(8.0)
-                    .hover(pal.raised)
-                    .child(label(source.title.clone(), 12.5, pal.text).truncate())
-                    .child(label(source.domain.clone(), 11.0, pal.accent))
-                    .child(
-                        label(source.snippet.clone(), 11.5, pal.muted)
-                            .w_full()
-                            .truncate(),
-                    );
-                card = card.child(act(line, GenUiAction::OpenUrl(source.url.clone())));
-            }
-            card
-        }
+        UiBlock::Sources { .. } => el(),
         UiBlock::Metrics { title, items } => card
             .child(header(pal, title, None))
             .child(metrics(pal, items, width)),
@@ -308,26 +293,7 @@ pub fn block(app: &App, pal: &Pal, kit: &Kit, block: &UiBlock, key: &str, width:
                     .child(text);
                 card = card.child(act(line, GenUiAction::ToggleCheck(id)));
             }
-            let outline = steps
-                .iter()
-                .map(|s| s.title.as_str())
-                .collect::<Vec<_>>()
-                .join("; ");
-            card.child(
-                row()
-                    .w_full()
-                    .gap(8.0)
-                    .child(act(
-                        button(pal, format!("{key}-keep"), "Save plan", Kind::Secondary),
-                        GenUiAction::SaveMemory(format!("{title}: {outline}")),
-                    ))
-                    .child(act(
-                        button(pal, format!("{key}-refine"), "Refine", Kind::Ghost),
-                        GenUiAction::SendPrompt(format!(
-                            "Refine and expand this plan ({title}): {outline}"
-                        )),
-                    )),
-            )
+            card
         }
         UiBlock::Progress { title, items } => {
             let mut card = card.child(header(pal, title, Some(format!("{} items", items.len()))));
@@ -492,14 +458,29 @@ pub fn block(app: &App, pal: &Pal, kit: &Kit, block: &UiBlock, key: &str, width:
             card
         }
         UiBlock::Suggestions { items } => {
-            let mut wrap = row().key(key).w_full().gap(6.0).flex_wrap().shrink();
+            let mut list = col().key(key).w_full().gap(6.0);
             for (index, item) in items.iter().enumerate() {
-                wrap = wrap.child(act(
-                    pill(pal, format!("{key}-sug{index}"), item.label.clone(), false),
-                    GenUiAction::SendPrompt(item.prompt.clone()),
-                ));
+                let entry = row()
+                    .key(format!("{key}-sug{index}"))
+                    .role("button")
+                    .label(item.label.clone())
+                    .focusable(true)
+                    .w_full()
+                    .px(14.0)
+                    .py(10.0)
+                    .radius(16.0)
+                    .fill(pal.raised.alpha(0.55))
+                    .hover_brightness(1.08)
+                    .press_scale(0.98)
+                    .child(
+                        label(item.label.clone(), 12.5, pal.secondary)
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .wrap(),
+                    );
+                list = list.child(act(entry, GenUiAction::SendPrompt(item.prompt.clone())));
             }
-            wrap
+            list
         }
         UiBlock::Contact {
             name,

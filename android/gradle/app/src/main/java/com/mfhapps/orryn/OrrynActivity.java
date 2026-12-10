@@ -11,6 +11,20 @@ public final class OrrynActivity extends RuneActivity {
         super.onCreate(savedInstanceState);
     }
 
+    static boolean visible;
+
+    @Override
+    protected void onStart() {
+        super.onStart();
+        visible = true;
+    }
+
+    @Override
+    protected void onStop() {
+        visible = false;
+        super.onStop();
+    }
+
     @Override
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] results) {
         super.onRequestPermissionsResult(requestCode, permissions, results);

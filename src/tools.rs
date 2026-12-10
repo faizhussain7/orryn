@@ -5,7 +5,7 @@ use crate::device::human_bytes;
 use crate::genui::{MetricItem, NativeAction, ProgressItem, UiBlock};
 use crate::state::SharedState;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum DevicePerm {
     Notifications,
     Contacts,
@@ -150,7 +150,6 @@ pub fn open_url(url: &str) -> Result<String, String> {
     }
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
-        #[cfg(any(target_os = "macos", target_os = "windows"))]
         if crate::browser::spawn(trimmed) {
             return Ok("Opened link".into());
         }

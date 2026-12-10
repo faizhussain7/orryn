@@ -1,10 +1,10 @@
-use rune::{El, ScrollSpec, Tx, col, el, row};
+use rune::{El, ScrollSpec, Tx, col, el, icon, row};
 use rune_kit::{Kit, Switch};
 
 use super::theme::{
     Kind, Pal, button, chip, display, divider, label, panel, pill, section_title, strong,
 };
-use super::{App, COLUMN, Layout, MOBILE};
+use super::{App, COLUMN, Layout, MOBILE, icons};
 use crate::device::human_bytes;
 use crate::state::AppSettings;
 use crate::tools;
@@ -12,26 +12,49 @@ use crate::tools;
 fn line(pal: &Pal, title: &str, hint: impl Into<String>, control: El) -> El {
     row()
         .w_full()
+        .min_h(56.0)
+        .px(10.0)
+        .py(6.0)
         .gap(12.0)
+        .radius(14.0)
         .center_y()
         .child(
             col()
                 .grow(1.0)
                 .min_w(0.0)
                 .gap(2.0)
-                .child(label(title, 13.0, pal.text).w_full().wrap())
-                .child(label(hint, 11.5, pal.muted).w_full().wrap()),
+                .child(label(title, 14.0, pal.text).w_full().wrap())
+                .child(label(hint, 12.0, pal.muted).w_full().wrap()),
         )
         .child(control.shrink())
 }
 
-fn toggle(kit: &Kit, name: &str, value: bool, flip: fn(&mut AppSettings)) -> El {
-    Switch::new(value)
+fn pressable(pal: &Pal, row: El, name: &str) -> El {
+    row.key(format!("row-{name}"))
+        .role("button")
         .label(name)
+        .focusable(true)
+        .hover(pal.raised.alpha(0.6))
+        .press_fill(pal.raised)
+        .press_scale(0.985)
+}
+
+fn switch_line(
+    pal: &Pal,
+    kit: &Kit,
+    title: &'static str,
+    hint: &str,
+    value: bool,
+    flip: fn(&mut AppSettings),
+) -> El {
+    let control = Switch::new(value)
+        .label(title)
         .hide_label()
         .on_toggle_tx(move |app: &mut App, tx: &mut Tx| app.flip(flip, tx))
         .build(kit)
-        .key(format!("switch-{name}"))
+        .key(format!("switch-{title}"));
+    pressable(pal, line(pal, title, hint, control), title)
+        .on_press(move |app: &mut App, tx: &mut Tx| app.flip(flip, tx))
 }
 
 fn assistant(app: &App, pal: &Pal, kit: &Kit, settings: &AppSettings) -> El {
@@ -42,37 +65,37 @@ fn assistant(app: &App, pal: &Pal, kit: &Kit, settings: &AppSettings) -> El {
     };
     panel(pal)
         .shrink()
-        .child(line(
+        .child(switch_line(
             pal,
+            kit,
             "Memory",
             "Use what you saved in the vault",
-            toggle(kit, "Memory", settings.use_memory, |s| {
-                s.use_memory = !s.use_memory
-            }),
+            settings.use_memory,
+            |s| s.use_memory = !s.use_memory,
         ))
-        .child(line(
+        .child(switch_line(
             pal,
+            kit,
             "Device tools",
             tools_hint,
-            toggle(kit, "Device tools", settings.use_tools, |s| {
-                s.use_tools = !s.use_tools
-            }),
+            settings.use_tools,
+            |s| s.use_tools = !s.use_tools,
         ))
-        .child(line(
+        .child(switch_line(
             pal,
+            kit,
             "Web search",
             "Questions may be sent to the internet",
-            toggle(kit, "Web search", settings.web_search, |s| {
-                s.web_search = !s.web_search
-            }),
+            settings.web_search,
+            |s| s.web_search = !s.web_search,
         ))
-        .child(line(
+        .child(switch_line(
             pal,
+            kit,
             "Rich replies",
             "Tables, charts, steps and checklists",
-            toggle(kit, "Rich replies", settings.show_cards, |s| {
-                s.show_cards = !s.show_cards
-            }),
+            settings.show_cards,
+            |s| s.show_cards = !s.show_cards,
         ))
 }
 
@@ -123,18 +146,16 @@ fn system(pal: &Pal) -> El {
     };
     let mut card = panel(pal).shrink();
     for &(screen, title, hint) in screens {
-        card = card.child(line(
-            pal,
-            title,
-            hint,
-            button(pal, format!("system-{screen}"), "Open", Kind::Ghost).on_press(
+        let chevron = icon(&icons::NEXT, 18.0).color(pal.muted);
+        card = card.child(
+            pressable(pal, line(pal, title, hint, chevron), title).on_press(
                 move |app: &mut App, tx: &mut Tx| {
                     if !tools::open_system(screen) {
                         app.say("That screen is not available here", tx);
                     }
                 },
             ),
-        ));
+        );
     }
     card
 }
@@ -169,24 +190,29 @@ fn permissions(app: &App, pal: &Pal) -> El {
         let control = if ok {
             chip("Allowed", pal.success, pal.success.alpha(0.14))
         } else {
-            button(
-                pal,
-                format!("perm-{}", perm.key()),
-                "Allow",
-                Kind::Secondary,
-            )
-            .on_press(move |app: &mut App, tx: &mut Tx| app.grant(perm, tx))
+            chip("Allow", pal.accent, pal.accent_soft)
         };
-        card = card.child(line(pal, perm.label(), perm.subtitle(), control));
+        let entry = line(pal, perm.label(), perm.subtitle(), control);
+        card = card.child(if ok {
+            entry
+        } else {
+            pressable(pal, entry, perm.label())
+                .on_press(move |app: &mut App, tx: &mut Tx| app.grant(perm, tx))
+        });
     }
-    card.child(divider(pal)).child(line(
+    let chevron = icon(&icons::NEXT, 18.0).color(pal.muted);
+    let manage = line(
         pal,
         "Android app settings",
         "Change denied permissions there.",
-        button(pal, "perm-system", "Open", Kind::Ghost).on_press(|_: &mut App| {
-            tools::open_app_settings();
-        }),
-    ))
+        chevron,
+    );
+    card.child(divider(pal))
+        .child(
+            pressable(pal, manage, "Android app settings").on_press(|_: &mut App| {
+                tools::open_app_settings();
+            }),
+        )
 }
 
 pub fn view(app: &App, pal: &Pal, kit: &Kit, layout: Layout) -> El {
@@ -208,7 +234,12 @@ pub fn view(app: &App, pal: &Pal, kit: &Kit, layout: Layout) -> El {
     };
     let (model_bytes, partial_bytes) = app.disk;
 
-    let mut page = col().w(width).gap(10.0).py(14.0).shrink();
+    let mut page = col()
+        .w(width)
+        .gap(10.0)
+        .pt(14.0 + layout.under_bar)
+        .pb(14.0 + layout.over_dock)
+        .shrink();
     if layout.wide {
         page = page.child(display("Settings", 28.0, pal.text));
     }
@@ -219,20 +250,22 @@ pub fn view(app: &App, pal: &Pal, kit: &Kit, layout: Layout) -> El {
 
     let mut appearance = panel(pal).shrink().child(theme_choice(pal, &settings));
     if MOBILE {
-        appearance = appearance.child(line(
+        appearance = appearance.child(switch_line(
             pal,
+            kit,
             "Haptics",
             "Tactile confirmation on actions",
-            toggle(kit, "Haptics", settings.haptics, |s| s.haptics = !s.haptics),
+            settings.haptics,
+            |s| s.haptics = !s.haptics,
         ));
     }
-    appearance = appearance.child(line(
+    appearance = appearance.child(switch_line(
         pal,
+        kit,
         "Stream replies",
         "Show tokens as they arrive",
-        toggle(kit, "Stream replies", settings.stream_replies, |s| {
-            s.stream_replies = !s.stream_replies
-        }),
+        settings.stream_replies,
+        |s| s.stream_replies = !s.stream_replies,
     ));
     page = page
         .child(section_title(pal, "Appearance and feel"))
@@ -241,16 +274,13 @@ pub fn view(app: &App, pal: &Pal, kit: &Kit, layout: Layout) -> El {
     page = page.child(section_title(pal, "Alerts")).child(
         panel(pal)
             .shrink()
-            .child(line(
+            .child(switch_line(
                 pal,
+                kit,
                 "Model notifications",
                 "Progress and completion alerts",
-                toggle(
-                    kit,
-                    "Model notifications",
-                    settings.notify_on_model_ready,
-                    |s| s.notify_on_model_ready = !s.notify_on_model_ready,
-                ),
+                settings.notify_on_model_ready,
+                |s| s.notify_on_model_ready = !s.notify_on_model_ready,
             ))
             .child(line(
                 pal,

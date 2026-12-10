@@ -5,6 +5,8 @@ use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
 
+use crate::background;
+use crate::chat;
 use crate::genui::{Picture, UiBlock};
 use crate::llm::{self, ChatMsg, GenerationStats};
 use crate::reader;
@@ -85,7 +87,12 @@ pub struct Request {
     pub cards: bool,
     pub image: Option<String>,
     pub attachment: Option<(String, String)>,
+    pub session: String,
+    pub reply: u64,
+    pub partial: String,
 }
+
+const CHECKPOINT: Duration = Duration::from_secs(2);
 
 pub type Wake = Arc<dyn Fn() + Send + Sync>;
 
@@ -101,16 +108,22 @@ impl Turn {
             progress: Arc::default(),
             cancel: Arc::default(),
         };
+        turn.progress.lock().text = request.partial.clone();
         let worker = Worker {
             turn: turn.clone(),
             state,
             wake,
+            session: request.session.clone(),
+            reply: request.reply,
         };
+        let held = background::hold(&worker.session, worker.reply, &turn);
         let spawned = std::thread::Builder::new()
             .name("orryn-llm".into())
             .spawn(move || {
+                let _held = held;
                 let result = worker.run(request);
                 worker.publish(|p| p.finished = Some(result));
+                worker.checkpoint();
             });
         if let Err(err) = spawned {
             turn.progress.lock().finished = Some(Some(Err(err.to_string())));
@@ -122,6 +135,10 @@ impl Turn {
         self.cancel.store(true, Ordering::Relaxed);
     }
 
+    pub fn cancelled(&self) -> bool {
+        self.cancel.load(Ordering::Relaxed)
+    }
+
     pub fn snapshot(&self) -> Progress {
         self.progress.lock().clone()
     }
@@ -131,9 +148,16 @@ struct Worker {
     turn: Turn,
     state: SharedState,
     wake: Wake,
+    session: String,
+    reply: u64,
 }
 
 impl Worker {
+    fn checkpoint(&self) {
+        let progress = self.turn.snapshot();
+        chat::checkpoint(&self.state, &self.session, self.reply, progress);
+    }
+
     fn publish(&self, f: impl FnOnce(&mut Progress)) {
         f(&mut self.turn.progress.lock());
         (self.wake)();
@@ -157,7 +181,11 @@ impl Worker {
             cards,
             image,
             attachment,
+            partial,
+            ..
         } = request;
+        let asks_interface = wants_interface(&prompt);
+        let interface = cards && (asks_interface || image.is_some());
         let context = system_prompt(&memory_context, web_enabled, cards);
         let mut material = String::new();
 
@@ -192,16 +220,20 @@ impl Worker {
             }));
         }
 
-        if let Some(subject) = image.as_deref().filter(|_| picture_only(&prompt))
+        if let Some(subject) = image
+            .as_deref()
+            .filter(|_| social_network(&prompt).is_some())
             && links.is_empty()
             && attachment.is_none()
         {
-            return self.picture_reply(subject);
+            return self.picture_reply(&prompt, subject);
         }
 
         let mut untrusted = false;
+        let mut cited = Vec::new();
         if let Some(query) = search_query.filter(|_| !self.cancelled()) {
-            untrusted |= self.search(&query, &mut material);
+            cited = self.search(&query, &mut material);
+            untrusted |= !cited.is_empty();
         }
         for link in links {
             if !self.cancelled() {
@@ -209,7 +241,9 @@ impl Worker {
             }
         }
         if let Some(subject) = image.filter(|_| !self.cancelled()) {
-            untrusted |= self.pictures(&subject, &mut material);
+            untrusted |= !self
+                .pictures(&subject, web::image_count(&prompt), &mut material)
+                .is_empty();
         }
         if let Some((name, text)) = attachment {
             untrusted = true;
@@ -275,12 +309,21 @@ impl Worker {
         {
             *text = format!("{material}\n\nQuestion: {text}");
         }
+        if interface && let Some(ChatMsg::User(text)) = messages.last_mut() {
+            append(text, "Answer with a ```ui block.");
+        }
         let mut total_tokens = 0usize;
         let mut model_name = label;
         let mut failure = None;
         let mut fallbacks: Vec<String> = Vec::new();
         let mut seen_calls: HashSet<String> = HashSet::new();
         let mut force_synthesis = false;
+        let layout = cards
+            && (interface || !cited.is_empty())
+            && !mentions_any(
+                &prompt,
+                &["code", "draft", "function", "program", "script", "write"],
+            );
 
         for round in 0..MAX_TOOL_ROUNDS {
             if self.cancelled() {
@@ -289,8 +332,24 @@ impl Worker {
             let last_round = force_synthesis || round + 1 == MAX_TOOL_ROUNDS;
             let allow_tools = !schemas.is_empty() && !last_round;
 
+            let opening = if allow_tools {
+                ""
+            } else if !partial.is_empty() {
+                partial.as_str()
+            } else if layout {
+                "```ui\n"
+            } else {
+                ""
+            };
+            if !opening.is_empty() {
+                messages.push(ChatMsg::Assistant {
+                    content: opening.to_string(),
+                    tool_calls: Vec::new(),
+                });
+            }
+
             self.publish(|p| {
-                p.text.clear();
+                p.text = opening.to_string();
                 p.step(StepKind::Generate, |s| {
                     s.label = if round == 0 {
                         "Generating response…"
@@ -302,10 +361,11 @@ impl Worker {
                 });
             });
 
-            let mut raw = String::new();
+            let mut raw = opening.to_string();
             let mut chunks = 0usize;
             let mut saw_tool_tag = false;
             let mut last_wake = Instant::now();
+            let mut last_save = Instant::now();
             let outcome = engine.generate_stream(
                 &messages,
                 if allow_tools { &schemas } else { &[] },
@@ -336,6 +396,10 @@ impl Worker {
                                 s.detail = Some(format!("{chunks} tokens · {secs:.1}s"));
                             });
                         }
+                    }
+                    if last_save.elapsed() >= CHECKPOINT && !self.cancelled() {
+                        last_save = Instant::now();
+                        self.checkpoint();
                     }
                     if last_wake.elapsed() >= Duration::from_millis(33) {
                         last_wake = Instant::now();
@@ -432,6 +496,7 @@ impl Worker {
             if p.text.trim().is_empty() && !fallbacks.is_empty() {
                 p.text = fallbacks.join("\n\n");
             }
+            p.text = with_sources(&p.text, &cited);
             p.step(StepKind::Generate, |s| {
                 s.elapsed_ms = Some(gen_ms);
                 match &failure {
@@ -501,7 +566,7 @@ impl Worker {
         out
     }
 
-    fn search(&self, query: &str, material: &mut String) -> bool {
+    fn search(&self, query: &str, material: &mut String) -> Vec<String> {
         let start = Instant::now();
         let note = |label: String, status: StepStatus| {
             self.publish(|p| {
@@ -530,7 +595,7 @@ impl Worker {
                         "A web search failed ({problem}). Answer from what you know and say it may be out of date."
                     ),
                 );
-                return false;
+                return Vec::new();
             }
         };
         if results.is_empty() {
@@ -539,9 +604,8 @@ impl Worker {
                 material,
                 "A web search found nothing. Say so if you are unsure.",
             );
-            return false;
+            return Vec::new();
         }
-        self.publish(|p| p.blocks.push(UiBlock::from_web_results(query, &results)));
         note(
             format!("Reading {} sources…", results.len()),
             StepStatus::Running,
@@ -558,7 +622,7 @@ impl Worker {
             StepStatus::Done,
         );
         append(material, &web::format_web_context(&results, &pages));
-        true
+        results.into_iter().map(|r| r.url).collect()
     }
 
     fn read_link(&self, url: &str, prompt: &str, material: &mut String) -> bool {
@@ -598,19 +662,36 @@ impl Worker {
         found
     }
 
-    fn picture_reply(&self, subject: &str) -> Option<Result<GenerationStats, String>> {
-        let found = self.pictures(subject, &mut String::new());
+    fn picture_reply(
+        &self,
+        prompt: &str,
+        subject: &str,
+    ) -> Option<Result<GenerationStats, String>> {
+        let sources = self.pictures(subject, web::image_count(prompt), &mut String::new());
         if self.cancelled() {
             return None;
         }
+        let listed = mentions_any(prompt, &["source", "sources", "link", "links"]);
         self.publish(|p| {
-            p.text = if found {
-                format!("Pictures of {subject}. Tap one to see it full screen.")
-            } else {
-                format!(
+            p.text = match (sources.len(), social_network(prompt)) {
+                (0, _) => format!(
                     "I could not find pictures of {subject}. Check the connection or try other words."
-                )
+                ),
+                (_, Some(name)) => format!(
+                    "I can't open {name} accounts. These are public pictures of {subject} from the web instead."
+                ),
+                (1, None) => format!("Here is 1 picture of {subject}. Tap it to see it full screen."),
+                (count, None) => format!(
+                    "Here are {count} pictures of {subject}. Tap one to see it full screen."
+                ),
             };
+            if listed && !sources.is_empty() {
+                p.text.push_str("\n\nSources:");
+                for (at, (title, url)) in sources.iter().enumerate() {
+                    let title = title.replace(['[', ']'], "");
+                    p.text.push_str(&format!("\n{}. [{title}]({url})", at + 1));
+                }
+            }
         });
         Some(Ok(GenerationStats {
             model_name: "Picture search".into(),
@@ -619,7 +700,12 @@ impl Worker {
         }))
     }
 
-    fn pictures(&self, subject: &str, material: &mut String) -> bool {
+    fn pictures(
+        &self,
+        subject: &str,
+        limit: usize,
+        material: &mut String,
+    ) -> Vec<(String, String)> {
         let start = Instant::now();
         self.publish(|p| {
             p.steps.push(AgentStep::running(
@@ -628,8 +714,12 @@ impl Worker {
                 Some(subject.to_string()),
             ))
         });
-        let found = web::find_images(subject, 4);
+        let found = web::find_images(subject, limit);
         let count = found.len();
+        let sources: Vec<(String, String)> = found
+            .iter()
+            .map(|image| (image.title.clone(), image.page_url.clone()))
+            .collect();
         self.publish(|p| {
             p.step(StepKind::Web, |s| {
                 s.elapsed_ms = Some(start.elapsed().as_millis() as u64);
@@ -646,6 +736,7 @@ impl Worker {
                     items: found
                         .into_iter()
                         .map(|image| Picture {
+                            id: uuid::Uuid::new_v4().to_string(),
                             title: image.title,
                             page_url: image.page_url,
                             bytes: image.bytes,
@@ -655,26 +746,116 @@ impl Worker {
             }
         });
         if count == 0 {
-            return false;
+            return sources;
         }
+        let listing: Vec<String> = sources
+            .iter()
+            .enumerate()
+            .map(|(at, (title, url))| format!("picture {}: {title} ({url})", at + 1))
+            .collect();
         append(
             material,
             &format!(
-                "{count} pictures of {subject} are already shown to the user above your reply. Answer the rest of the question. Never list, number, link or tabulate pictures."
+                "You were given {count} pictures of {subject}:\n{}\nPresent them the way that suits the question. Place each with a line like: picture 1 \"caption\" inside a ```ui block. Use only these numbers and addresses.",
+                listing.join("\n")
             ),
         );
-        true
+        sources
     }
 }
 
-fn picture_only(prompt: &str) -> bool {
-    const ASKS: [&str; 10] = [
-        "and", "then", "why", "how", "when", "explain", "tell", "describe", "compare", "history",
-    ];
-    let lower = prompt.to_ascii_lowercase();
-    !lower
+fn link_citations(text: &str, urls: &[String]) -> String {
+    let mut fenced = false;
+    let mut out = String::new();
+    for line in text.split_inclusive('\n') {
+        if line.trim_start().starts_with("```") {
+            fenced = !fenced;
+        }
+        let mut line = line.to_string();
+        if !fenced {
+            for (at, url) in urls.iter().enumerate() {
+                let mark = format!("[{}]", at + 1);
+                let link = format!("[({})]({url})", at + 1);
+                let parts: Vec<&str> = line.split(&mark).collect();
+                let mut joined = parts[0].to_string();
+                for part in &parts[1..] {
+                    joined.push_str(if part.starts_with('(') { &mark } else { &link });
+                    joined.push_str(part);
+                }
+                line = joined;
+            }
+        }
+        out.push_str(&line);
+    }
+    out
+}
+
+fn with_sources(text: &str, urls: &[String]) -> String {
+    let mut text = link_citations(text, urls);
+    let shown = urls.iter().any(|url| text.contains(url.as_str()));
+    if urls.is_empty() || shown || text.trim().is_empty() {
+        return text;
+    }
+    let fences = text
+        .lines()
+        .filter(|line| line.trim_start().starts_with("```"))
+        .count();
+    if fences % 2 == 1 {
+        text.push_str("\n```");
+    }
+    text.push_str("\n\nSources:");
+    for (at, url) in urls.iter().enumerate() {
+        text.push_str(&format!(" [({})]({url})", at + 1));
+    }
+    text
+}
+
+fn mentions_any(prompt: &str, cues: &[&str]) -> bool {
+    prompt
+        .to_ascii_lowercase()
         .split(|c: char| !c.is_alphanumeric())
-        .any(|word| ASKS.contains(&word))
+        .any(|word| cues.contains(&word))
+}
+
+fn social_network(prompt: &str) -> Option<&'static str> {
+    [
+        ("Instagram", ["instagram", "insta"]),
+        ("Facebook", ["facebook", "fb"]),
+        ("X", ["twitter", "tweets"]),
+        ("TikTok", ["tiktok", "tiktoks"]),
+        ("Snapchat", ["snapchat", "snap"]),
+    ]
+    .into_iter()
+    .find_map(|(name, cues)| mentions_any(prompt, &cues).then_some(name))
+}
+
+fn wants_interface(prompt: &str) -> bool {
+    mentions_any(
+        prompt,
+        &[
+            "budget",
+            "calculate",
+            "calculator",
+            "chart",
+            "checklist",
+            "compare",
+            "comparison",
+            "converter",
+            "emi",
+            "graph",
+            "itinerary",
+            "plan",
+            "planner",
+            "quiz",
+            "routine",
+            "schedule",
+            "table",
+            "timeline",
+            "tracker",
+            "versus",
+            "vs",
+        ],
+    )
 }
 
 fn system_prompt(memories: &str, web_enabled: bool, cards: bool) -> String {

@@ -33,6 +33,14 @@ pub struct RepoFacts {
     pub task: Option<String>,
     #[serde(default)]
     pub tool_calling: Option<bool>,
+    #[serde(default)]
+    pub parameters: Option<u64>,
+    #[serde(default)]
+    pub library: Option<String>,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub created: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -44,6 +52,7 @@ pub struct RepoCard {
 #[derive(Default)]
 struct Shared {
     cards: Mutex<HashMap<String, Arc<RepoCard>>>,
+    readmes: Mutex<HashMap<String, Arc<str>>>,
     failed: Mutex<HashSet<String>>,
     changed: AtomicBool,
 }
@@ -52,7 +61,13 @@ struct Shared {
 pub struct Hub {
     shared: Arc<Shared>,
     asked: HashSet<String>,
-    queue: Option<Sender<String>>,
+    read: HashSet<String>,
+    queue: Option<Sender<Job>>,
+}
+
+enum Job {
+    Card(String),
+    Readme(String),
 }
 
 impl Hub {
@@ -76,10 +91,25 @@ impl Hub {
             return;
         }
         self.asked.insert(repo.to_string());
+        self.send(Job::Card(repo.to_string()), wake);
+    }
+
+    pub fn readme(&self, repo: &str) -> Option<Arc<str>> {
+        self.shared.readmes.lock().get(repo).cloned()
+    }
+
+    pub fn want_readme(&mut self, repo: &str, wake: &Wake) {
+        if !valid_repo(repo) || !self.read.insert(repo.to_string()) {
+            return;
+        }
+        self.send(Job::Readme(repo.to_string()), wake);
+    }
+
+    fn send(&mut self, job: Job, wake: &Wake) {
         let queue = self
             .queue
             .get_or_insert_with(|| start(self.shared.clone(), wake.clone()));
-        let _ = queue.send(repo.to_string());
+        let _ = queue.send(job);
     }
 
     pub fn retry(&mut self) {
@@ -93,8 +123,8 @@ impl Hub {
     }
 }
 
-fn start(shared: Arc<Shared>, wake: Wake) -> Sender<String> {
-    let (sender, receiver) = channel::<String>();
+fn start(shared: Arc<Shared>, wake: Wake) -> Sender<Job> {
+    let (sender, receiver) = channel::<Job>();
     let receiver = Arc::new(Mutex::new(receiver));
     for _ in 0..WORKERS {
         let (shared, receiver, wake) = (shared.clone(), receiver.clone(), wake.clone());
@@ -105,14 +135,24 @@ fn start(shared: Arc<Shared>, wake: Wake) -> Sender<String> {
     sender
 }
 
-fn work(shared: &Shared, receiver: &Mutex<Receiver<String>>, wake: &Wake) {
+fn work(shared: &Shared, receiver: &Mutex<Receiver<Job>>, wake: &Wake) {
     let agent = crate::net::builder(6, 12).build();
     let dir = crate::paths::app_root().join("hub");
     let _ = std::fs::create_dir_all(&dir);
     loop {
         let next = receiver.lock().recv();
-        let Ok(repo) = next else {
+        let Ok(job) = next else {
             return;
+        };
+        let repo = match job {
+            Job::Card(repo) => repo,
+            Job::Readme(repo) => {
+                let text = load_readme(&agent, &dir, &repo).unwrap_or_default();
+                shared.readmes.lock().insert(repo, text.into());
+                shared.changed.store(true, Ordering::Release);
+                wake();
+                continue;
+            }
         };
         match load(&agent, &dir, &repo) {
             Some(card) => {
@@ -133,6 +173,92 @@ fn load(agent: &ureq::Agent, dir: &Path, repo: &str) -> Option<RepoCard> {
     Some(RepoCard { facts, avatar })
 }
 
+fn load_readme(agent: &ureq::Agent, dir: &Path, repo: &str) -> Option<String> {
+    let path = dir.join(format!("{}.md", repo.replace('/', "__")));
+    if is_fresh(&path)
+        && let Ok(text) = std::fs::read_to_string(&path)
+    {
+        return Some(text);
+    }
+    let base = cached_facts(agent, dir, repo).and_then(|facts| facts.base_model);
+    let fetched = base
+        .iter()
+        .map(String::as_str)
+        .chain([repo])
+        .filter(|name| valid_repo(name))
+        .find_map(|name| {
+            let url = format!("https://huggingface.co/{name}/raw/main/README.md");
+            let body = get(agent, &url, MAX_JSON)?;
+            Some(clean_readme(&String::from_utf8_lossy(&body))).filter(|text| !text.is_empty())
+        });
+    match fetched {
+        Some(text) => {
+            let _ = std::fs::write(&path, &text);
+            Some(text)
+        }
+        None => std::fs::read_to_string(&path).ok(),
+    }
+}
+
+fn without_tags(line: &str) -> String {
+    let mut out = String::new();
+    let mut rest = line;
+    while let Some(open) = rest.find('<') {
+        let tag =
+            rest[open + 1..].starts_with(|c: char| c.is_ascii_alphabetic() || c == '/' || c == '!');
+        let Some(close) = rest[open..].find('>').filter(|_| tag) else {
+            out.push_str(&rest[..=open]);
+            rest = &rest[open + 1..];
+            continue;
+        };
+        out.push_str(&rest[..open]);
+        rest = &rest[open + close + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+fn clean_readme(raw: &str) -> String {
+    let body = raw
+        .strip_prefix("---")
+        .and_then(|rest| rest.split_once("\n---"))
+        .map_or(raw, |(_, body)| body);
+    let mut out = String::new();
+    let mut fenced = false;
+    let mut blank = true;
+    for line in body.lines() {
+        if line.trim_start().starts_with("```") {
+            fenced = !fenced;
+        }
+        let line = if fenced {
+            line.to_string()
+        } else {
+            without_tags(line)
+        };
+        let trimmed = line.trim();
+        if !fenced && (trimmed.starts_with("![") || trimmed.starts_with("[![")) {
+            continue;
+        }
+        if trimmed.is_empty() {
+            if !blank {
+                out.push('\n');
+            }
+            blank = true;
+            continue;
+        }
+        blank = false;
+        out.push_str(&line);
+        out.push('\n');
+        if out.len() > 6000 && !fenced {
+            break;
+        }
+    }
+    if fenced {
+        out.push_str("```\n");
+    }
+    out.trim().to_string()
+}
+
 fn is_fresh(path: &Path) -> bool {
     std::fs::metadata(path)
         .and_then(|m| m.modified())
@@ -142,7 +268,7 @@ fn is_fresh(path: &Path) -> bool {
 }
 
 fn cached_facts(agent: &ureq::Agent, dir: &Path, repo: &str) -> Option<RepoFacts> {
-    let path: PathBuf = dir.join(format!("{}.json", repo.replace('/', "__")));
+    let path: PathBuf = dir.join(format!("{}.v2.json", repo.replace('/', "__")));
     let stored =
         || -> Option<RepoFacts> { serde_json::from_slice(&std::fs::read(&path).ok()?).ok() };
     if is_fresh(&path)
@@ -265,6 +391,14 @@ fn parse_facts(repo: &str, json: &Value) -> RepoFacts {
         tool_calling: json["gguf"]["chat_template"]
             .as_str()
             .map(super::template_calls_tools),
+        parameters: json["gguf"]["total"].as_u64(),
+        library: text(&json["library_name"]),
+        tags: list(&json["tags"])
+            .into_iter()
+            .filter(|tag| !tag.contains(':') && tag.len() <= 24)
+            .take(10)
+            .collect(),
+        created: text(&json["createdAt"]).map(|at| at.chars().take(10).collect()),
     }
 }
 

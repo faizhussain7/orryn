@@ -5,8 +5,8 @@ use rune_kit::{Kit, LineChart, Slider, Switch, TextInput};
 
 use super::theme::{Kind as Look, Pal, bullet, button, chip, divider, label, panel, pill, strong};
 use super::{App, cards};
-use crate::genui::{GenUiAction, TimelineStep, UiBlock};
-use crate::surface::{Action, Kind, Node, defaults, fill, holds, number};
+use crate::genui::{GenUiAction, Picture, TimelineStep, UiBlock};
+use crate::surface::{Action, Kind, Node, blank_unfilled, defaults, fill, holds, number};
 
 const GAP: f32 = 8.0;
 
@@ -15,11 +15,20 @@ struct Scene<'a> {
     pal: &'a Pal,
     kit: &'a Kit,
     scope: &'a str,
+    pictures: &'a [Picture],
     values: HashMap<String, String>,
     asks_input: bool,
 }
 
-pub fn view(app: &App, pal: &Pal, kit: &Kit, nodes: &[Node], scope: &str, width: f32) -> El {
+pub fn view(
+    app: &App,
+    pal: &Pal,
+    kit: &Kit,
+    nodes: &[Node],
+    scope: &str,
+    width: f32,
+    pictures: &[Picture],
+) -> El {
     let mut values = HashMap::new();
     defaults(nodes, &mut values);
     for (id, value) in &mut values {
@@ -35,6 +44,7 @@ pub fn view(app: &App, pal: &Pal, kit: &Kit, nodes: &[Node], scope: &str, width:
         pal,
         kit,
         scope,
+        pictures,
         asks_input: !values.is_empty(),
         values,
     };
@@ -71,7 +81,7 @@ impl Scene<'_> {
     }
 
     fn text(&self, text: &str) -> String {
-        fill(text, &self.values)
+        blank_unfilled(&fill(text, &self.values))
     }
 
     fn column(&self, node: &Node, key: &str, width: f32) -> El {
@@ -265,6 +275,32 @@ impl Scene<'_> {
                 cards::block(self.app, pal, self.kit, &table, key, width)
             }
             Kind::Step => self.steps(std::slice::from_ref(node), key, width),
+            Kind::Picture => {
+                let number = node.arg(0).parse::<usize>().unwrap_or(0);
+                let index = number.wrapping_sub(1);
+                match self.pictures.get(index) {
+                    Some(picture) => {
+                        let caption = match node.args.get(1) {
+                            Some(caption) => self.text(caption),
+                            None => picture.title.clone(),
+                        };
+                        let tile = cards::picture(
+                            self.app,
+                            pal,
+                            self.kit,
+                            picture,
+                            key,
+                            &caption,
+                            width.min(640.0),
+                        );
+                        let all = self.pictures.to_vec();
+                        tile.on_press(move |app: &mut App, tx: &mut Tx| {
+                            app.card_action(GenUiAction::ViewPictures(all.clone(), index), tx)
+                        })
+                    }
+                    None => el().key(key),
+                }
+            }
             Kind::Bullet => bullet(pal, first).key(key),
             Kind::Check => {
                 let on = self.on(&node.id);

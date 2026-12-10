@@ -30,6 +30,26 @@ icon!(
     "o-settings",
     r#"<path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/>"#
 );
+icon!(
+    CHAT_ON,
+    "o-chat-on",
+    r#"<path fill="currentColor" d="M4 5h16v11H10l-4 4v-4H4z"/>"#
+);
+icon!(
+    MODELS_ON,
+    "o-models-on",
+    r#"<path fill="currentColor" d="M12 3l8 4.5-8 4.5-8-4.5z"/><path fill="currentColor" fill-opacity="0.45" d="M4 7.5l8 4.5v9l-8-4.5zM20 7.5l-8 4.5v9l8-4.5z"/>"#
+);
+icon!(
+    MEMORY_ON,
+    "o-memory-on",
+    r#"<rect fill="currentColor" x="5" y="10" width="14" height="10" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/>"#
+);
+icon!(
+    SETTINGS_ON,
+    "o-settings-on",
+    r#"<path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle fill="currentColor" cx="16" cy="7" r="2.8"/><circle fill="currentColor" cx="8" cy="17" r="2.8"/>"#
+);
 icon!(SEND, "o-send", r#"<path d="M12 19V5M6 11l6-6 6 6"/>"#);
 icon!(
     STOP,

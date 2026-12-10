@@ -23,7 +23,7 @@ use rune::{
     AppSpec, ColorScheme, Cx, El, Haptic, Image, ImageCache, Key, KeyEvent, ScrollSpec, TextEdit,
     Transition, Tx, Waker, col, el, icon, row,
 };
-use rune_kit::{Dialog, SwipeState};
+use rune_kit::{Sheet as BottomSheet, SheetDesktopPresentation, SheetState, SwipeState};
 
 use crate::agent::Wake;
 use crate::chat::Chat;
@@ -83,6 +83,16 @@ impl Tab {
             Tab::Settings => &icons::SETTINGS,
         }
     }
+
+    fn mark(self, on: bool) -> &'static rune::Icon {
+        match self {
+            Tab::Chat if on => &icons::CHAT_ON,
+            Tab::Models if on => &icons::MODELS_ON,
+            Tab::Memory if on => &icons::MEMORY_ON,
+            Tab::Settings if on => &icons::SETTINGS_ON,
+            _ => self.glyph(),
+        }
+    }
 }
 
 pub enum Sheet {
@@ -112,6 +122,9 @@ pub struct App {
     pub palette_at: usize,
     pub menu: Option<(u64, f32, f32)>,
     pub history_swipe: SwipeState<String>,
+    pub history_search: rune::TextEdit,
+    pub drawer: SheetState,
+    pub footer_height: f32,
     pub memory_swipe: SwipeState<String>,
     pub dropping: bool,
     images: OnceLock<ImageCache>,
@@ -121,7 +134,6 @@ pub struct App {
     pub suggest: Suggestions,
     pub follow: FollowUps,
     pub viewer: Option<viewer::Viewer>,
-    pub zoom: rune_kit::ImageZoom,
     system_dark: AtomicBool,
     bars: AtomicU8,
     tool_cache: Mutex<HashMap<String, bool>>,
@@ -156,6 +168,9 @@ impl App {
             palette_at: 0,
             menu: None,
             history_swipe: SwipeState::new(),
+            history_search: rune::TextEdit::default(),
+            drawer: open_drawer(),
+            footer_height: 70.0,
             memory_swipe: SwipeState::new(),
             dropping: false,
             images: OnceLock::new(),
@@ -165,7 +180,6 @@ impl App {
             suggest: Suggestions::default(),
             follow: FollowUps::default(),
             viewer: None,
-            zoom: rune_kit::ImageZoom::new(),
             system_dark: AtomicBool::new(true),
             bars: AtomicU8::new(0),
             tool_cache: Mutex::default(),
@@ -513,8 +527,7 @@ impl App {
                 self.tap(tx);
             }
             GenUiAction::ViewPictures(items, at) => {
-                self.zoom.reset();
-                self.viewer = Some(viewer::Viewer { items, at });
+                self.viewer = Some(viewer::Viewer::new(items, at));
                 tx.blur();
             }
             GenUiAction::OpenUrl(url) => match tools::open_url(&url) {
@@ -589,6 +602,13 @@ impl App {
             self.settled = true;
             tx.set_color_scheme(self.scheme());
             tx.scroll_to_bottom("transcript");
+            if self.chat.resumable() {
+                let wake = self.wake();
+                self.chat.resume(&self.state, wake);
+            }
+        }
+        if self.chat.pending() {
+            tx.wake_after(Duration::from_millis(100));
         }
         let streaming = self.chat.pending();
         let mut changed = self.chat.sync(&self.state);
@@ -598,9 +618,6 @@ impl App {
             self.suggest_follow_ups();
         }
         changed |= self.follow.changed();
-        if self.zoom.gliding() {
-            changed |= self.zoom.poll(tx.clock(), tx);
-        }
 
         let was_downloading = self.library.downloading().is_some();
         changed |= self.library.sync(&self.state);
@@ -619,6 +636,13 @@ impl App {
             for model in downloaded(self) {
                 self.hub.want(&model.repo, &wake);
             }
+        }
+        if !self.frozen
+            && let Some(Sheet::Model(info)) = &self.sheet
+        {
+            let (repo, wake) = (info.repo.clone(), self.wake());
+            self.hub.want(&repo, &wake);
+            self.hub.want_readme(&repo, &wake);
         }
         changed |= self.hub.changed();
 
@@ -693,6 +717,12 @@ impl App {
     }
 }
 
+fn open_drawer() -> SheetState {
+    let mut drawer = SheetState::new();
+    let _ = drawer.open();
+    drawer
+}
+
 #[derive(Clone, Copy)]
 pub struct Layout {
     pub wide: bool,
@@ -701,6 +731,7 @@ pub struct Layout {
     pub height: f32,
     pub touch: bool,
     pub under_bar: f32,
+    pub over_dock: f32,
     pub margin: f32,
 }
 
@@ -713,10 +744,14 @@ pub fn toast_line(app: &App, pal: &Pal, width: f32) -> Option<El> {
         row()
             .key("toast")
             .w(width)
-            .min_h(24.0)
+            .min_h(34.0)
             .px(14.0)
+            .py(6.0)
             .gap(9.0)
+            .radius(17.0)
             .center_y()
+            .fill(pal.raised)
+            .border(1.0, pal.border)
             .role("status")
             .transition(Transition::offset(0.0, 8.0).combined(Transition::opacity()))
             .on_press(|app: &mut App| app.toast = None)
@@ -750,14 +785,19 @@ fn view(app: &App, cx: &mut Cx<App>) -> El {
     let content_w = width - left - right - nav_w;
     let typing = rail && keyboard > 0.0;
     let warning = app.state.read().storage_warning.clone();
-    let glass = !wide && !typing && app.tab == Tab::Chat && warning.is_none();
+    let glass = !wide && !typing && warning.is_none();
     let layout = Layout {
         wide,
         width: width - left - right,
         content_w,
         height: height - top - bottom,
         touch: cx.touch_controls(),
-        under_bar: if glass { TOP_BAR } else { 0.0 },
+        under_bar: if glass { TOP_BAR + top } else { 0.0 },
+        over_dock: if !wide && !rail && keyboard <= 0.0 {
+            DOCK + 4.0 + bottom.max(10.0)
+        } else {
+            0.0
+        },
         margin: top.max(bottom) + 8.0,
     };
 
@@ -769,8 +809,11 @@ fn view(app: &App, cx: &mut Cx<App>) -> El {
     };
 
     let mut main = col().grow(1.0).min_w(0.0).h_full().min_h(0.0);
-    if !wide && !glass && !typing {
-        main = main.child(top_bar(app, &pal));
+    if !wide && !glass {
+        main = main.pt(top);
+        if !typing {
+            main = main.child(top_bar(app, &pal));
+        }
     }
     if let Some(warning) = warning {
         main = main.child(
@@ -805,15 +848,30 @@ fn view(app: &App, cx: &mut Cx<App>) -> El {
                 .pin(Some(0.0), Some(0.0), Some(0.0), None)
                 .fill(pal.bg.alpha(0.72))
                 .backdrop_blur(18.0)
+                .pt(top)
                 .child(top_bar(app, &pal))
                 .child(theme::divider(&pal)),
         );
     }
-    main = main.child(stage);
-    if app.tab != Tab::Chat
-        && let Some(toast) = toast_line(app, &pal, (content_w - 28.0).min(COLUMN))
-    {
-        main = main.child(col().w_full().items_center().py(8.0).child(toast));
+    let toast = (app.tab != Tab::Chat)
+        .then(|| toast_line(app, &pal, (content_w - 28.0).min(COLUMN)))
+        .flatten();
+    if !wide && !rail && keyboard <= 0.0 {
+        let mut floating = col()
+            .key("floating-dock")
+            .pin(Some(0.0), None, Some(0.0), Some(0.0))
+            .items_center()
+            .gap(6.0);
+        if let Some(toast) = toast {
+            floating = floating.child(toast);
+        }
+        stage = stage.child(floating.child(tab_bar(app, &pal, width - left - right, bottom)));
+        main = main.child(stage);
+    } else {
+        main = main.child(stage);
+        if let Some(toast) = toast {
+            main = main.child(col().w_full().items_center().py(8.0).child(toast));
+        }
     }
 
     let shell = if wide {
@@ -843,22 +901,18 @@ fn view(app: &App, cx: &mut Cx<App>) -> El {
             .w_full()
             .h_full()
             .fill(pal.bg)
-            .pt(top)
             .pl(left)
             .pr(right)
-            .child(rail_bar(app, &pal))
+            .child(rail_bar(app, &pal).pt(top + 8.0))
             .child(main.pb(bottom.max(keyboard)))
     } else {
-        if keyboard <= 0.0 {
-            main = main.child(tab_bar(app, &pal, width - left - right, bottom));
-        } else {
+        if keyboard > 0.0 {
             main = main.pb(keyboard);
         }
         col()
             .w_full()
             .h_full()
             .fill(pal.bg)
-            .pt(top)
             .pl(left)
             .pr(right)
             .child(main)
@@ -870,7 +924,7 @@ fn view(app: &App, cx: &mut Cx<App>) -> El {
 
     let mut layer = Vec::new();
     let shell = chat::message_menu(app, &kit, shell, &mut layer);
-    sheets(app, &pal, &kit, layout, &mut layer);
+    sheets(app, &pal, &kit, cx, layout, &mut layer);
     layer.extend(viewer::view(
         app,
         &pal,
@@ -980,7 +1034,9 @@ fn sidebar(app: &App, pal: &Pal) -> El {
         nav = nav.child(
             row()
                 .key(format!("nav-{index}"))
-                .role("button")
+                .role("tab")
+                .a11y_selected(on)
+                .press_fill(pal.raised)
                 .label(tab.title())
                 .focusable(true)
                 .w_full()
@@ -991,7 +1047,7 @@ fn sidebar(app: &App, pal: &Pal) -> El {
                 .center_y()
                 .hover_brightness(1.15)
                 .on_press(move |app: &mut App, tx: &mut Tx| app.go(tab, tx))
-                .child(icon(tab.glyph(), 17.0).color(if on { pal.accent } else { pal.secondary }))
+                .child(icon(tab.mark(on), 18.0).color(if on { pal.accent } else { pal.secondary }))
                 .child(label(
                     tab.title(),
                     13.5,
@@ -1092,7 +1148,9 @@ fn rail_bar(app: &App, pal: &Pal) -> El {
         bar = bar.child(
             col()
                 .key(format!("rail-{index}"))
-                .role("button")
+                .role("tab")
+                .a11y_selected(on)
+                .press_fill(pal.raised)
                 .label(tab.title())
                 .focusable(true)
                 .size(RAIL_W - 12.0, 50.0)
@@ -1110,7 +1168,7 @@ fn rail_bar(app: &App, pal: &Pal) -> El {
                     app.go(tab, tx);
                     app.tap(tx);
                 })
-                .child(icon(tab.glyph(), 19.0).color(color))
+                .child(icon(tab.mark(on), 21.0).color(color))
                 .child(label(tab.title(), 10.5, color)),
         );
     }
@@ -1156,6 +1214,7 @@ fn tab_bar(app: &App, pal: &Pal, width: f32, inset: f32) -> El {
     let current = Tab::ALL.iter().position(|t| *t == app.tab).unwrap_or(0);
     let mut dock = row()
         .key("dock")
+        .role("tablist")
         .w(dock_w)
         .h(DOCK)
         .padding(6.0)
@@ -1172,28 +1231,33 @@ fn tab_bar(app: &App, pal: &Pal, width: f32, inset: f32) -> El {
                 .fill(pal.accent_soft),
         );
     for (index, tab) in Tab::ALL.into_iter().enumerate() {
-        let color = if app.tab == tab {
-            pal.accent
+        let on = app.tab == tab;
+        let color = if on { pal.accent } else { pal.secondary };
+        let name = if on {
+            strong(tab.title(), 11.0, color)
         } else {
-            pal.muted
+            label(tab.title(), 11.0, color)
         };
         dock = dock.child(
             col()
                 .key(format!("tab-{index}"))
-                .role("button")
+                .role("tab")
+                .a11y_selected(on)
                 .label(tab.title())
                 .focusable(true)
                 .w(item)
                 .h(DOCK - 12.0)
+                .radius((DOCK - 12.0) / 2.0)
                 .gap(3.0)
                 .center()
-                .press_scale(0.9)
+                .press_fill(pal.raised.alpha(0.7))
+                .press_scale(0.92)
                 .on_press(move |app: &mut App, tx: &mut Tx| {
                     app.go(tab, tx);
                     app.tap(tx);
                 })
-                .child(icon(tab.glyph(), 19.0).color(color))
-                .child(label(tab.title(), 10.5, color)),
+                .child(icon(tab.mark(on), 21.0).color(color))
+                .child(name),
         );
     }
     col()
@@ -1205,37 +1269,78 @@ fn tab_bar(app: &App, pal: &Pal, width: f32, inset: f32) -> El {
         .child(dock)
 }
 
-fn sheets(app: &App, pal: &Pal, kit: &rune_kit::Kit, layout: Layout, layer: &mut Vec<El>) {
+fn sheets(
+    app: &App,
+    pal: &Pal,
+    kit: &rune_kit::Kit,
+    cx: &Cx<App>,
+    layout: Layout,
+    layer: &mut Vec<El>,
+) {
     let Some(sheet) = &app.sheet else {
         return;
     };
     let width = (layout.width - 24.0).min(460.0);
 
-    let dialog = match sheet {
-        Sheet::Palette => Dialog::new("palette", "Commands").child(palette::view(app, pal, kit)),
-        Sheet::History => Dialog::new("history", "Chats").child(chat::history(app, pal, kit)),
-        Sheet::Switcher => {
-            Dialog::new("switcher", "Choose a model").child(chat::switcher(app, pal))
-        }
-        Sheet::Filters => {
-            Dialog::new("filters", "Filter models").child(models::filters(app, pal, kit))
-        }
-        Sheet::Model(info) => {
-            Dialog::new("model", info.name.clone()).child(models::detail(app, pal, info))
-        }
-        Sheet::DeleteModel(info) => {
-            Dialog::new("delete-model", "Delete model?").child(models::confirm_delete(pal, info))
-        }
+    let (key, title, body) = match sheet {
+        Sheet::Palette => (
+            "palette",
+            "Commands".to_string(),
+            palette::view(app, pal, kit),
+        ),
+        Sheet::History => ("history", "Chats".into(), chat::history(app, pal, kit)),
+        Sheet::Switcher => (
+            "switcher",
+            "Choose a model".into(),
+            chat::switcher(app, pal),
+        ),
+        Sheet::Filters => (
+            "filters",
+            "Filter models".into(),
+            models::filters(app, pal, kit),
+        ),
+        Sheet::Model(info) => (
+            "model",
+            info.name.clone(),
+            models::detail(app, pal, kit, info),
+        ),
+        Sheet::DeleteModel(info) => (
+            "delete-model",
+            "Delete model?".into(),
+            models::confirm_delete(pal, info),
+        ),
     };
-    dialog
-        .open(true)
-        .width(width)
-        .layer_margin(layout.margin)
-        .fit()
-        .body_padded(true)
-        .body_scrollable(true)
-        .on_close(|app: &mut App| app.sheet = None)
-        .build(kit, layer);
+    let (window_w, window_h) = cx.window_size();
+    let [top, right, bottom, left] = cx.safe_area();
+    let drawer = BottomSheet::new(key, &app.drawer).title(title);
+    let drawer = if MOBILE || window_w < 640.0 {
+        let drawer = drawer
+            .desktop_presentation(SheetDesktopPresentation::Sheet)
+            .padding(16.0 + left.max(right))
+            .child(body);
+        if bottom > 0.0 {
+            drawer.footer(el().h(0.0))
+        } else {
+            drawer
+        }
+    } else {
+        drawer.dialog_width(width).child(
+            col()
+                .key("sheet-scroll")
+                .w_full()
+                .max_h((window_h - top - bottom - 150.0).max(160.0))
+                .min_h(0.0)
+                .scroll(ScrollSpec::default())
+                .child(body),
+        )
+    };
+    drawer
+        .bind(|app: &mut App| &mut app.drawer)
+        .on_close(|app: &mut App| {
+            app.sheet = None;
+            app.drawer = open_drawer();
+        })
+        .build(kit, cx, layer);
 }
 
 fn load_app() -> App {

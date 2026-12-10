@@ -1,7 +1,8 @@
-use crate::tools::DevicePerm;
-use crate::web::WebResult;
+use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone)]
+use crate::tools::DevicePerm;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum NativeAction {
     GrantPermission(DevicePerm),
     GrantAllPermissions,
@@ -20,7 +21,7 @@ pub enum NativeAction {
     ShareText(String),
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum GenUiAction {
     ToggleCheck(String),
     SelectTab(String, usize),
@@ -49,7 +50,7 @@ pub enum GenUiAction {
     },
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SourceItem {
     pub title: String,
     pub domain: String,
@@ -57,7 +58,7 @@ pub struct SourceItem {
     pub snippet: String,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MetricItem {
     pub label: String,
     pub value: String,
@@ -65,48 +66,50 @@ pub struct MetricItem {
     pub accent: bool,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChecklistItem {
     pub id: String,
     pub label: String,
     pub done: bool,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChartBar {
     pub label: String,
     pub value: f64,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TimelineStep {
     pub title: String,
     pub detail: String,
     pub status: String,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProgressItem {
     pub label: String,
     pub percent: f32,
     pub note: Option<String>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SuggestionChip {
     pub id: String,
     pub label: String,
     pub prompt: String,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Picture {
+    pub id: String,
     pub title: String,
     pub page_url: String,
+    #[serde(skip)]
     pub bytes: std::sync::Arc<[u8]>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum UiBlock {
     Gallery {
         title: String,
@@ -172,21 +175,4 @@ pub enum UiBlock {
         location: Option<String>,
         notes: Option<String>,
     },
-}
-
-impl UiBlock {
-    pub fn from_web_results(query: &str, results: &[WebResult]) -> Self {
-        Self::Sources {
-            query: query.to_string(),
-            items: results
-                .iter()
-                .map(|r| SourceItem {
-                    title: r.title.clone(),
-                    domain: r.domain.clone(),
-                    url: r.url.clone(),
-                    snippet: r.snippet.clone(),
-                })
-                .collect(),
-        }
-    }
 }

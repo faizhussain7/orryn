@@ -95,6 +95,18 @@ public final class OrrynBridge {
                         Uri.fromParts("package", app.getPackageName(), null)));
             case "openUrl": return openUrl(args.getString("url"));
             case "openSystem": return openSystem(args.getString("screen"));
+            case "replyStart":
+                OrrynReplyService.begin(app);
+                return true;
+            case "replyStop":
+                OrrynReplyService.end();
+                if (args.getBoolean("completed") && !OrrynActivity.visible) {
+                    OrrynNotices.post(app, new JSONObject()
+                            .put("id", "orryn-reply")
+                            .put("title", "Reply ready")
+                            .put("body", "Tap to read it."));
+                }
+                return true;
             case "systemBars": return OrrynBars.set(activity.get(), args.getBoolean("dark"));
             case "openMaps":
                 return start(new Intent(Intent.ACTION_VIEW,
@@ -235,7 +247,13 @@ public final class OrrynBridge {
             case "smsto":
             case "mailto": action = Intent.ACTION_SENDTO; break;
             case "http":
-            case "https": return OrrynBrowser.open(activity.get(), uri);
+            case "https":
+                if (android.os.Build.VERSION.SDK_INT >= 31 && activity.get() != null) {
+                    return start(new Intent(activity.get(), BrowserActivity.class)
+                            .putExtra(BrowserActivity.EXTRA_URL, url));
+                }
+                action = Intent.ACTION_VIEW;
+                break;
             default: action = Intent.ACTION_VIEW;
         }
         return start(new Intent(action, uri));

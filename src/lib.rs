@@ -1,5 +1,6 @@
 pub mod agent;
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+pub mod background;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub mod browser;
 pub mod chat;
 pub mod crypto;

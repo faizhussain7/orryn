@@ -3,12 +3,13 @@ use std::collections::HashMap;
 const MAX_NODES: usize = 200;
 const MAX_DEPTH: usize = 8;
 
-pub const GUIDE: &str = r#"You can build a live interface inside your reply. Write it in a ```ui block, one element per line, children indented two spaces. Use it for comparisons, numbers, plans, choices, calculators, forms and quizzes. Otherwise write plain text.
+pub const GUIDE: &str = r#"You can build a live interface inside your reply. Write it in a ```ui block, one element per line, children indented two spaces. Use it for comparisons, numbers, plans, choices, calculators, forms, quizzes, pictures and sources. Otherwise write plain text.
 Layout: card "title", row, column, section "title", tabs with tab "name" children
-Show: title "..", text "..", note "..", badge "..", stat "label" "value", progress "label" 70, step "title" "detail", bullet "..", link "label" https://..
+Show: title "..", text "..", note "..", badge "..", stat "label" "value", progress "label" 70, step "title" "detail", bullet "..", link "label" https://.., picture 1 "caption" (a numbered picture you were given)
 Data: chart "title" or line "title" with child lines Name = 12 ; table with child lines a | b | c (first line is the header)
 Input: slider id "label" min max start, toggle id "label", choose id "label" "A" "B", input id "label", check id "label"
 Actions: button "label" > message sent to you ; or > copy text ; or > set id=value ; or > open https://..
+Use only these elements. Place pictures only with picture and their number. Never invent web addresses, numbers or facts to fill a card.
 {id} or {id * 3} in any text shows the live value. when="id > 2" shows an element only then.
 Example:
 ```ui
@@ -41,6 +42,7 @@ pub enum Kind {
     Bullet,
     Check,
     Divider,
+    Picture,
     Button,
     Input,
     Slider,
@@ -119,6 +121,14 @@ impl Node {
         self.args.get(index).map_or("", String::as_str)
     }
 
+    fn is_hollow(&self) -> bool {
+        matches!(
+            self.kind,
+            Kind::Card | Kind::Row | Kind::Column | Kind::Grid | Kind::Section
+        ) && self.args.is_empty()
+            && self.children.is_empty()
+    }
+
     fn new(kind: Kind) -> Self {
         Self {
             kind,
@@ -146,6 +156,7 @@ pub fn split(body: &str) -> Vec<Part> {
     for line in body.split_inclusive('\n') {
         let mark = line.trim().to_ascii_lowercase();
         match &mut block {
+            Some(_) if mark == "```ui" => {}
             Some(source) if mark.starts_with("```") => {
                 parts.push(Part::Surface(parse(source)));
                 block = None;
@@ -178,6 +189,40 @@ pub fn split(body: &str) -> Vec<Part> {
     parts
 }
 
+pub fn places_pictures(body: &str, count: usize) -> bool {
+    fn any(nodes: &[Node], count: usize) -> bool {
+        nodes.iter().any(|node| {
+            let placed = node.kind == Kind::Picture
+                && node.arg(0).parse().is_ok_and(|n| (1..=count).contains(&n));
+            placed || any(&node.children, count)
+        })
+    }
+    split(body)
+        .iter()
+        .any(|part| matches!(part, Part::Surface(nodes) if any(nodes, count)))
+}
+
+pub fn caption_pictures(body: &str, pictures: &mut [crate::genui::Picture]) {
+    fn walk(nodes: &[Node], pictures: &mut [crate::genui::Picture]) {
+        for node in nodes {
+            let number = node.arg(0).parse::<usize>().unwrap_or(0);
+            if node.kind == Kind::Picture
+                && let Some(picture) = pictures.get_mut(number.wrapping_sub(1))
+                && let Some(caption) = node.args.get(1)
+                && !caption.contains('{')
+            {
+                picture.title = caption.clone();
+            }
+            walk(&node.children, pictures);
+        }
+    }
+    for part in split(body) {
+        if let Part::Surface(nodes) = part {
+            walk(&nodes, pictures);
+        }
+    }
+}
+
 pub fn parse(source: &str) -> Vec<Node> {
     let mut stack: Vec<(usize, Node)> = Vec::new();
     let mut roots = Vec::new();
@@ -200,8 +245,10 @@ pub fn parse(source: &str) -> Vec<Node> {
         if count >= MAX_NODES {
             break;
         }
+        let Some(node) = node(line) else {
+            continue;
+        };
         count += 1;
-        let node = node(line);
         if stack.len() >= MAX_DEPTH {
             close(&mut stack, &mut roots);
         }
@@ -214,7 +261,9 @@ pub fn parse(source: &str) -> Vec<Node> {
 }
 
 fn close(stack: &mut Vec<(usize, Node)>, roots: &mut Vec<Node>) {
-    if let Some((_, node)) = stack.pop() {
+    if let Some((_, node)) = stack.pop()
+        && !node.is_hollow()
+    {
         match stack.last_mut() {
             Some((_, parent)) => parent.children.push(node),
             None => roots.push(node),
@@ -222,14 +271,51 @@ fn close(stack: &mut Vec<(usize, Node)>, roots: &mut Vec<Node>) {
     }
 }
 
-fn node(line: &str) -> Node {
+fn invented(url: &str) -> bool {
+    ["example.com", "example.org", "placeholder", "url_here"]
+        .iter()
+        .any(|mark| url.to_ascii_lowercase().contains(mark))
+}
+
+fn node(line: &str) -> Option<Node> {
     let line = line.strip_prefix("- ").unwrap_or(line);
     let (word, rest) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
     let word = word.trim_end_matches(':').to_ascii_lowercase();
+    let rest = rest.trim_start();
+    if rest.is_empty() && matches!(word.as_str(), "end" | "ui") {
+        return None;
+    }
+    let element_like = rest.starts_with('"') || rest.starts_with("http");
+    if matches!(
+        word.as_str(),
+        "image" | "img" | "picture" | "photo" | "gallery"
+    ) {
+        let mut args = tokens(cut_action(rest).0)
+            .into_iter()
+            .map(|(token, _)| token);
+        if let Some(number) = args.next().filter(|n| n.parse::<usize>().is_ok()) {
+            let mut picture = Node::new(Kind::Picture);
+            picture.args.push(number);
+            picture.args.extend(args);
+            return Some(picture);
+        }
+        if element_like {
+            return None;
+        }
+    }
     let Some(kind) = Kind::from_word(&word) else {
+        let shown = if element_like {
+            let quoted: Vec<String> = tokens(cut_action(rest).0)
+                .into_iter()
+                .filter_map(|(token, quoted)| quoted.then_some(token))
+                .collect();
+            quoted.join(" ")
+        } else {
+            line.to_string()
+        };
         let mut text = Node::new(Kind::Text);
-        text.args.push(line.to_string());
-        return text;
+        text.args.push(shown);
+        return (!text.arg(0).is_empty()).then_some(text);
     };
     let mut node = Node::new(kind);
     let (head, action) = cut_action(rest);
@@ -256,7 +342,18 @@ fn node(line: &str) -> Node {
             node.arg(0).to_string()
         };
     }
-    node
+    if kind == Kind::Link
+        && node
+            .args
+            .last()
+            .is_none_or(|url| !url.starts_with("http") || invented(url))
+    {
+        return None;
+    }
+    if matches!(&node.action, Some(Action::Open(url)) if invented(url)) {
+        return None;
+    }
+    Some(node)
 }
 
 fn is_name(word: &str) -> bool {
@@ -390,6 +487,25 @@ pub fn fill(text: &str, values: &HashMap<String, String>) -> String {
     }
     out.push_str(rest);
     out.replace("**", "")
+}
+
+pub fn blank_unfilled(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(open) = rest.find('{') {
+        let Some(length) = rest[open..].find('}') else {
+            break;
+        };
+        out.push_str(&rest[..open]);
+        if is_name(&rest[open + 1..open + length]) {
+            out.push('—');
+        } else {
+            out.push_str(&rest[open..=open + length]);
+        }
+        rest = &rest[open + length + 1..];
+    }
+    out.push_str(rest);
+    out
 }
 
 pub fn holds(condition: &str, values: &HashMap<String, String>) -> bool {

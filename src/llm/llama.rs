@@ -396,12 +396,23 @@ impl InferenceEngine for LlamaEngine {
         let rt = ensure_runtime(&mut guard, &self.path)?;
         let model: &LlamaModel = unsafe { &*rt.model };
 
+        let (messages, opening) = match messages.split_last() {
+            Some((
+                ChatMsg::Assistant {
+                    content,
+                    tool_calls,
+                },
+                earlier,
+            )) if tool_calls.is_empty() => (earlier, content.as_str()),
+            _ => (messages, ""),
+        };
         let vocab = model.vocab();
         let max_prompt = (N_CTX as usize).saturating_sub(REPLY_RESERVE);
         let mut first = 0;
         let tokens = loop {
-            let (prompt, add_bos) =
+            let (mut prompt, add_bos) =
                 Self::render_prompt(rt, model, &messages[first..], tools, memory_context);
+            prompt.push_str(opening);
             let mut tokens = vocab.tokenize(prompt.as_bytes(), add_bos, true);
             if tokens.len() <= max_prompt {
                 break tokens;

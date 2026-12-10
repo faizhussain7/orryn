@@ -17,6 +17,36 @@ const FILLER: &[&str] = &[
     "was", "web", "who", "what", "with", "you", "yes",
 ];
 
+const NOT_SUBJECT: &[&str] = &[
+    "link",
+    "links",
+    "source",
+    "sources",
+    "about",
+    "account",
+    "again",
+    "also",
+    "another",
+    "any",
+    "based",
+    "facebook",
+    "from",
+    "insta",
+    "instagram",
+    "more",
+    "now",
+    "posts",
+    "profile",
+    "same",
+    "snapchat",
+    "then",
+    "there",
+    "these",
+    "those",
+    "tiktok",
+    "twitter",
+];
+
 #[derive(Debug, Clone)]
 pub struct WebImage {
     pub title: String,
@@ -36,10 +66,45 @@ pub fn wants_image(prompt: &str) -> bool {
         && !all.iter().any(|w| w == "my" || w == "gallery")
 }
 
+fn count_at(all: &[String], at: usize) -> Option<usize> {
+    const ASKING: [&str; 8] = ["find", "get", "give", "me", "need", "send", "show", "want"];
+    let number: usize = all[at].parse().ok().filter(|n| (1..=20).contains(n))?;
+    let counted = match at.checked_sub(1) {
+        Some(before) => ASKING.contains(&all[before].as_str()),
+        None => all
+            .get(1)
+            .is_some_and(|after| IMAGE_WORDS.contains(&after.as_str())),
+    };
+    counted.then_some(number)
+}
+
+pub fn image_count(prompt: &str) -> usize {
+    let all: Vec<String> = words(prompt).collect();
+    (0..all.len())
+        .find_map(|at| count_at(&all, at))
+        .map_or(4, |count| count.min(8))
+}
+
+fn topic(text: &str) -> Vec<String> {
+    let all: Vec<String> = words(text).collect();
+    (0..all.len())
+        .filter(|&at| count_at(&all, at).is_none())
+        .map(|at| all[at].as_str())
+        .filter(|w| {
+            ![IMAGE_WORDS, FILLER, NOT_SUBJECT]
+                .iter()
+                .any(|l| l.contains(w))
+        })
+        .map(str::to_string)
+        .collect()
+}
+
+pub fn subject_terms(text: &str) -> Vec<String> {
+    keywords(&topic(&normalize_query(text)).join(" "))
+}
+
 pub fn image_subject(prompt: &str) -> Option<String> {
-    let kept: Vec<String> = words(prompt)
-        .filter(|w| !IMAGE_WORDS.contains(&w.as_str()) && !FILLER.contains(&w.as_str()))
-        .collect();
+    let kept = topic(prompt);
     (!kept.is_empty()).then(|| kept.join(" "))
 }
 
@@ -110,10 +175,10 @@ fn picture_candidates(agent: &ureq::Agent, subject: &str) -> Vec<Candidate> {
         ),
         |page| &page["imageinfo"][0]["thumburl"],
     ));
-    if found.len() < 4
+    if found.len() < 8
         && let Some(body) = json(
             agent,
-            &format!("https://api.openverse.org/v1/images/?q={query}&page_size=6"),
+            &format!("https://api.openverse.org/v1/images/?q={query}&page_size=8"),
         )
     {
         found.extend(
@@ -270,6 +335,7 @@ pub fn should_auto_search(prompt: &str) -> bool {
         "on the internet",
         "online",
         "web search",
+        "scrape",
     ];
     let year = chrono::Local::now().year();
     let dated = [year - 1, year, year + 1]
@@ -303,7 +369,7 @@ pub fn should_auto_search(prompt: &str) -> bool {
 pub fn keywords(text: &str) -> Vec<String> {
     const COMMON: &[&str] = &[
         "about", "does", "did", "do", "how", "why", "when", "where", "which", "tell", "explain",
-        "in", "to", "at", "by", "from", "be", "has", "have", "will", "would",
+        "in", "to", "at", "by", "from", "be", "has", "have", "will", "would", "any",
     ];
     words(text)
         .filter(|w| !FILLER.contains(&w.as_str()) && !COMMON.contains(&w.as_str()))
@@ -316,11 +382,19 @@ pub fn contextual_query(prompt: &str, previous: Option<&str>) -> String {
         "there", "those", "these",
     ];
     let query = normalize_query(prompt);
+    if query.is_empty() {
+        let terms = previous.map(subject_terms).unwrap_or_default();
+        return if terms.is_empty() {
+            prompt.trim().to_string()
+        } else {
+            terms.join(" ")
+        };
+    }
     let refers = words(&query).any(|w| REFERS.contains(&w.as_str()));
     let Some(previous) = previous.filter(|_| refers) else {
         return query;
     };
-    let mut terms = keywords(&normalize_query(previous));
+    let mut terms = subject_terms(previous);
     if terms.is_empty() {
         return query;
     }
@@ -348,12 +422,35 @@ pub fn normalize_query(prompt: &str) -> String {
             return trimmed[prefix.len()..].trim().to_string();
         }
     }
-    trimmed.chars().take(140).collect()
+    let words: Vec<&str> = trimmed.split_whitespace().collect();
+    let plain = |word: &str, list: &[&str]| {
+        let word = word.trim_matches(|c: char| !c.is_alphanumeric());
+        list.iter().any(|entry| word.eq_ignore_ascii_case(entry))
+    };
+    let start = words
+        .iter()
+        .position(|w| {
+            !plain(
+                w,
+                &[
+                    "a", "and", "can", "do", "fetch", "find", "for", "me", "please", "scrape",
+                    "search", "tell", "the", "web", "you",
+                ],
+            )
+        })
+        .unwrap_or(words.len());
+    let end = words
+        .iter()
+        .rposition(|w| !plain(w, &["and", "for", "me", "please", "tell"]))
+        .map_or(0, |at| at + 1);
+    let kept = words[start..end.max(start)].join(" ");
+    kept.chars().take(140).collect()
 }
 
 fn is_news(query: &str) -> bool {
-    words(query)
-        .any(|w| ["news", "headlines", "headline", "breaking", "latest"].contains(&w.as_str()))
+    let has = |cues: &[&str]| words(query).any(|w| cues.contains(&w.as_str()));
+    has(&["news", "headlines", "headline", "breaking", "latest"])
+        && !has(&["blog", "docs", "documentation", "release", "version"])
 }
 
 fn tag_text(block: &str, tag: &str) -> Option<String> {
@@ -478,11 +575,11 @@ pub fn format_web_context(results: &[WebResult], pages: &[Option<String>]) -> St
             "[{}] {} ({})\n{body}\n\n",
             index + 1,
             r.title,
-            r.domain
+            r.url
         ));
     }
     out.push_str(
-        "Answer the question below using these results. State the facts directly and cite them like [1]. If they do not answer it, say so.",
+        "Answer the question below using these results. State the facts directly, cite them like [1], and present them the way that suits the question: text, or a ```ui block using only the addresses above, such as one section per finding with its link. If they do not answer it, say so.",
     );
     out
 }

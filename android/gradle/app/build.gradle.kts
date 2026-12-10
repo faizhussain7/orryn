@@ -54,7 +54,3 @@ tasks.named("preBuild") {
         }
     }
 }
-
-dependencies {
-    implementation("androidx.browser:browser:1.9.0")
-}

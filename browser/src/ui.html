@@ -1,0 +1,550 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+:root { --bg: #f6f4f0; --card: #ffffff; --field: #ebe8e2; --text: #1b1b1d; --muted: #6d6c72; --line: #e2dfd8; --accent: #a9690f; --on-accent: #ffffff; }
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #0b0b0c; --card: #171719; --field: #1e1e21; --text: #ededef; --muted: #929298; --line: #29292d; --accent: #e5a446; --on-accent: #1a1205; }
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body { height: 100%; overflow: hidden; }
+body { background: var(--bg); color: var(--text); font: 14px sans-serif; display: flex; flex-direction: column; }
+button { font: inherit; color: inherit; background: transparent; border: 0; cursor: pointer; }
+input { font: inherit; color: var(--text); background: transparent; border: 0; outline: none; min-width: 0; }
+img { display: block; }
+.clip { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+
+#bar { flex: none; position: relative; background: var(--bg); border-bottom: 1px solid var(--line); }
+#progress { position: absolute; left: 0; top: 0; height: 2px; width: 0; background: var(--accent); }
+body.loading #progress { animation: load 2.4s ease-out infinite; }
+@keyframes load { from { width: 4%; } to { width: 96%; } }
+#strip { height: 36px; display: flex; align-items: flex-end; padding: 0 8px; }
+.tab { flex: 1; max-width: 220px; min-width: 0; height: 32px; display: flex; align-items: center; border-radius: 10px 10px 0 0; margin-right: 3px; }
+.tab.on { background: var(--card); }
+.tab span { flex: 1; min-width: 0; padding-left: 12px; font-size: 12px; }
+#row, #findrow { height: 55px; display: flex; align-items: center; padding: 0 8px; }
+.icon { flex: none; width: 44px; height: 44px; border-radius: 22px; display: flex; align-items: center; justify-content: center; }
+.icon:active, .icon:hover { background: var(--field); }
+.pill:active, .item:active, .tile:active, .card:active, .search:active { opacity: .6; }
+.icon.small { width: 30px; height: 30px; border-radius: 15px; }
+.field { flex: 1; min-width: 0; height: 40px; display: flex; align-items: center; background: var(--field); border-radius: 20px; padding: 0 5px 0 14px; margin: 0 4px; }
+.field > img { flex: none; margin-right: 9px; }
+.field input { flex: 1; height: 38px; }
+#found { flex: none; color: var(--muted); font-size: 12px; margin: 0 8px; }
+#findrow { display: none; }
+body.finding #row { display: none; }
+body.finding #findrow { display: flex; }
+.number { min-width: 22px; height: 22px; border: 2px solid var(--text); border-radius: 6px; font-size: 11px; font-weight: bold; display: flex; align-items: center; justify-content: center; }
+@media (max-width: 699px) {
+  #bar { order: 2; border-bottom: 0; }
+  #strip, #row .wide { display: none; }
+  #row { height: 64px; padding: 0 6px 6px; }
+  .field { height: 48px; border-radius: 24px; background: var(--card); border: 1px solid var(--line); box-shadow: 0 4px 14px rgba(0,0,0,.28); }
+  .field input { height: 44px; text-align: center; }
+  .field input:focus { text-align: left; }
+  body.menu #panel { display: flex; flex-direction: column; justify-content: flex-end; }
+  body.menu .sheet { width: 100%; background: var(--field); border-radius: 26px 26px 0 0; padding-bottom: 14px; }
+}
+
+#panel { flex: 1; min-height: 0; overflow-y: auto; display: none; }
+body.covered #panel { display: block; }
+.sheet { max-width: 680px; margin: 0 auto; padding: 14px 16px 32px; }
+.head { display: flex; align-items: center; margin-bottom: 12px; }
+.head h2 { flex: 1; font-size: 22px; }
+h3 { font-size: 13px; color: var(--muted); margin: 20px 0 8px; }
+.pill { border-radius: 18px; padding: 9px 16px; margin: 0 8px 8px 0; background: var(--field); }
+.pill.on { background: var(--accent); color: var(--on-accent); }
+.group { background: var(--card); border-radius: 18px; padding: 4px 0; }
+.line { display: flex; align-items: center; padding: 0 8px 0 4px; }
+.item { flex: 1; min-width: 0; display: flex; align-items: center; text-align: left; padding: 9px 10px; }
+.item .words { flex: 1; min-width: 0; margin-left: 12px; }
+.item small { display: block; color: var(--muted); font-size: 12px; margin-top: 2px; }
+.avatar { flex: none; width: 34px; height: 34px; border-radius: 11px; display: flex; align-items: center; justify-content: center; font-weight: bold; color: #ffffff; text-transform: uppercase; }
+.avatar.plain { background: var(--field); }
+#lock { width: 16px; height: 16px; border-radius: 4px; flex: none; }
+.avatar.site { background: var(--field); }
+.avatar img { width: 22px; height: 22px; border-radius: 5px; }
+.tile .avatar img { width: 30px; height: 30px; }
+#strip img.mark { width: 14px; height: 14px; margin-right: 6px; flex: none; }
+.tiles { display: flex; flex-wrap: wrap; }
+.tile { width: 25%; min-width: 0; display: flex; flex-direction: column; align-items: center; padding: 10px 4px; font-size: 12px; text-align: center; }
+.tile .round { width: 52px; height: 52px; border-radius: 18px; background: var(--card); display: flex; align-items: center; justify-content: center; margin-bottom: 7px; }
+.tile.on .round { background: var(--accent); }
+.tile .avatar { width: 52px; height: 52px; border-radius: 18px; font-size: 19px; margin-bottom: 7px; }
+.tile span { max-width: 100%; }
+.cards { display: flex; flex-wrap: wrap; margin: 0 -5px; }
+.card { width: 50%; padding: 5px; }
+.card .inner { background: var(--card); border: 2px solid var(--card); border-radius: 16px; padding: 10px; }
+.card.on .inner { border-color: var(--accent); }
+.card .top { display: flex; align-items: center; justify-content: space-between; margin-bottom: 14px; }
+.card small { display: block; color: var(--muted); font-size: 12px; margin-top: 3px; }
+.zoom { display: flex; align-items: center; background: var(--card); border-radius: 18px; padding: 6px 10px; margin-top: 12px; }
+.zoom b { flex: 1; text-align: center; }
+.empty { color: var(--muted); padding: 28px 8px; text-align: center; }
+.brand { font: 34px serif; text-align: center; margin: 36px 0 22px; }
+.swatches { display: flex; flex-wrap: wrap; margin-bottom: 10px; }
+.swatches button { width: 44px; height: 44px; border-radius: 12px; border: 1px solid var(--line); margin: 0 8px 8px 0; }
+body.private #bar, body.private .field { background: #2a1f3d; color: #f2effa; }
+.search { display: flex; align-items: center; width: 100%; height: 50px; border-radius: 25px; background: var(--card); border: 1px solid var(--line); padding: 0 18px; color: var(--muted); }
+.search img { margin-right: 11px; }
+.message { background: var(--card); border-radius: 14px; padding: 14px; margin-bottom: 12px; white-space: pre-wrap; }
+.boxed { width: 100%; height: 44px; background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 0 14px; margin-bottom: 10px; }
+</style>
+</head>
+<body>
+<div id="bar">
+  <div id="progress"></div>
+  <div id="strip"></div>
+  <div id="row">
+    <button class="icon" id="back" title="Back" aria-label="Back"></button>
+    <button class="icon wide" id="forward" title="Forward"></button>
+    <button class="icon wide" id="home" title="Home"></button>
+    <div class="field">
+      <img id="lock" alt="">
+      <input id="address" spellcheck="false" placeholder="Search or type an address" aria-label="Address or search">
+      <button class="icon small" id="reload" title="Reload"></button>
+      <button class="icon small wide" id="star" title="Bookmark"></button>
+    </div>
+    <button class="icon" id="count" title="Tabs" aria-label="Tabs"><span class="number">1</span></button>
+    <button class="icon" id="menu" title="Menu" aria-label="Menu"></button>
+  </div>
+  <div id="findrow">
+    <div class="field"><input id="needle" spellcheck="false" placeholder="Find in page" aria-label="Find in page"><span id="found"></span></div>
+    <button class="icon" id="previous" title="Previous match"></button>
+    <button class="icon" id="following" title="Next match"></button>
+    <button class="icon" id="unfind" title="Close"></button>
+  </div>
+</div>
+<div id="panel"><div class="sheet" id="sheet"></div></div>
+<script>
+const $ = id => document.getElementById(id);
+const send = (action, extra) => alert(JSON.stringify(Object.assign({ do: action }, extra || {})));
+let state = null;
+let finding = false;
+let shownPanel = "";
+let drawn = "";
+
+const PATHS = {
+  back: "M15 5l-7 7 7 7",
+  forward: "M9 5l7 7-7 7",
+  up: "M5 15l7-7 7 7",
+  down: "M5 9l7 7 7-7",
+  reload: "M20 11a8 8 0 1 0-2.3 6.3M20 4v7h-7",
+  star: "M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8-4.3-4.1 5.9-.9z",
+  menu: "M5 12h.01M12 12h.01M19 12h.01",
+  plus: "M12 5v14M5 12h14",
+  minus: "M5 12h14",
+  close: "M6 6l12 12M18 6L6 18",
+  home: "M4 11l8-7 8 7M6 9.5V20h12V9.5",
+  lock: "M7 11V8a5 5 0 0 1 10 0v3M5 11h14v9H5z",
+  alert: "M12 4l9 16H3zM12 10v4M12 17h.01",
+  search: "M11 5a6 6 0 1 0 0 12 6 6 0 0 0 0-12zM20 20l-4.5-4.5",
+  book: "M6 4h12v16l-6-4-6 4z",
+  clock: "M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16zM12 8v4l3 2",
+  share: "M12 15V4M8 8l4-4 4 4M5 12v8h14v-8",
+  copy: "M9 9h11v11H9zM5 15H4V4h11v1",
+  desktop: "M3 5h18v11H3zM9 20h6M12 16v4",
+  gear: "M4 7h10M18 7h2M4 17h2M10 17h10M16 5v4M8 15v4",
+  external: "M14 4h6v6M20 4l-9 9M18 14v6H4V6h6",
+  power: "M12 4v8M7 7a7 7 0 1 0 10 0"
+};
+
+function darkNow() {
+  return matchMedia("(prefers-color-scheme: dark)").matches;
+}
+
+function ink(tone) {
+  const dark = darkNow();
+  if (tone === "accent") return dark ? "#e5a446" : "#a9690f";
+  if (tone === "faint") return dark ? "#4a4a50" : "#c3c0b9";
+  if (tone === "muted") return dark ? "#929298" : "#6d6c72";
+  if (tone === "invert") return dark ? "#1a1205" : "#ffffff";
+  return dark ? "#ededef" : "#1b1b1d";
+}
+
+function source(name, tone, size) {
+  const width = name === "menu" ? 3.2 : 1.9;
+  const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="' + size + '" height="' + size + '" viewBox="0 0 24 24" fill="none" stroke="' + ink(tone) + '" stroke-width="' + width + '" stroke-linecap="round" stroke-linejoin="round"><path d="' + PATHS[name] + '"/></svg>';
+  return "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg);
+}
+
+function glyph(name, tone, size) {
+  const s = size || 22;
+  return make("img", { src: source(name, tone, s), width: s, height: s, alt: "" });
+}
+
+function dress(id, name, tone, size) {
+  const holder = $(id);
+  const next = source(name, tone, size || 22);
+  const image = holder.firstChild;
+  if (image && image.getAttribute("src") === next) return;
+  holder.textContent = "";
+  holder.appendChild(glyph(name, tone, size));
+}
+
+function make(tag, props, ...children) {
+  const element = document.createElement(tag);
+  Object.assign(element, props || {});
+  for (const child of children) if (child) element.appendChild(child);
+  return element;
+}
+const text = value => document.createTextNode(value);
+
+function host(url) {
+  const match = /^[a-z]+:\/\/([^\/?#]+)/i.exec(url || "");
+  return match ? match[1].replace(/^www\./, "") : url || "";
+}
+
+function favicon(url) {
+  return (state && state.icons && state.icons[host(url)]) || "";
+}
+
+function avatar(url) {
+  const name = host(url) || "?";
+  const icon = favicon(url);
+  if (icon) return make("div", { className: "avatar site" }, make("img", { src: icon, alt: "" }));
+  let hue = 0;
+  for (let i = 0; i < name.length; i++) hue = (hue * 31 + name.charCodeAt(i)) % 360;
+  const element = make("div", { className: "avatar" }, text(name.charAt(0)));
+  element.style.background = "hsl(" + hue + ", 42%, 44%)";
+  return element;
+}
+
+const close = () => send("panel", { value: "" });
+
+function header(title, extra) {
+  return make("div", { className: "head" }, make("h2", null, text(title)), extra, make("button", { className: "pill", onclick: close }, text("Done")));
+}
+
+function row(lead, title, detail, press, remove) {
+  const words = make("div", { className: "words" }, make("div", { className: "clip" }, text(title || detail)));
+  if (detail) words.appendChild(make("small", { className: "clip" }, text(detail)));
+  const line = make("div", { className: "line" }, make("button", { className: "item", onclick: press }, lead, words));
+  if (remove) line.appendChild(make("button", { className: "icon small", onclick: remove, title: "Remove" }, glyph("close", "muted", 16)));
+  return line;
+}
+
+function iconLead(name) {
+  return make("div", { className: "avatar plain" }, glyph(name, "muted", 18));
+}
+
+function group(rows) {
+  return make("div", { className: "group" }, ...rows);
+}
+
+function tile(label, icon, press, on) {
+  return make("button", { className: on ? "tile on" : "tile", onclick: press },
+    make("div", { className: "round" }, glyph(icon, on ? "invert" : "text")),
+    make("span", { className: "clip" }, text(label)));
+}
+
+function choices(key, current, options) {
+  const box = make("div", { className: "tiles" });
+  for (const [value, label] of options) {
+    box.appendChild(make("button", { className: String(current) === value ? "pill on" : "pill", onclick: () => send("set", { key, value }) }, text(label)));
+  }
+  return box;
+}
+
+function pages(list, removal, empty) {
+  const holder = make("div");
+  const filter = make("input", { className: "boxed", placeholder: "Search", spellcheck: false });
+  const results = make("div");
+  const draw = () => {
+    const needle = filter.value.toLowerCase();
+    const found = list.filter(p => (p.title + " " + p.url).toLowerCase().indexOf(needle) >= 0).slice(0, 80);
+    results.textContent = "";
+    if (!found.length) {
+      results.appendChild(make("p", { className: "empty" }, text(needle ? "Nothing matches." : empty)));
+      return;
+    }
+    results.appendChild(group(found.map(p => row(avatar(p.url), p.title, host(p.url), () => send("open", { value: p.url }), () => send(removal, { value: p.url })))));
+  };
+  filter.oninput = draw;
+  draw();
+  holder.append(filter, results);
+  return holder;
+}
+
+function startPage(sheet) {
+  sheet.append(
+    make("div", { className: "brand" }, text(state.private ? "Private" : "Orryn")),
+    make("button", { className: "search", onclick: focusAddress }, glyph("search", "muted", 18), text("Search or type an address"))
+  );
+  if (state.private) sheet.append(make("div", { className: "message" }, text("History, cookies and site data from this window are deleted when you close it. Websites and your network can still see you.")));
+  if (state.bookmarks.length) {
+    const tiles = make("div", { className: "tiles" });
+    for (const page of state.bookmarks.slice(0, 8)) {
+      tiles.appendChild(make("button", { className: "tile", onclick: () => send("open", { value: page.url }) }, avatar(page.url), make("span", { className: "clip" }, text(page.title))));
+    }
+    sheet.append(make("h3", null, text("Bookmarks")), tiles);
+  }
+  if (state.history.length) {
+    sheet.append(make("h3", null, text("Recently visited")), group(state.history.slice(0, 6).map(page => row(avatar(page.url), page.title, host(page.url), () => send("open", { value: page.url })))));
+  }
+}
+
+function suggestions() {
+  const sheet = $("sheet");
+  sheet.textContent = "";
+  const typed = $("address").value.trim();
+  const needle = typed === state.url ? "" : typed.toLowerCase();
+  const rows = [];
+  if (needle) rows.push(row(iconLead("search"), typed, "Search or open", () => go(typed)));
+  const seen = {};
+  for (const page of state.bookmarks.concat(state.history)) {
+    if (rows.length >= 8) break;
+    if (seen[page.url] || (page.title + " " + page.url).toLowerCase().indexOf(needle) < 0) continue;
+    seen[page.url] = true;
+    rows.push(row(avatar(page.url), page.title, host(page.url), () => go(page.url)));
+  }
+  if (rows.length) sheet.append(group(rows));
+}
+
+const panels = {
+  menu: sheet => {
+    const settings = state.settings;
+    const tiles = make("div", { className: "tiles" },
+      tile("New tab", "plus", () => send("newtab")),
+      state.private ? null : tile("Private", "lock", () => send("private")),
+      tile("Forward", "forward", () => send("forward")),
+      tile("Reload", "reload", () => send("reload")),
+      tile(state.bookmarked ? "Saved" : "Save page", "star", () => send("bookmark"), state.bookmarked),
+      tile("Bookmarks", "book", () => send("panel", { value: "bookmarks" })),
+      tile("History", "clock", () => send("panel", { value: "history" })),
+      tile("Find", "search", startFinding),
+      tile("Copy link", "copy", () => send("copy")),
+      state.mobile ? tile("Share", "share", () => send("share")) : null,
+      tile("Desktop site", "desktop", () => send("set", { key: "desktop_site", value: String(!settings.desktop_site) }), settings.desktop_site),
+      tile("Home", "home", () => send("home")),
+      tile("Open outside", "external", () => send("external")),
+      tile("Settings", "gear", () => send("panel", { value: "settings" })),
+      tile("Close", "power", () => send("quit"))
+    );
+    const zoom = delta => () => send("set", { key: "zoom", value: String(settings.zoom + delta) });
+    const sizes = make("div", { className: "zoom" },
+      make("button", { className: "icon", onclick: zoom(-10), title: "Zoom out" }, glyph("minus", "text")),
+      make("b", null, text("Zoom " + settings.zoom + "%")),
+      make("button", { className: "icon", onclick: zoom(10), title: "Zoom in" }, glyph("plus", "text")));
+    sheet.append(header(host(state.url) || "Menu"), tiles, sizes);
+  },
+  tabs: sheet => {
+    const cards = make("div", { className: "cards" });
+    state.tabs.forEach((tab, index) => {
+      const shut = make("button", { className: "icon small", title: "Close tab" }, glyph("close", "muted", 16));
+      shut.onclick = event => { event.stopPropagation(); send("close", { index }); };
+      const blank = !tab.url || tab.url === "about:blank";
+      cards.appendChild(make("div", { className: tab.active ? "card on" : "card", onclick: () => send("tab", { index }) },
+        make("div", { className: "inner" },
+          make("div", { className: "top" }, blank ? iconLead("search") : avatar(tab.url), shut),
+          make("div", { className: "clip" }, text(tab.title)),
+          make("small", { className: "clip" }, text(blank ? "Start page" : host(tab.url))))));
+    });
+    sheet.append(header("Tabs", make("button", { className: "pill on", onclick: () => send("newtab") }, text("New tab"))), cards);
+  },
+  bookmarks: sheet => {
+    sheet.append(header("Bookmarks"), pages(state.bookmarks, "forget", "Save a page from the menu and it appears here."));
+  },
+  history: sheet => {
+    const clear = make("button", { className: "pill", onclick: () => send("clear", { value: "history" }) }, text("Clear"));
+    sheet.append(header("History", clear), pages(state.history, "unvisit", "Pages you visit appear here."));
+  },
+  settings: sheet => {
+    const settings = state.settings;
+    const home = make("input", { className: "boxed", value: settings.home, placeholder: "Empty shows the start page", spellcheck: false });
+    sheet.append(
+      header("Settings"),
+      make("h3", null, text("Search engine")),
+      choices("search", settings.search, [["duckduckgo", "DuckDuckGo"], ["google", "Google"], ["bing", "Bing"], ["brave", "Brave"]]),
+      make("h3", null, text("Home page")),
+      home,
+      make("button", { className: "pill", onclick: () => send("set", { key: "home", value: home.value }) }, text("Save home page")),
+      make("h3", null, text("Appearance")),
+      choices("theme", settings.theme, [["system", "System"], ["light", "Light"], ["dark", "Dark"]]),
+      make("h3", null, text("Keep history")),
+      choices("save_history", settings.save_history, [["true", "On"], ["false", "Off"]]),
+      make("h3", null, text("Block ads and trackers")),
+      choices("block_trackers", settings.block_trackers, [["true", "On"], ["false", "Off"]]),
+      make("h3", null, text("Reopen tabs on start")),
+      choices("restore_tabs", settings.restore_tabs, [["true", "On"], ["false", "Off"]]),
+      make("h3", null, text("Forget history and cookies on start")),
+      choices("clear_on_exit", settings.clear_on_exit, [["true", "On"], ["false", "Off"]]),
+      make("h3", null, text("Clear data")),
+      group([
+        row(iconLead("clock"), "History", "", () => send("clear", { value: "history" })),
+        row(iconLead("lock"), "Cookies and site data", "", () => send("clear", { value: "cookies" })),
+        row(iconLead("close"), "Cached files", "", () => send("clear", { value: "cache" }))
+      ])
+    );
+  },
+  dialog: sheet => {
+    const ask = state.dialog;
+    if (!ask) return;
+    sheet.append(make("h3", null, text(ask.from)));
+    if (ask.kind === "select") {
+      const rows = ask.options.map(option => row(null, option.label, "", () => option.disabled || send("answer", { ok: true, index: option.id })));
+      sheet.append(group(rows), make("button", { className: "pill", onclick: () => send("answer", { ok: false }) }, text("Cancel")));
+      return;
+    }
+    if (ask.message) sheet.append(make("div", { className: "message" }, text(ask.message)));
+    const input = make("input", { className: "boxed", value: ask.value || "", spellcheck: false });
+    const secret = make("input", { className: "boxed", type: "password", placeholder: "Password" });
+    if (ask.kind === "login") {
+      input.placeholder = "User name";
+      sheet.append(input, secret);
+    }
+    if (ask.kind === "color") {
+      const swatches = make("div", { className: "swatches" });
+      for (const color of ["#000000", "#ffffff", "#9ca3af", "#ef4444", "#f97316", "#eab308", "#22c55e", "#14b8a6", "#3b82f6", "#6366f1", "#a855f7", "#ec4899"]) {
+        const swatch = make("button", { title: color, onclick: () => { input.value = color; } });
+        swatch.style.background = color;
+        swatches.appendChild(swatch);
+      }
+      sheet.append(swatches);
+    }
+    if (ask.kind === "prompt" || ask.kind === "color") sheet.append(input);
+    sheet.append(make("button", { className: "pill on", onclick: () => send("answer", { ok: true, value: input.value, secret: secret.value }) }, text("OK")));
+    if (ask.kind !== "alert") sheet.append(make("button", { className: "pill", onclick: () => send("answer", { ok: false }) }, text("Cancel")));
+  }
+};
+
+function showAddress() {
+  const address = $("address");
+  if (document.activeElement === address) return;
+  address.value = state ? host(state.url) : "";
+}
+
+function paintBar() {
+  dress("back", "back", state.back ? "text" : "faint");
+  dress("forward", "forward", state.forward ? "text" : "faint");
+  dress("home", "home", "text");
+  dress("menu", "menu", state.panel === "menu" ? "accent" : "text");
+  dress("reload", "reload", state.loading ? "accent" : "muted", 17);
+  dress("star", "star", state.bookmarked ? "accent" : "muted", 17);
+  dress("previous", "up", "text");
+  dress("following", "down", "text");
+  dress("unfind", "close", "text");
+  const secure = state.url.indexOf("https://") === 0;
+  const plain = state.url.indexOf("http://") === 0;
+  $("lock").src = (secure && favicon(state.url)) || source(secure ? "lock" : plain ? "alert" : "search", plain ? "accent" : "muted", 15);
+  for (const number of document.querySelectorAll(".number")) number.textContent = state.tabs.length;
+}
+
+function update(next) {
+  state = next;
+  const body = document.body;
+  const covered = Boolean(state.panel) || state.start;
+  if (finding && (covered || state.loading)) finding = false;
+  body.className = (state.private ? "private " : "") + (covered ? "covered " : "") + (state.loading ? "loading " : "") + (state.panel === "menu" ? "menu " : "") + (finding ? "finding" : "");
+  paintBar();
+  if (shownPanel === "suggest" && state.panel !== "suggest") $("address").blur();
+  shownPanel = state.panel;
+  showAddress();
+
+  const strip = $("strip");
+  strip.textContent = "";
+  state.tabs.forEach((tab, index) => {
+    const name = make("span", { className: "clip", onclick: () => send("tab", { index }) }, text(tab.title));
+    const shut = make("button", { className: "icon small", onclick: () => send("close", { index }), title: "Close tab" }, glyph("close", "muted", 14));
+    const item = make("div", { className: tab.active ? "tab on" : "tab" });
+    if (favicon(tab.url)) item.appendChild(make("img", { className: "mark", src: favicon(tab.url), alt: "" }));
+    item.append(name, shut);
+    strip.appendChild(item);
+  });
+  strip.appendChild(make("button", { className: "icon small", onclick: () => send("newtab"), title: "New tab" }, glyph("plus", "text", 16)));
+
+  const view = state.panel || (state.start ? "start" : "");
+  const key = JSON.stringify([view, darkNow(), view && [state.tabs, Object.keys(state.icons || {}), state.bookmarks, state.history, state.settings, state.dialog, state.bookmarked]]);
+  if (key === drawn) return;
+  drawn = key;
+  const sheet = $("sheet");
+  sheet.textContent = "";
+  if (view === "suggest") suggestions();
+  else if (view === "start") startPage(sheet);
+  else if (panels[view]) panels[view](sheet);
+}
+
+function go(value) {
+  $("address").blur();
+  send("go", { value });
+}
+
+function focusAddress() {
+  $("address").focus();
+}
+
+function startFinding() {
+  finding = true;
+  $("needle").value = "";
+  $("found").textContent = "";
+  document.body.className = "finding";
+  send("findopen");
+  $("needle").focus();
+}
+
+function stopFinding() {
+  finding = false;
+  document.body.className = "";
+  $("needle").blur();
+  send("find", { value: "" });
+}
+
+function found(result) {
+  $("found").textContent = $("needle").value ? result : "";
+}
+
+const find = step => send("find", { value: $("needle").value, step });
+const toggle = name => send("panel", { value: state && state.panel === name ? "" : name });
+$("back").onclick = () => send("back");
+$("forward").onclick = () => send("forward");
+$("home").onclick = () => send("home");
+$("reload").onclick = () => send("reload");
+$("star").onclick = () => send("bookmark");
+$("count").onclick = () => toggle("tabs");
+$("menu").onclick = () => toggle("menu");
+
+let swipe = null;
+$("row").ontouchstart = event => {
+  const touch = event.touches[0];
+  swipe = document.activeElement === $("address") ? null : { x: touch.clientX, y: touch.clientY };
+};
+$("row").ontouchend = event => {
+  if (!swipe || !state) return;
+  const touch = event.changedTouches[0];
+  const dx = touch.clientX - swipe.x;
+  const dy = touch.clientY - swipe.y;
+  swipe = null;
+  if (dy < -28 && Math.abs(dy) > Math.abs(dx)) {
+    event.preventDefault();
+    send("panel", { value: "tabs" });
+  } else if (Math.abs(dx) > 70 && Math.abs(dx) > Math.abs(dy)) {
+    const active = state.tabs.findIndex(tab => tab.active);
+    const next = active + (dx < 0 ? 1 : -1);
+    if (next >= 0 && next < state.tabs.length) {
+      event.preventDefault();
+      send("tab", { index: next });
+    }
+  }
+};
+$("previous").onclick = () => find(-1);
+$("following").onclick = () => find(1);
+$("unfind").onclick = stopFinding;
+$("needle").oninput = () => find(0);
+$("needle").onkeydown = event => { if (event.key === "Enter") find(1); };
+$("address").onfocus = () => {
+  const address = $("address");
+  address.value = state ? state.url : "";
+  address.select();
+  send("panel", { value: "suggest" });
+};
+$("address").onblur = () => { if (state) $("address").value = host(state.url); };
+$("address").oninput = () => { if (state && state.panel === "suggest") suggestions(); };
+$("address").onkeydown = event => {
+  if (event.key === "Enter" && $("address").value.trim()) go($("address").value);
+};
+window.onload = () => send("ready");
+</script>
+</body>
+</html>

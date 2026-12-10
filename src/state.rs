@@ -1,6 +1,7 @@
+use crate::genui::{Picture, UiBlock};
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::crypto::VaultKey;
@@ -96,6 +97,10 @@ pub struct SavedMessage {
     pub model_tag: Option<String>,
     #[serde(default)]
     pub speed_tag: Option<String>,
+    #[serde(default)]
+    pub blocks: Vec<UiBlock>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unfinished: Option<u8>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -321,7 +326,8 @@ impl OrrynState {
         if self.ephemeral {
             return;
         }
-        let result = write_vault(self.sessions_locked, storage::SESSIONS_ENC, &self.sessions);
+        let result = write_vault(self.sessions_locked, storage::SESSIONS_ENC, &self.sessions)
+            .and_then(|()| keep_pictures(&self.sessions));
         self.note_save(&result);
     }
 
@@ -340,6 +346,18 @@ impl OrrynState {
             self.sessions.truncate(40);
         }
         self.save_sessions();
+    }
+
+    pub fn amend_reply(&mut self, session: &str, id: u64, amend: impl FnOnce(&mut SavedMessage)) {
+        let found = self
+            .sessions
+            .iter_mut()
+            .find(|s| s.id == session)
+            .and_then(|s| s.messages.iter_mut().find(|m| m.id == id && !m.user));
+        if let Some(message) = found {
+            amend(message);
+            self.save_sessions();
+        }
     }
 
     pub fn delete_session(&mut self, id: &str) {
@@ -435,7 +453,10 @@ impl OrrynState {
 pub type SharedState = Arc<RwLock<OrrynState>>;
 
 pub fn shared_state() -> SharedState {
-    Arc::new(RwLock::new(OrrynState::load()))
+    static SHARED: std::sync::OnceLock<SharedState> = std::sync::OnceLock::new();
+    SHARED
+        .get_or_init(|| Arc::new(RwLock::new(OrrynState::load())))
+        .clone()
 }
 
 fn load_json<T: for<'de> Deserialize<'de>>(name: &str) -> Option<T> {
@@ -448,6 +469,46 @@ fn save_json<T: Serialize>(name: &str, value: &T) -> Result<(), String> {
     let path = paths::data_dir().join(name);
     let bytes = serde_json::to_vec_pretty(value).map_err(|e| e.to_string())?;
     storage::write_atomic(&path, &bytes).map_err(|e| e.to_string())
+}
+
+fn pictures(session: &ChatSession) -> impl Iterator<Item = &Picture> {
+    session
+        .messages
+        .iter()
+        .flat_map(|m| &m.blocks)
+        .filter_map(|block| match block {
+            UiBlock::Gallery { items, .. } => Some(items),
+            _ => None,
+        })
+        .flatten()
+}
+
+fn keep_pictures(sessions: &[ChatSession]) -> Result<(), String> {
+    let dir = paths::data_dir();
+    let kept: HashSet<&str> = sessions
+        .iter()
+        .flat_map(pictures)
+        .map(|picture| picture.id.as_str())
+        .collect();
+    storage::prune_pictures(&dir, &kept);
+    let missing: Vec<&Picture> = sessions
+        .iter()
+        .flat_map(pictures)
+        .filter(|p| !p.bytes.is_empty() && !storage::picture_path(&dir, &p.id).exists())
+        .collect();
+    if missing.is_empty() {
+        return Ok(());
+    }
+    let key = VaultKey::load_or_create()?;
+    missing
+        .iter()
+        .try_for_each(|p| storage::save_picture(&dir, &p.id, &p.bytes, &key))
+}
+
+pub fn read_picture(id: &str) -> Option<std::sync::Arc<[u8]>> {
+    let blob = std::fs::read(storage::picture_path(&paths::data_dir(), id)).ok()?;
+    let key = VaultKey::load_or_create().ok()?;
+    Some(key.decrypt(&blob).ok()?.into())
 }
 
 fn write_vault<T: Serialize>(locked: bool, name: &str, items: &[T]) -> Result<(), String> {
