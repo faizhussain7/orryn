@@ -3,6 +3,7 @@ use crate::background;
 use crate::genui::UiBlock;
 use crate::llm::ChatMsg;
 use crate::reader;
+use crate::reasoning;
 use crate::state::{ChatSession, OrrynState, SavedMessage, SharedState, read_picture};
 use crate::tools;
 use crate::web;
@@ -18,6 +19,7 @@ pub struct Message {
     pub streaming: bool,
     pub steps: Vec<AgentStep>,
     pub steps_open: bool,
+    pub thought_open: bool,
     pub blocks: Vec<UiBlock>,
     pub interrupted: bool,
     pub resumes: u8,
@@ -345,7 +347,11 @@ impl Chat {
                 format!(
                     "**{}**\n\n{}",
                     if m.user { "You" } else { "Orryn" },
-                    m.body.trim()
+                    if m.user {
+                        m.body.trim()
+                    } else {
+                        reasoning::answer(&m.body).trim()
+                    }
                 )
             })
             .collect::<Vec<_>>()
@@ -355,13 +361,15 @@ impl Chat {
     fn history(&self) -> Vec<ChatMsg> {
         self.messages
             .iter()
-            .filter(|m| m.user || (!m.body.trim().is_empty() && m.body != INTERRUPTED))
+            .filter(|m| {
+                m.user || (!reasoning::answer(&m.body).trim().is_empty() && m.body != INTERRUPTED)
+            })
             .map(|m| {
                 if m.user {
                     ChatMsg::User(m.body.clone())
                 } else {
                     ChatMsg::Assistant {
-                        content: m.body.clone(),
+                        content: reasoning::answer(&m.body).to_string(),
                         tool_calls: Vec::new(),
                     }
                 }

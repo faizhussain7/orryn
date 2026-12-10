@@ -25,6 +25,14 @@ const N_CTX: u32 = if cfg!(target_os = "android") {
 const REPLY_RESERVE: usize = 1024;
 const N_BATCH: usize = 512;
 const N_UBATCH: u32 = 256;
+const THOUGHT_TOKENS: [&str; 6] = [
+    "<think>",
+    "</think>",
+    "<|channel>",
+    "<channel|>",
+    "<|channel|>",
+    "<|message|>",
+];
 
 struct CachedRuntime {
     path: PathBuf,
@@ -189,14 +197,46 @@ fn ensure_runtime<'a>(
         .ok_or_else(|| "Model runtime unavailable".to_string())
 }
 
+fn sampler(model: &LlamaModel, seed: u32) -> LlamaSampler {
+    let read = |key: &str, fallback: f32| {
+        model
+            .meta_val_str(&format!("general.sampling.{key}"))
+            .ok()
+            .and_then(|value| value.parse::<f32>().ok())
+            .filter(|value| value.is_finite())
+            .unwrap_or(fallback)
+    };
+    let temp = read("temp", 0.8);
+    let mut chain = vec![
+        LlamaSampler::penalties(
+            model.n_vocab(),
+            read("penalty_last_n", 64.0) as i32,
+            read("penalty_repeat", 1.05),
+            0.0,
+            0.0,
+        ),
+        LlamaSampler::top_k(read("top_k", 40.0) as i32),
+        LlamaSampler::top_p(read("top_p", 0.95), 1),
+        LlamaSampler::min_p(read("min_p", 0.05), 1),
+    ];
+    if temp > 0.0 {
+        chain.push(LlamaSampler::temp(temp));
+        chain.push(LlamaSampler::dist(seed));
+    } else {
+        chain.push(LlamaSampler::greedy());
+    }
+    LlamaSampler::chain_simple(chain)
+}
+
 pub struct LlamaEngine {
     label: String,
     path: PathBuf,
     tools: bool,
+    think: bool,
 }
 
 impl LlamaEngine {
-    pub fn load(path: &Path, name: &str) -> Result<Self, String> {
+    pub fn load(path: &Path, name: &str, think: bool) -> Result<Self, String> {
         if !path.exists() {
             return Err(format!("Missing model file: {}", path.display()));
         }
@@ -208,6 +248,7 @@ impl LlamaEngine {
             label: name.to_string(),
             path: path.to_path_buf(),
             tools,
+            think,
         })
     }
 
@@ -217,6 +258,7 @@ impl LlamaEngine {
         messages: &[ChatMsg],
         tools: &[Value],
         memory_context: &str,
+        think: bool,
     ) -> (String, bool) {
         let mut system_parts: Vec<String> = Vec::new();
         if !memory_context.trim().is_empty() {
@@ -281,6 +323,7 @@ impl LlamaEngine {
                 }
             }
             let mut extra = Map::new();
+            extra.insert("enable_thinking".to_string(), Value::Bool(think));
             if !rt.bos_str.is_empty() {
                 extra.insert("bos_token".to_string(), Value::String(rt.bos_str.clone()));
             }
@@ -429,13 +472,23 @@ impl InferenceEngine for LlamaEngine {
         let vocab = model.vocab();
         let max_prompt = (N_CTX as usize).saturating_sub(REPLY_RESERVE);
         let mut first = 0;
-        let tokens = loop {
-            let (mut prompt, add_bos) =
-                Self::render_prompt(rt, model, &messages[first..], tools, memory_context);
-            prompt.push_str(opening);
+        let (tokens, thought_opened) = loop {
+            let (mut prompt, add_bos) = Self::render_prompt(
+                rt,
+                model,
+                &messages[first..],
+                tools,
+                memory_context,
+                self.think,
+            );
+            let opened = prompt.trim_end().ends_with("<think>");
+            match opening.strip_prefix("<think>") {
+                Some(rest) if opened => prompt.push_str(rest.trim_start_matches('\n')),
+                _ => prompt.push_str(opening),
+            }
             let mut tokens = vocab.tokenize(prompt.as_bytes(), add_bos, true);
             if tokens.len() <= max_prompt {
-                break tokens;
+                break (tokens, opened);
             }
             let later = messages
                 .iter()
@@ -448,7 +501,7 @@ impl InferenceEngine for LlamaEngine {
                     let tail = tokens.split_off(tokens.len() - max_prompt * 2 / 3);
                     tokens.truncate(max_prompt / 3);
                     tokens.extend(tail);
-                    break tokens;
+                    break (tokens, opened);
                 }
             }
         };
@@ -482,6 +535,7 @@ impl InferenceEngine for LlamaEngine {
                     model_name: self.label.clone(),
                     tokens: 0,
                     tok_per_sec: 0.0,
+                    truncated: false,
                 });
             }
             batch.clear();
@@ -502,34 +556,38 @@ impl InferenceEngine for LlamaEngine {
             .map(|d| d.subsec_nanos())
             .unwrap_or(42);
 
-        let n_vocab = model.n_vocab();
-        let chain = vec![
-            LlamaSampler::penalties(n_vocab, 64, 1.1, 0.0, 0.0),
-            LlamaSampler::top_k(40),
-            LlamaSampler::temp(0.6),
-            LlamaSampler::top_p(0.9, 1),
-            LlamaSampler::dist(seed),
-        ];
-        let mut sampler = LlamaSampler::chain_simple(chain);
+        let mut sampler = sampler(model, seed);
 
-        let max_gen: usize = 1024;
         let mut generated = 0usize;
         let mut pending_bytes: Vec<u8> = Vec::new();
         let mut emitted_any = false;
+        let mut finished = false;
+        if thought_opened && opening.is_empty() {
+            on_chunk("<think>\n");
+            emitted_any = true;
+        }
         let started = Instant::now();
 
-        for _ in 0..max_gen {
-            if cancel.load(Ordering::Relaxed) || pos as u32 >= N_CTX {
+        while (pos as u32) < N_CTX {
+            if cancel.load(Ordering::Relaxed) {
+                finished = true;
                 break;
             }
             let last_idx = batch.n_tokens() - 1;
             let token = sampler.sample(ctx, last_idx);
 
             if vocab.is_eog(token) {
+                finished = true;
                 break;
             }
 
-            let piece = vocab.token_to_piece(token, false, None);
+            let mut piece = vocab.token_to_piece(token, false, None);
+            if piece.is_empty() {
+                let marker = vocab.token_to_piece(token, true, None);
+                if THOUGHT_TOKENS.iter().any(|m| m.as_bytes() == &marker[..]) {
+                    piece = marker;
+                }
+            }
             pending_bytes.extend_from_slice(&piece);
 
             match std::str::from_utf8(&pending_bytes) {
@@ -587,6 +645,7 @@ impl InferenceEngine for LlamaEngine {
             model_name: self.label.clone(),
             tokens: generated,
             tok_per_sec: generated as f32 / elapsed,
+            truncated: !finished,
         })
     }
 }

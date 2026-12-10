@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::agent::Wake;
 use crate::llm::{self, ChatMsg};
+use crate::reasoning;
 use crate::state::{OrrynState, SharedState};
 
 const WANTED: usize = 4;
@@ -198,7 +199,7 @@ fn publish(job: &Job, text: &str, wake: &Wake) {
 }
 
 fn generate(job: &Job, state: &SharedState, prompt: String, wake: &Wake) {
-    let engine = llm::build_engine(state);
+    let engine = llm::build_quiet_engine(state);
     if !engine.ready() || job.stop.load(Ordering::Relaxed) {
         return;
     }
@@ -208,7 +209,10 @@ fn generate(job: &Job, state: &SharedState, prompt: String, wake: &Wake) {
         if chunk.contains('\n') || chunk.contains('?') {
             publish(job, &text, wake);
         }
-        if text.len() > MAX_OUTPUT || job.questions.lock().len() >= WANTED {
+        if reasoning::answer(&text).len() > MAX_OUTPUT
+            || text.len() > MAX_OUTPUT * 8
+            || job.questions.lock().len() >= WANTED
+        {
             job.stop.store(true, Ordering::Relaxed);
         }
     });
@@ -254,7 +258,7 @@ fn prompt(state: &OrrynState) -> String {
 }
 
 fn questions(text: &str) -> Vec<String> {
-    let text = text.rsplit("</think>").next().unwrap_or(text);
+    let text = reasoning::answer(text);
     let mut found: Vec<String> = Vec::new();
     for line in text.split_inclusive(['\n', '?']) {
         let line = line

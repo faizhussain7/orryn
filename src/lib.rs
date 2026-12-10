@@ -14,6 +14,7 @@ pub mod notify;
 pub mod paths;
 pub mod platform;
 pub mod reader;
+pub mod reasoning;
 pub mod state;
 pub mod storage;
 pub mod suggest;

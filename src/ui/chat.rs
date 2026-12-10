@@ -14,6 +14,7 @@ use crate::agent::{AgentStep, StepKind, StepStatus};
 use crate::chat::Message;
 use crate::device::human_bytes;
 use crate::genui::{GenUiAction, Picture, SuggestionChip, UiBlock};
+use crate::reasoning;
 use crate::surface::{Part, caption_pictures, places_pictures, split};
 
 fn greeting(hour: u32) -> &'static str {
@@ -281,7 +282,12 @@ fn bubble(app: &App, pal: &Pal, kit: &Kit, message: &Message, width: f32, last: 
         .flatten()
         .cloned()
         .collect();
-    caption_pictures(&message.body, &mut pictures);
+    let parts = reasoning::split(&message.body);
+    let answer = parts.answer;
+    if !parts.thought.is_empty() || parts.thinking {
+        reply = reply.child(thought(pal, message, parts.thought, parts.thinking, &key));
+    }
+    caption_pictures(answer, &mut pictures);
     let card = |index: usize, block: &UiBlock| {
         cards::block(app, pal, kit, block, &format!("{key}-b{index}"), width)
     };
@@ -301,9 +307,19 @@ fn bubble(app: &App, pal: &Pal, kit: &Kit, message: &Message, width: f32, last: 
             );
         }
     }
-    if !message.body.is_empty() {
+    if !message.streaming && answer.trim().is_empty() && !parts.thought.is_empty() {
+        reply = reply.child(
+            label(
+                "The model only returned its reasoning. Ask again, or turn off Thinking in Settings.",
+                13.0,
+                pal.muted,
+            )
+            .wrap(),
+        );
+    }
+    if !answer.is_empty() {
         if app.state.read().settings.show_cards {
-            for (index, part) in split(&message.body).into_iter().enumerate() {
+            for (index, part) in split(answer).into_iter().enumerate() {
                 reply = reply.child(match part {
                     Part::Markdown(text) => markdown(kit, text, &format!("{key}-md{index}")),
                     Part::Surface(nodes) => {
@@ -314,12 +330,11 @@ fn bubble(app: &App, pal: &Pal, kit: &Kit, message: &Message, width: f32, last: 
                 });
             }
         } else {
-            reply = reply.child(markdown(kit, message.body.clone(), &format!("{key}-md")));
+            reply = reply.child(markdown(kit, answer.to_string(), &format!("{key}-md")));
         }
     }
 
-    let placed =
-        app.state.read().settings.show_cards && places_pictures(&message.body, pictures.len());
+    let placed = app.state.read().settings.show_cards && places_pictures(answer, pictures.len());
     if !message.streaming && !placed {
         for (index, block) in message.blocks.iter().enumerate() {
             if matches!(block, UiBlock::Gallery { .. }) {
@@ -329,7 +344,7 @@ fn bubble(app: &App, pal: &Pal, kit: &Kit, message: &Message, width: f32, last: 
     }
 
     if !message.streaming {
-        let body = message.body.clone();
+        let body = answer.to_string();
         let copied = app.copied.as_ref().is_some_and(|(copied, _)| *copied == id);
         let mut actions = row()
             .w_full()
@@ -465,6 +480,39 @@ fn step_line(pal: &Pal, kit: &Kit, step: &AgentStep) -> El {
                 .grow(1.0)
                 .min_w(0.0),
         )
+}
+
+fn thought(pal: &Pal, message: &Message, text: &str, thinking: bool, key: &str) -> El {
+    let id = message.id;
+    let title = if thinking && message.streaming {
+        "Thinking…"
+    } else {
+        "Thought process"
+    };
+    let mut block = col().w_full().gap(6.0).child(
+        row()
+            .key(format!("{key}-thought"))
+            .role("button")
+            .label(title)
+            .focusable(true)
+            .gap(6.0)
+            .center_y()
+            .on_press(move |app: &mut App| {
+                if let Some(m) = app.chat.messages.iter_mut().find(|m| m.id == id) {
+                    m.thought_open = !m.thought_open;
+                }
+            })
+            .child(label(title, 11.5, pal.muted))
+            .child(icon(&icons::DOWN, 12.0).color(pal.muted)),
+    );
+    if message.thought_open && !text.is_empty() {
+        block = block.child(
+            label(text.to_string(), 12.5, pal.secondary)
+                .wrap()
+                .selectable(true),
+        );
+    }
+    block
 }
 
 fn steps(pal: &Pal, kit: &Kit, message: &Message, key: &str) -> El {
@@ -794,14 +842,19 @@ pub fn message_menu(app: &App, kit: &Kit, shell: El, layer: &mut Vec<El>) -> El 
     let mut menu =
         context_menu("message-menu", shell, point).on_close(|app: &mut App| app.menu = None);
     if let Some((message, _, _)) = target {
-        let body = message.body.clone();
+        let shown = if message.user {
+            message.body.clone()
+        } else {
+            reasoning::answer(&message.body).to_string()
+        };
+        let body = shown.clone();
         menu = menu.item(MenuItem::new("Copy").icon(&icons::COPY).on_select_tx(
             move |app: &mut App, tx: &mut Tx| {
                 app.menu = None;
                 app.card_action(GenUiAction::CopyText(body.clone()), tx);
             },
         ));
-        let body = message.body.clone();
+        let body = shown.clone();
         menu = menu.item(
             MenuItem::new("Save to Memory")
                 .icon(&icons::MEMORY)
@@ -810,7 +863,7 @@ pub fn message_menu(app: &App, kit: &Kit, shell: El, layer: &mut Vec<El>) -> El 
                     app.card_action(GenUiAction::SaveMemory(body.clone()), tx);
                 }),
         );
-        let body = message.body.clone();
+        let body = shown;
         menu = menu.item(MenuItem::new("Share").icon(&icons::SHARE).on_select_tx(
             move |app: &mut App, tx: &mut Tx| {
                 app.menu = None;
