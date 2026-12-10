@@ -13,7 +13,7 @@ under its own license.
 | Marcellus font | SIL OFL 1.1 | <https://github.com/google/fonts/tree/main/ofl/marcellus> |
 | winit, sctk-adwaita, parley_engine, wgpu-hal, naga (patched by Rune) | Their upstream licenses | via the Rune repository |
 | LLVM libc++ (`libc++_shared.so` on Android) | Apache-2.0 WITH LLVM-exception | <https://libcxx.llvm.org> |
-| Servo browser engine and SpiderMonkey (in the built-in browser) | MPL-2.0 | <https://github.com/servo/servo> |
+| wry (in the built-in browser on macOS and Windows) | MIT or Apache-2.0 | <https://github.com/tauri-apps/wry> |
 | Gradle Wrapper | Apache-2.0 | <https://gradle.org> |
 
 Rune's own notices, including cursor images and other bundled assets, are in

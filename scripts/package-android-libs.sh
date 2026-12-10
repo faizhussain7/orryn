@@ -21,20 +21,10 @@ export GGML_CPU_ARM_ARCH="${GGML_CPU_ARM_ARCH-armv8.2-a+dotprod+fp16}"
 echo "==> building the native library ($ABI, features: ${FEATURES:-none})"
 cargo ndk -t "$ABI" -P 31 build --lib --release --locked --no-default-features --features "$FEATURES"
 
-TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
-if [[ -z "${ORRYN_SKIP_BROWSER:-}" ]]; then
-  echo "==> building the browser engine ($ABI)"
-  ANDROID_API_LEVEL=31 cargo ndk -t "$ABI" -P 31 build --lib --release --locked \
-    --manifest-path browser/Cargo.toml --target-dir "$TARGET_DIR"
-fi
-
 echo "==> collecting native libraries"
 rm -rf "$OUT_JNI"
 mkdir -p "$OUT_JNI"
 cp "${CARGO_TARGET_DIR:-$ROOT/target}/$TARGET/release/liborryn.so" "$OUT_JNI/"
-if [[ -z "${ORRYN_SKIP_BROWSER:-}" ]]; then
-  cp "$TARGET_DIR/$TARGET/release/liborrynbrowser.so" "$OUT_JNI/"
-fi
 CXX_SHARED="$(ls "$ANDROID_NDK_HOME"/toolchains/llvm/prebuilt/*/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so | head -n 1)"
 cp "$CXX_SHARED" "$OUT_JNI/"
 
