@@ -1,4 +1,8 @@
 <p align="center">
+  <img src="assets/orryn-logo.svg" alt="Orryn app icon" width="96">
+</p>
+
+<p align="center">
   <img src="docs/media/banner.png" alt="Orryn: a private AI companion that runs the model on your own device. Android, macOS and Windows." width="100%">
 </p>
 
@@ -13,12 +17,25 @@
   Download an open model once, and replies are written on your own phone or computer. No account.
 </p>
 
+## Watch it
+
+<table>
+  <tr>
+    <td width="68%" align="center" valign="middle">
+      <a href="docs/media/orryn-launch.mp4"><img src="docs/media/preview.webp" alt="Widescreen preview of the Orryn film: a question typed on a phone, a reply building into a timeline, tables and charts, and the app on phone and desktop."></a>
+    </td>
+    <td width="32%" align="center" valign="middle">
+      <a href="docs/media/orryn-launch-4x5.mp4"><img src="docs/media/preview-4x5.webp" alt="Vertical preview of the same film"></a>
+    </td>
+  </tr>
+  <tr>
+    <td align="center"><a href="docs/media/orryn-launch.mp4"><b>Full film with sound</b></a> (52 s, 16:9)</td>
+    <td align="center"><a href="docs/media/orryn-launch-4x5.mp4"><b>Vertical cut</b></a> (4:5)</td>
+  </tr>
+</table>
+
 <p align="center">
-  <a href="docs/media/orryn-launch.mp4">
-    <img src="docs/media/preview.webp" alt="Preview of the Orryn launch film: a question typed on a phone, a reply building into a timeline, tables and charts, and the app on phone and desktop." width="860">
-  </a>
-  <br>
-  <a href="docs/media/orryn-launch.mp4"><b>Watch the 52 second film</b></a>
+  Same film, other soundtracks: <a href="docs/media/orryn-launch-close-up.mp4">Close Up</a> or <a href="docs/media/orryn-launch-skyline.mp4">Skyline</a>
 </p>
 
 ## Replies that take shape
@@ -61,7 +78,7 @@ The model can answer with a timeline, table, chart, checklist, code block, diagr
 
 One interface adapts to portrait, landscape and desktop windows, in dark or light. Desktop builds add a tray icon, <kbd>Cmd/Ctrl</kbd> <kbd>Shift</kbd> <kbd>Space</kbd> to bring Orryn forward, native menus and drag-and-drop text files. <kbd>Cmd/Ctrl</kbd> <kbd>K</kbd> opens the command palette.
 
-<sub>Screenshots and film show the real interface filled with sample data. The replies in them are examples, not captured model output.</sub>
+<sub>Screenshots and film show the real interface filled with sample data. The replies in them are examples, not captured model output. Film music is from Mixkit under the <a href="https://mixkit.co/license/">Mixkit Stock Music Free License</a> and is not covered by this repository's MIT license.</sub>
 
 ## Also in the box
 
