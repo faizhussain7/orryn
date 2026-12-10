@@ -16,9 +16,10 @@ TARGET="aarch64-linux-android"
 APP="$ROOT/android/gradle/app/src/main"
 OUT_JNI="$APP/jniLibs/$ABI"
 FEATURES="${ORRYN_FEATURES-llm}"
+export GGML_CPU_ARM_ARCH="${GGML_CPU_ARM_ARCH-armv8.2-a+dotprod+fp16}"
 
 echo "==> building the native library ($ABI, features: ${FEATURES:-none})"
-cargo ndk -t "$ABI" -P 31 build --lib --release --no-default-features --features "$FEATURES"
+cargo ndk -t "$ABI" -P 31 build --lib --release --locked --no-default-features --features "$FEATURES"
 
 TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
 if [[ -z "${ORRYN_SKIP_BROWSER:-}" ]]; then

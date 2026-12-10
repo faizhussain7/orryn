@@ -8,7 +8,7 @@ android {
 
     defaultConfig {
         applicationId = "com.mfhapps.orryn"
-        minSdk = 26
+        minSdk = 31
         targetSdk = 36
         versionCode = 11
         versionName = "0.5.0"
@@ -33,7 +33,8 @@ android {
     buildTypes {
         release {
             signingConfig = signingConfigs.findByName("release")
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"

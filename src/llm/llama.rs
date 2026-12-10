@@ -56,9 +56,29 @@ static RUNTIME: OnceLock<Mutex<Option<CachedRuntime>>> = OnceLock::new();
 
 fn backend() -> Result<&'static LlamaBackend, String> {
     BACKEND
-        .get_or_init(|| LlamaBackend::init().map_err(|e| format!("llama backend init: {e}")))
+        .get_or_init(|| {
+            check_cpu()?;
+            LlamaBackend::init().map_err(|e| format!("llama backend init: {e}"))
+        })
         .as_ref()
         .map_err(Clone::clone)
+}
+
+#[cfg(target_os = "android")]
+fn check_cpu() -> Result<(), String> {
+    const HALF_FLOAT: libc::c_ulong = 1 << 10;
+    const DOT_PRODUCT: libc::c_ulong = 1 << 20;
+    let needed = HALF_FLOAT | DOT_PRODUCT;
+    if unsafe { libc::getauxval(libc::AT_HWCAP) } & needed == needed {
+        Ok(())
+    } else {
+        Err("This phone's processor is too old to run local models.".into())
+    }
+}
+
+#[cfg(not(target_os = "android"))]
+fn check_cpu() -> Result<(), String> {
+    Ok(())
 }
 
 fn runtime_slot() -> &'static Mutex<Option<CachedRuntime>> {

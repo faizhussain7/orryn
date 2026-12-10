@@ -8,7 +8,7 @@ VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)"
 APP="$ROOT/dist/Orryn.app"
 
 TARGET="${CARGO_TARGET_DIR:-$ROOT/target}"
-cargo build --release
+cargo build --release --locked
 if [[ -z "${ORRYN_SKIP_BROWSER:-}" ]]; then
   cargo build --release --locked --manifest-path browser/Cargo.toml --target-dir "$TARGET"
 fi
