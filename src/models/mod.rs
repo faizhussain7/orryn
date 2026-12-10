@@ -1,5 +1,7 @@
 mod catalog;
 mod download;
+mod fit;
+mod gguf;
 mod hub;
 
 pub use catalog::{
@@ -8,6 +10,8 @@ pub use catalog::{
     find_in, is_runnable_gguf, query_catalog, refresh_compat, sanitize_model,
 };
 pub use download::{DownloadProgress, download_model};
+pub use fit::{Fit, explain, fit, memory_needed};
+pub use gguf::{supports_tools, template_calls_tools};
 pub use hub::{Hub, RepoCard, RepoFacts, owner};
 
 use serde::{Deserialize, Serialize};

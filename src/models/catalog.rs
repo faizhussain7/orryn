@@ -3,11 +3,9 @@ use std::collections::{HashMap, HashSet};
 use serde::Deserialize;
 
 use crate::device::{DeviceProfile, human_bytes};
-use crate::models::{ModelId, ModelInfo, ModelStatus, dedupe_key, make_id};
+use crate::models::{Fit, ModelId, ModelInfo, ModelStatus, dedupe_key, explain, fit, make_id};
 
 const HF_API: &str = "https://huggingface.co/api/models";
-const UA: &str = concat!("Orryn/", env!("CARGO_PKG_VERSION"), " (MFH Apps)");
-const MB: u64 = 1024 * 1024;
 
 #[derive(Debug, Deserialize)]
 struct HfModel {
@@ -112,8 +110,8 @@ pub enum CatalogFilter {
 impl CatalogFilter {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Compatible => "Fits device",
-            Self::PhoneFriendly => "Phone",
+            Self::Compatible => "Can run",
+            Self::PhoneFriendly => "Runs well",
             Self::All => "All sizes",
         }
     }
@@ -216,7 +214,7 @@ pub struct CatalogQuery {
 impl CatalogQuery {
     pub fn active_filter_count(self) -> usize {
         let mut count = 0;
-        if self.fit != CatalogFilter::PhoneFriendly {
+        if self.fit != CatalogFilter::Compatible {
             count += 1;
         }
         if self.series != ModelSeries::All {
@@ -289,11 +287,7 @@ pub fn is_runnable_gguf(filename: &str) -> bool {
 }
 
 fn build_agent() -> ureq::Agent {
-    ureq::AgentBuilder::new()
-        .timeout_connect(std::time::Duration::from_secs(12))
-        .timeout_read(std::time::Duration::from_secs(30))
-        .user_agent(UA)
-        .build()
+    crate::net::builder(10, 25).build()
 }
 
 pub fn fetch_catalog(device: &DeviceProfile) -> Result<Vec<ModelInfo>, String> {
@@ -411,10 +405,7 @@ pub fn fetch_repo_variants(
 ) -> Result<Vec<ModelVariant>, String> {
     let agent = build_agent();
     let url = format!("{HF_API}/{repo}/tree/main?recursive=true");
-    let resp = agent
-        .get(&url)
-        .set("Accept", "application/json")
-        .call()
+    let resp = crate::net::call(agent.get(&url).set("Accept", "application/json"))
         .map_err(|e| e.to_string())?;
     let body = resp.into_string().map_err(|e| e.to_string())?;
     let entries: Vec<HfTreeEntry> = serde_json::from_str(&body).map_err(|e| e.to_string())?;
@@ -609,47 +600,20 @@ pub fn fallback_catalog(device: &DeviceProfile) -> Vec<ModelInfo> {
 
 pub fn refresh_compat(info: &mut ModelInfo, device: &DeviceProfile) {
     let known = info.size_bytes.filter(|&b| b > 0 && b < u64::MAX);
-    info.compatible = known
-        .map(|size| is_compatible(device, size, info.params_b))
-        .unwrap_or(false);
-    info.recommended = known
-        .map(|size| is_phone_friendly(device, size, info.params_b, &info.quant))
-        .unwrap_or(false);
+    let verdict = fit(device, known, info.params_b, &info.quant);
+    info.compatible = verdict.runs();
+    info.recommended = verdict == Fit::Smooth;
     info.size_label = known
         .map(human_bytes)
         .unwrap_or_else(|| "Size unknown".into());
-    if info.description.is_empty()
-        || info.description.starts_with("Fits")
-        || info.description.starts_with("Too")
-        || info.description.starts_with("Compatible")
-        || info.description.starts_with("Curated")
-        || info.description.starts_with("Verified")
-        || info.description.starts_with("Needs")
-        || info.description.starts_with("Ready")
-        || info.description.starts_with("Runs")
-        || info.description.starts_with("Size")
-    {
-        info.description = match known {
-            None => "Size not reported by Hugging Face".into(),
-            Some(size) if !info.compatible => format!(
-                "Needs {} · phone cap {}",
-                human_bytes(size),
-                human_bytes(device.max_model_bytes)
-            ),
-            Some(_) if info.recommended => "Ready for this phone".into(),
-            Some(_) => "Runs with less headroom".into(),
-        };
-    }
+    info.description = explain(device, known, info.params_b, &info.quant);
 }
 
 fn fetch_page_with_link(
     agent: &ureq::Agent,
     url: &str,
 ) -> Result<(Vec<HfModel>, Option<String>), String> {
-    let resp = agent
-        .get(url)
-        .set("Accept", "application/json")
-        .call()
+    let resp = crate::net::call(agent.get(url).set("Accept", "application/json"))
         .map_err(|e| e.to_string())?;
     let next_url = resp.header("Link").and_then(parse_next_link);
     let body = resp.into_string().map_err(|e| e.to_string())?;
@@ -748,8 +712,8 @@ fn pick_gguf(siblings: &[HfSibling], device: &DeviceProfile) -> Option<PickedFil
 fn detect_quant(name: &str) -> String {
     let u = name.to_uppercase();
     for q in [
-        "Q4_K_M", "Q4_K_S", "Q5_K_M", "Q5_0", "Q4_0", "Q4_1", "IQ4_XS", "IQ4_NL", "Q3_K_M",
-        "Q3_K_S", "Q6_K", "Q8_0",
+        "Q4_K_M", "Q4_K_S", "Q5_K_M", "Q5_K_S", "Q5_0", "Q4_0", "Q4_1", "IQ4_XS", "IQ4_NL",
+        "IQ3_XS", "IQ3_M", "IQ3_S", "Q3_K_L", "Q3_K_M", "Q3_K_S", "Q2_K", "Q6_K", "Q8_0",
     ] {
         if u.contains(q) {
             return q.into();
@@ -906,39 +870,6 @@ fn estimate_size_bytes(params_b: Option<f32>, quant: &str) -> Option<u64> {
     Some(((p as f64) * 1_000_000_000.0 * (bpw / 8.0)) as u64)
 }
 
-fn is_compatible(device: &DeviceProfile, size: u64, params: Option<f32>) -> bool {
-    if size == 0 || size == u64::MAX {
-        return false;
-    }
-    let disk_cap = device.free_disk_bytes.saturating_sub(512 * MB);
-    if size > disk_cap || size > device.max_model_bytes {
-        return false;
-    }
-    if let Some(p) = params
-        && p > device.max_params_b * 1.35
-    {
-        return false;
-    }
-    true
-}
-
-fn is_phone_friendly(device: &DeviceProfile, size: u64, params: Option<f32>, quant: &str) -> bool {
-    if !is_compatible(device, size, params) {
-        return false;
-    }
-    if matches!(quant, "Q8_0" | "Q6_K") {
-        return false;
-    }
-    if let Some(p) = params {
-        if p > device.max_params_b {
-            return false;
-        }
-    } else if quant == "GGUF" || size > device.max_model_bytes * 6 / 10 {
-        return false;
-    }
-    size <= device.max_model_bytes * 8 / 10
-}
-
 fn display_title(repo: &str, quant: &str, params: Option<f32>) -> String {
     let short = repo.split('/').next_back().unwrap_or(repo);
     let clean = short
@@ -991,19 +922,23 @@ fn enrich_sizes(agent: &ureq::Agent, models: &mut [ModelInfo], limit: usize) {
         .map(|(i, m)| (i, m.url.clone()))
         .collect();
 
-    let agent = agent.clone();
-    let results: Vec<_> = std::thread::scope(|scope| {
-        chunk
-            .into_iter()
-            .map(|(i, url)| {
-                let agent = agent.clone();
-                scope.spawn(move || (i, linked_size(&agent, &url)))
-            })
-            .collect::<Vec<_>>()
-            .into_iter()
-            .filter_map(|t| t.join().ok())
-            .collect()
-    });
+    let mut results = Vec::new();
+    for batch in chunk.chunks(6) {
+        let found: Vec<(usize, Option<u64>)> = std::thread::scope(|scope| {
+            batch
+                .iter()
+                .map(|(i, url)| scope.spawn(move || (*i, linked_size(agent, url))))
+                .collect::<Vec<_>>()
+                .into_iter()
+                .filter_map(|t| t.join().ok())
+                .collect()
+        });
+        let unreachable = found.iter().all(|(_, size)| size.is_none());
+        results.extend(found);
+        if unreachable {
+            break;
+        }
+    }
 
     for (i, size) in results {
         if let Some(bytes) = size

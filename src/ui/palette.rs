@@ -1,4 +1,4 @@
-use rune::{ColorScheme, El, Key, KeyEvent, Tx, col, row};
+use rune::{El, Key, KeyEvent, Tx, col, row};
 use rune_kit::{Kit, TextInput};
 
 use super::theme::{Pal, label};
@@ -86,17 +86,8 @@ fn run(app: &mut App, command: Command, tx: &mut Tx) {
             app.say("Chat copied", tx);
         }
         Command::ToggleTheme => {
-            let dark = {
-                let mut state = app.state.write();
-                state.settings.dark_mode = !state.settings.dark_mode;
-                state.save_settings();
-                state.settings.dark_mode
-            };
-            tx.set_color_scheme(if dark {
-                ColorScheme::Dark
-            } else {
-                ColorScheme::Light
-            });
+            let dark = !app.dark();
+            app.set_theme(false, dark, tx);
         }
         Command::ToggleWeb => app.toggle_web(tx),
         Command::OpenChat(id) => app.open_session(&id, tx),

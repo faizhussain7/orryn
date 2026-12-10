@@ -7,9 +7,9 @@ use std::time::Duration;
 
 use crate::device::human_bytes;
 use crate::models::{ModelId, ModelInfo, safe_filename};
+use crate::net::{self, Failure, LOST};
 use crate::paths;
 
-const UA: &str = concat!("Orryn/", env!("CARGO_PKG_VERSION"), " (MFH Apps)");
 const WORKERS: usize = 4;
 const CHUNK_BYTES: u64 = if cfg!(test) {
     1024 * 1024
@@ -19,6 +19,8 @@ const CHUNK_BYTES: u64 = if cfg!(test) {
 const BUF: usize = 256 * 1024;
 const MB: u64 = 1024 * 1024;
 const MAX_CHUNK_RETRIES: u32 = if cfg!(test) { 1 } else { 8 };
+const WAIT_ROUNDS: u32 = 40;
+const WAIT_STEPS: u32 = 100;
 
 #[derive(Debug, Clone)]
 pub struct DownloadProgress {
@@ -29,6 +31,7 @@ pub struct DownloadProgress {
     pub error: Option<String>,
     pub speed_bps: u64,
     pub cancelled: bool,
+    pub waiting: bool,
 }
 
 impl DownloadProgress {
@@ -46,13 +49,15 @@ impl DownloadProgress {
 }
 
 fn build_agent() -> ureq::Agent {
-    ureq::AgentBuilder::new()
-        .timeout_connect(Duration::from_secs(25))
-        .timeout_read(Duration::from_secs(45))
-        .timeout_write(Duration::from_secs(30))
-        .redirects(10)
-        .user_agent(UA)
-        .build()
+    net::builder(25, 45).redirects(10).build()
+}
+
+fn lost(at: u64, failure: Failure) -> String {
+    if failure.temporary() {
+        format!("{LOST} at {}: {failure}", human_bytes(at))
+    } else {
+        failure.to_string()
+    }
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -89,7 +94,7 @@ impl Resume {
         let same = state.url == url
             && state.len == len
             && state.chunk == CHUNK_BYTES
-            && state.sha256 == *sha256
+            && (sha256.is_none() || state.sha256 == *sha256)
             && state
                 .done
                 .iter()
@@ -104,18 +109,38 @@ pub fn download_model(
     progress: Arc<AtomicU64>,
     total: Arc<AtomicU64>,
     cancel: Arc<AtomicBool>,
+    waiting: &AtomicBool,
 ) -> Result<PathBuf, String> {
     let dest = crate::models::local_path(model);
     let partial = paths::models_dir().join(format!("{}.partial", safe_filename(&model.filename)));
-    download_to(
-        &model.url,
-        model.size_bytes,
-        &dest,
-        &partial,
-        progress,
-        total,
-        cancel,
-    )
+    let mut rounds = 0;
+    loop {
+        waiting.store(false, Ordering::Relaxed);
+        let result = download_to(
+            &model.url,
+            model.size_bytes,
+            &dest,
+            &partial,
+            progress.clone(),
+            total.clone(),
+            cancel.clone(),
+        );
+        match result {
+            Err(err) if err.starts_with(LOST) && rounds < WAIT_ROUNDS => rounds += 1,
+            other => return other,
+        }
+        waiting.store(true, Ordering::Relaxed);
+        for _ in 0..WAIT_STEPS {
+            if cancel.load(Ordering::Relaxed) {
+                let _ = std::fs::remove_file(&partial);
+                let mut state = partial.as_os_str().to_os_string();
+                state.push(".json");
+                let _ = std::fs::remove_file(state);
+                return Err("Cancelled".into());
+            }
+            std::thread::sleep(Duration::from_millis(150));
+        }
+    }
 }
 
 fn download_to(
@@ -153,7 +178,7 @@ fn download_to(
         let _ = std::fs::remove_file(&state_path);
     };
 
-    let ranged = len > 2 * MB && probe_range(&agent, url);
+    let ranged = len > 2 * MB && probe_range(&agent, url)?;
     let resumed = if ranged {
         Resume::load(&state_path, partial, url, len, &sha256)
     } else {
@@ -192,6 +217,7 @@ fn download_to(
         return Err("Cancelled".into());
     }
 
+    let expected_sha = resume.sha256.clone().or(sha256);
     let result = if ranged {
         resume.save(&state_path)?;
         download_chunked_parallel(
@@ -229,7 +255,7 @@ fn download_to(
         ));
     }
 
-    if let Some(expected) = &sha256 {
+    if let Some(expected) = &expected_sha {
         let actual = file_sha256(partial, &cancel)?;
         if actual != *expected {
             discard();
@@ -244,12 +270,7 @@ fn download_to(
 }
 
 fn linked_metadata(url: &str) -> (Option<u64>, Option<String>) {
-    let agent = ureq::AgentBuilder::new()
-        .timeout_connect(Duration::from_secs(25))
-        .timeout_read(Duration::from_secs(45))
-        .redirects(0)
-        .user_agent(UA)
-        .build();
+    let agent = net::builder(25, 45).redirects(0).build();
     let mut current = url.to_string();
     for _ in 0..5 {
         let Ok(resp) = agent.head(&current).call() else {
@@ -371,10 +392,10 @@ fn header_size(resp: &ureq::Response) -> Option<u64> {
         .filter(|n| *n > 0)
 }
 
-fn probe_range(agent: &ureq::Agent, url: &str) -> bool {
-    match agent.get(url).set("Range", "bytes=0-0").call() {
-        Ok(resp) => resp.status() == 206 || resp.header("Content-Range").is_some(),
-        Err(_) => false,
+fn probe_range(agent: &ureq::Agent, url: &str) -> Result<bool, String> {
+    match net::call(agent.get(url).set("Range", "bytes=0-0")) {
+        Ok(resp) => Ok(resp.status() == 206 || resp.header("Content-Range").is_some()),
+        Err(failure) => Err(lost(0, failure)),
     }
 }
 
@@ -498,9 +519,10 @@ fn download_chunk_with_retries(
         let resp = match req_res {
             Ok(r) => r,
             Err(e) => {
+                let failure = Failure::from(e);
                 attempt += 1;
-                if attempt > MAX_CHUNK_RETRIES {
-                    return Err(format!("Network error at {}: {e}", human_bytes(cur_start)));
+                if !failure.temporary() || attempt > MAX_CHUNK_RETRIES {
+                    return Err(lost(cur_start, failure));
                 }
                 *agent = build_agent();
                 sleep_backoff(attempt, cancel);
@@ -557,11 +579,7 @@ fn download_chunk_with_retries(
         if got < expected && read_failed {
             attempt += 1;
             if attempt > MAX_CHUNK_RETRIES {
-                return Err(format!(
-                    "Stream interrupted at {} / {}",
-                    human_bytes(start + got),
-                    human_bytes(end + 1)
-                ));
+                return Err(lost(start + got, Failure::Offline));
             }
             *agent = build_agent();
             sleep_backoff(attempt, cancel);
@@ -600,9 +618,10 @@ fn download_resumable_single(
         let resp = match req.call() {
             Ok(r) => r,
             Err(e) => {
+                let failure = Failure::from(e);
                 attempt += 1;
-                if attempt > MAX_CHUNK_RETRIES {
-                    return Err(format!("GET failed: {e}"));
+                if !failure.temporary() || attempt > MAX_CHUNK_RETRIES {
+                    return Err(lost(downloaded, failure));
                 }
                 agent = build_agent();
                 sleep_backoff(attempt, &cancel);
@@ -652,10 +671,7 @@ fn download_resumable_single(
         }
         attempt += 1;
         if attempt > MAX_CHUNK_RETRIES {
-            return Err(format!(
-                "Download interrupted at {}",
-                human_bytes(downloaded)
-            ));
+            return Err(lost(downloaded, Failure::Offline));
         }
         agent = build_agent();
         sleep_backoff(attempt, &cancel);
@@ -665,7 +681,7 @@ fn download_resumable_single(
 }
 
 fn sleep_backoff(attempt: u32, cancel: &Arc<AtomicBool>) {
-    let ms = (attempt as u64 * 700).min(4500);
+    let ms = (attempt as u64 * 1500).min(10_000);
     let steps = (ms / 150).max(1);
     for _ in 0..steps {
         if cancel.load(Ordering::Relaxed) {

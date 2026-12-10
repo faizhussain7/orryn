@@ -3,6 +3,7 @@ use rune_kit::{BarChart, Kit, Markdown};
 
 use super::theme::{Kind, Pal, bullet, button, chip, divider, label, panel, pill, strong};
 use super::{App, icons};
+use crate::compose::number;
 use crate::genui::{GenUiAction, MetricItem, NativeAction, UiBlock};
 
 fn act(element: El, action: GenUiAction) -> El {
@@ -184,7 +185,13 @@ pub fn block(app: &App, pal: &Pal, kit: &Kit, block: &UiBlock, key: &str, width:
                     "Explain this",
                     Kind::Secondary,
                 ),
-                GenUiAction::SendPrompt(format!("Explain the key takeaways from {title}")),
+                GenUiAction::SendPrompt(format!(
+                    "Explain what stands out in {title}: {}",
+                    bars.iter()
+                        .map(|b| format!("{} {} {unit}", b.label, b.value))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )),
             )),
         UiBlock::Insight {
             title,
@@ -236,34 +243,63 @@ pub fn block(app: &App, pal: &Pal, kit: &Kit, block: &UiBlock, key: &str, width:
                 .max(rows.iter().map(Vec::len).max().unwrap_or(0))
                 .max(1);
             let cell_w = ((width - 30.0) / columns as f32).floor().max(96.0);
-            let line =
-                |cells: &[String], head: bool| {
-                    let mut line = row().gap(0.0);
-                    for index in 0..columns {
-                        let value = cells.get(index).cloned().unwrap_or_default();
-                        let color = if head {
-                            pal.muted
-                        } else if index == 0 {
-                            pal.text
-                        } else {
-                            pal.secondary
-                        };
-                        line =
-                            line.child(
-                                col().w(cell_w).py(7.0).pr(8.0).shrink().child(
-                                    label(value, 12.0, color).w_full().wrap().selectable(true),
-                                ),
-                            );
+            let sort_key = format!("{key}-sort");
+            let picked = app.picks.get(&sort_key).copied().unwrap_or(0);
+            let mut shown: Vec<&Vec<String>> = rows.iter().collect();
+            if picked > 0 {
+                let column = (picked - 1) / 2;
+                let cell = |row: &Vec<String>| row.get(column).cloned().unwrap_or_default();
+                shown.sort_by(|a, b| {
+                    let (a, b) = (cell(a), cell(b));
+                    match (number(&a), number(&b)) {
+                        (Some((x, _)), Some((y, _))) => x.total_cmp(&y),
+                        _ => a.to_lowercase().cmp(&b.to_lowercase()),
                     }
-                    line
+                });
+                if picked % 2 == 0 {
+                    shown.reverse();
+                }
+            }
+            let cell = |value: String, color| {
+                col()
+                    .w(cell_w)
+                    .py(7.0)
+                    .pr(8.0)
+                    .shrink()
+                    .child(label(value, 12.0, color).w_full().wrap())
+            };
+            let mut head = row().gap(0.0);
+            for index in 0..columns {
+                let name = headers.get(index).cloned().unwrap_or_default();
+                let up = index * 2 + 1;
+                let (shown_name, next) = if picked == up {
+                    (format!("{name} ↑"), up + 1)
+                } else if picked == up + 1 {
+                    (format!("{name} ↓"), 0)
+                } else {
+                    (name.clone(), up)
                 };
+                head = head.child(act(
+                    cell(shown_name, pal.muted)
+                        .key(format!("{key}-head{index}"))
+                        .role("button")
+                        .label(format!("Sort by {name}"))
+                        .focusable(true),
+                    GenUiAction::SelectTab(sort_key.clone(), next),
+                ));
+            }
             let mut table = col()
                 .key(format!("{key}-grid"))
                 .w_full()
                 .scroll_x()
-                .child(line(headers, true));
-            for cells in rows {
-                table = table.child(divider(pal)).child(line(cells, false));
+                .child(head);
+            for cells in shown {
+                let mut line = row().gap(0.0);
+                for index in 0..columns {
+                    let color = if index == 0 { pal.text } else { pal.secondary };
+                    line = line.child(cell(cells.get(index).cloned().unwrap_or_default(), color));
+                }
+                table = table.child(divider(pal)).child(line);
             }
             let mut copy = vec![headers.join(" | ")];
             copy.extend(rows.iter().map(|r| r.join(" | ")));
@@ -276,33 +312,52 @@ pub fn block(app: &App, pal: &Pal, kit: &Kit, block: &UiBlock, key: &str, width:
         }
         UiBlock::Timeline { title, steps } => {
             let mut card = card.child(header(pal, title, Some(format!("{} steps", steps.len()))));
-            for step in steps {
-                card = card.child(
-                    row()
-                        .w_full()
-                        .gap(10.0)
-                        .child(status_mark(pal, &step.status))
-                        .child(
-                            col()
-                                .grow(1.0)
-                                .min_w(0.0)
-                                .gap(2.0)
-                                .child(label(step.title.clone(), 12.5, pal.text).w_full().wrap())
-                                .child(label(step.detail.clone(), 11.5, pal.muted).w_full().wrap()),
-                        ),
-                );
+            for (index, step) in steps.iter().enumerate() {
+                let id = format!("{key}-step{index}");
+                let status = if app.checked.contains(&id) {
+                    "done"
+                } else {
+                    step.status.as_str()
+                };
+                let mut text = col()
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .gap(2.0)
+                    .child(label(step.title.clone(), 12.5, pal.text).w_full().wrap());
+                if !step.detail.is_empty() {
+                    text = text.child(label(step.detail.clone(), 11.5, pal.muted).w_full().wrap());
+                }
+                let line = row()
+                    .key(id.clone())
+                    .role("checkbox")
+                    .label(step.title.clone())
+                    .checked(status == "done")
+                    .focusable(true)
+                    .w_full()
+                    .py(3.0)
+                    .gap(10.0)
+                    .child(status_mark(pal, status))
+                    .child(text);
+                card = card.child(act(line, GenUiAction::ToggleCheck(id)));
             }
+            let outline = steps
+                .iter()
+                .map(|s| s.title.as_str())
+                .collect::<Vec<_>>()
+                .join("; ");
             card.child(
                 row()
                     .w_full()
                     .gap(8.0)
                     .child(act(
                         button(pal, format!("{key}-keep"), "Save plan", Kind::Secondary),
-                        GenUiAction::SaveMemory(format!("Approved plan: {title}")),
+                        GenUiAction::SaveMemory(format!("{title}: {outline}")),
                     ))
                     .child(act(
                         button(pal, format!("{key}-refine"), "Refine", Kind::Ghost),
-                        GenUiAction::SendPrompt(format!("Refine and expand the plan: {title}")),
+                        GenUiAction::SendPrompt(format!(
+                            "Refine and expand this plan ({title}): {outline}"
+                        )),
                     )),
             )
         }

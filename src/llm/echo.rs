@@ -2,7 +2,7 @@ use std::sync::atomic::AtomicBool;
 
 use serde_json::Value;
 
-use super::{ChatMsg, GenerationStats, InferenceEngine, ResponseFormat};
+use super::{ChatMsg, GenerationStats, InferenceEngine};
 
 pub struct EchoEngine {
     label: String,
@@ -49,7 +49,6 @@ impl InferenceEngine for EchoEngine {
         _messages: &[ChatMsg],
         _tools: &[Value],
         _memory_context: &str,
-        _format: ResponseFormat,
         _cancel: &AtomicBool,
         on_chunk: &mut dyn FnMut(&str),
     ) -> Result<GenerationStats, String> {

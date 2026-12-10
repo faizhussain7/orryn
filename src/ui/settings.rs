@@ -1,8 +1,8 @@
-use rune::{ColorScheme, El, ScrollSpec, Tx, col, el, row};
+use rune::{El, ScrollSpec, Tx, col, el, row};
 use rune_kit::{Kit, Switch};
 
 use super::theme::{
-    Kind, Pal, button, chip, display, divider, label, panel, section_title, strong,
+    Kind, Pal, button, chip, display, divider, label, panel, pill, section_title, strong,
 };
 use super::{App, COLUMN, Layout, MOBILE};
 use crate::device::human_bytes;
@@ -29,22 +29,114 @@ fn toggle(kit: &Kit, name: &str, value: bool, flip: fn(&mut AppSettings)) -> El 
     Switch::new(value)
         .label(name)
         .hide_label()
-        .on_toggle_tx(move |app: &mut App, tx: &mut Tx| {
-            let dark = {
-                let mut state = app.state.write();
-                flip(&mut state.settings);
-                state.save_settings();
-                state.settings.dark_mode
-            };
-            tx.set_color_scheme(if dark {
-                ColorScheme::Dark
-            } else {
-                ColorScheme::Light
-            });
-            app.tap(tx);
-        })
+        .on_toggle_tx(move |app: &mut App, tx: &mut Tx| app.flip(flip, tx))
         .build(kit)
         .key(format!("switch-{name}"))
+}
+
+fn assistant(app: &App, pal: &Pal, kit: &Kit, settings: &AppSettings) -> El {
+    let tools_hint = if app.tools_available() {
+        "Let the model use this device when you ask"
+    } else {
+        "The active model cannot call tools"
+    };
+    panel(pal)
+        .shrink()
+        .child(line(
+            pal,
+            "Memory",
+            "Use what you saved in the vault",
+            toggle(kit, "Memory", settings.use_memory, |s| {
+                s.use_memory = !s.use_memory
+            }),
+        ))
+        .child(line(
+            pal,
+            "Device tools",
+            tools_hint,
+            toggle(kit, "Device tools", settings.use_tools, |s| {
+                s.use_tools = !s.use_tools
+            }),
+        ))
+        .child(line(
+            pal,
+            "Web search",
+            "Questions may be sent to the internet",
+            toggle(kit, "Web search", settings.web_search, |s| {
+                s.web_search = !s.web_search
+            }),
+        ))
+        .child(line(
+            pal,
+            "Rich replies",
+            "Tables, charts, steps and checklists",
+            toggle(kit, "Rich replies", settings.show_cards, |s| {
+                s.show_cards = !s.show_cards
+            }),
+        ))
+}
+
+fn theme_choice(pal: &Pal, settings: &AppSettings) -> El {
+    let choices = [
+        ("System", true, settings.dark_mode, settings.follow_system),
+        (
+            "Light",
+            false,
+            false,
+            !settings.follow_system && !settings.dark_mode,
+        ),
+        (
+            "Dark",
+            false,
+            true,
+            !settings.follow_system && settings.dark_mode,
+        ),
+    ];
+    let mut pills = row().gap(6.0);
+    for (name, follow, dark, on) in choices {
+        pills = pills.child(
+            pill(pal, format!("theme-{name}"), name, on)
+                .on_press(move |app: &mut App, tx: &mut Tx| app.set_theme(follow, dark, tx)),
+        );
+    }
+    col()
+        .w_full()
+        .gap(8.0)
+        .child(label("Theme", 13.0, pal.text))
+        .child(pills)
+}
+
+fn system(pal: &Pal) -> El {
+    let screens: &[(&str, &str, &str)] = if MOBILE {
+        &[
+            ("notifications", "Notifications", "Sounds and channels"),
+            ("battery", "Battery", "Keep long downloads running"),
+            ("internet", "Internet", "Wi-Fi and mobile data"),
+            ("storage", "Storage", "Space used on this phone"),
+            ("display", "Display", "Brightness and text size"),
+        ]
+    } else {
+        &[
+            ("models", "Models folder", "Where model files are kept"),
+            ("notifications", "Notifications", "System alert settings"),
+        ]
+    };
+    let mut card = panel(pal).shrink();
+    for &(screen, title, hint) in screens {
+        card = card.child(line(
+            pal,
+            title,
+            hint,
+            button(pal, format!("system-{screen}"), "Open", Kind::Ghost).on_press(
+                move |app: &mut App, tx: &mut Tx| {
+                    if !tools::open_system(screen) {
+                        app.say("That screen is not available here", tx);
+                    }
+                },
+            ),
+        ));
+    }
+    card
 }
 
 fn permissions(app: &App, pal: &Pal) -> El {
@@ -121,24 +213,11 @@ pub fn view(app: &App, pal: &Pal, kit: &Kit, layout: Layout) -> El {
         page = page.child(display("Settings", 28.0, pal.text));
     }
 
-    if MOBILE {
-        page = page
-            .child(section_title(pal, "Device permissions"))
-            .child(permissions(app, pal));
-    }
+    page = page
+        .child(section_title(pal, "Assistant"))
+        .child(assistant(app, pal, kit, &settings));
 
-    let mut appearance = panel(pal).shrink().child(line(
-        pal,
-        "Dark mode",
-        if settings.dark_mode {
-            "Black background"
-        } else {
-            "White background"
-        },
-        toggle(kit, "Dark mode", settings.dark_mode, |s| {
-            s.dark_mode = !s.dark_mode
-        }),
-    ));
+    let mut appearance = panel(pal).shrink().child(theme_choice(pal, &settings));
     if MOBILE {
         appearance = appearance.child(line(
             pal,
@@ -189,6 +268,13 @@ pub fn view(app: &App, pal: &Pal, kit: &Kit, layout: Layout) -> El {
                 ),
             )),
     );
+
+    if MOBILE {
+        page = page
+            .child(section_title(pal, "Device permissions"))
+            .child(permissions(app, pal));
+    }
+    page = page.child(section_title(pal, "System")).child(system(pal));
 
     let tile = |name: &str, value: String| {
         col()

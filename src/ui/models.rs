@@ -8,7 +8,7 @@ use super::theme::{
 use super::{App, COLUMN, Layout, Sheet, icons};
 use crate::device::human_bytes;
 use crate::models::{
-    CatalogFilter, CatalogSort, ModelCategory, ModelInfo, ModelSeries, ModelStatus, RepoFacts,
+    CatalogFilter, CatalogSort, Fit, ModelCategory, ModelInfo, ModelSeries, ModelStatus, RepoFacts,
     owner,
 };
 
@@ -44,10 +44,27 @@ fn state_chip(app: &App, pal: &Pal, model: &ModelInfo) -> El {
         ModelStatus::Downloaded => chip("Saved", pal.success, pal.success.alpha(0.14)),
         ModelStatus::Downloading => chip("Downloading", pal.accent, pal.accent_soft),
         ModelStatus::Failed => chip("Failed", pal.danger, pal.danger.alpha(0.14)),
-        ModelStatus::Available if model.recommended => chip("Fits", pal.accent, pal.accent_soft),
-        ModelStatus::Available if model.compatible => chip("Fits", pal.secondary, pal.raised),
-        ModelStatus::Available => chip("Large", pal.danger, pal.danger.alpha(0.14)),
+        ModelStatus::Available => {
+            let verdict = fit_of(app, model);
+            let (color, fill) = match verdict {
+                Fit::Smooth => (pal.success, pal.success.alpha(0.14)),
+                Fit::Slow | Fit::Tight => (pal.accent, pal.accent_soft),
+                Fit::TooBig | Fit::NoSpace => (pal.danger, pal.danger.alpha(0.14)),
+                Fit::Unknown => (pal.muted, pal.raised),
+            };
+            chip(verdict.label(), color, fill)
+        }
     }
+}
+
+fn fit_of(app: &App, model: &ModelInfo) -> Fit {
+    let state = app.state.read();
+    crate::models::fit(
+        &state.device,
+        model.size_bytes,
+        model.params_b,
+        &model.quant,
+    )
 }
 
 fn start(app: &mut App, model: ModelInfo, tx: &mut Tx) {
@@ -64,6 +81,9 @@ fn actions(app: &App, pal: &Pal, model: &ModelInfo, width: f32, key: &str) -> El
             let (percent, detail) = app.state.read().downloads.get(&model.id).map_or_else(
                 || (0, "Starting…".to_string()),
                 |p| {
+                    if p.waiting {
+                        return (p.percent(), "Waiting for connection".to_string());
+                    }
                     let total = if p.total > 0 {
                         format!(" of {}", human_bytes(p.total))
                     } else {
@@ -130,7 +150,13 @@ fn actions(app: &App, pal: &Pal, model: &ModelInfo, width: f32, key: &str) -> El
         status => {
             if !model.compatible {
                 row().child(
-                    button(pal, format!("{key}-large"), "Too large", Kind::Secondary).opacity(0.6),
+                    button(
+                        pal,
+                        format!("{key}-large"),
+                        fit_of(app, model).label(),
+                        Kind::Secondary,
+                    )
+                    .opacity(0.6),
                 )
             } else {
                 let title = if status == ModelStatus::Failed {
@@ -221,6 +247,9 @@ fn card(app: &App, pal: &Pal, model: &ModelInfo, width: f32) -> El {
 
     let mut specs = vec![model.size_label.clone(), model.quant.clone()];
     specs.extend(facts.and_then(|f| f.context_length).map(context_name));
+    if facts.and_then(|f| f.tool_calling) == Some(true) {
+        specs.push("tool calling".into());
+    }
     let downloads = facts.map_or(model.downloads, |f| f.downloads);
     if downloads > 0 {
         specs.push(format!("{} downloads", compact_count(downloads)));
@@ -329,7 +358,7 @@ fn reset_filters(app: &mut App) {
     app.library.series = ModelSeries::All;
     app.library.category = ModelCategory::All;
     let mut state = app.state.write();
-    state.settings.set_filter(CatalogFilter::PhoneFriendly);
+    state.settings.set_filter(CatalogFilter::Compatible);
     state.save_settings();
 }
 
@@ -425,7 +454,27 @@ pub fn view(app: &App, pal: &Pal, kit: &Kit, layout: Layout) -> El {
         }
     }
     if let Some(error) = error {
-        page = page.child(label(error, 12.0, pal.danger).w_full().wrap());
+        page = page.child(
+            row()
+                .w_full()
+                .gap(10.0)
+                .center_y()
+                .child(
+                    label(error, 12.0, pal.danger)
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .wrap()
+                        .role("alert"),
+                )
+                .child(
+                    button(pal, "catalog-retry", "Try again", Kind::Secondary).on_press(
+                        |app: &mut App| {
+                            let wake = app.wake();
+                            app.library.refresh(&app.state, wake);
+                        },
+                    ),
+                ),
+        );
     }
 
     if models.is_empty() && !loading {
@@ -605,6 +654,12 @@ fn fact_rows(pal: &Pal, repo: &str, facts: &RepoFacts) -> El {
         ("Based on", facts.base_model.clone()),
         ("License", facts.license.as_deref().map(license_name)),
         ("Context", facts.context_length.map(context_name)),
+        (
+            "Tool calling",
+            facts
+                .tool_calling
+                .map(|yes| if yes { "Yes" } else { "No" }.to_string()),
+        ),
         ("Architecture", facts.architecture.clone()),
         ("Task", facts.task.as_ref().map(|t| t.replace('-', " "))),
         ("Languages", languages),
@@ -712,6 +767,9 @@ pub fn detail(app: &App, pal: &Pal, model: &ModelInfo) -> El {
         if app.library.variants_loading {
             body = body.child(label("Checking Hugging Face…", 12.0, pal.muted));
         }
+        if let Some(error) = &app.library.variants_error {
+            body = body.child(label(error.clone(), 12.0, pal.danger).w_full().wrap());
+        }
         for variant in &app.library.variants {
             let info = variant.info.clone();
             let on = info.id == model.id;
@@ -769,6 +827,7 @@ pub fn confirm_delete(pal: &Pal, model: &ModelInfo) -> El {
                 )
                 .child(button(pal, "delete-yes", "Delete", Kind::Danger).on_press(
                     move |app: &mut App, tx: &mut Tx| {
+                        app.suggest.stop();
                         app.library.delete_local(&id, &app.state);
                         app.sheet = None;
                         app.refresh_disk();

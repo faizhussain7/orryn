@@ -1,29 +1,18 @@
 use std::time::Instant;
 
-use rune::{El, ScrollSpec, Transition, Tx, col, el, icon, row};
+use rune::{El, LoopSpec, ScrollSpec, Transition, Tx, col, el, icon, row};
 use rune_kit::{
     Kit, Markdown, MenuItem, Skeleton, Spinner, SwipeAction, SwipeRow, TextArea, context_menu,
 };
 
-use super::logo::logo;
-use super::theme::{Kind, Pal, button, chip, display, icon_button, label, lamp};
+use super::logo::{logo, mark};
+use super::theme::{Kind, Pal, button, chip, display, icon_button, label};
 use super::{App, COLUMN, Layout, SHORT, Sheet, Tab, cards, downloaded, icons};
 use crate::agent::{AgentStep, StepKind, StepStatus};
-use crate::chat::Message;
+use crate::chat::{INTERRUPTED, Message};
+use crate::compose::{Segment, compose, follow_ups};
 use crate::device::human_bytes;
-use crate::genui::GenUiAction;
-
-const STARTERS: [(&str, &str); 3] = [
-    (
-        "Plan my week",
-        "Create a weekly deep-work checklist and timeline for building a mobile app",
-    ),
-    ("Check this device", "/device"),
-    (
-        "Compare two things",
-        "Compare Rust vs Python performance, memory safety, and ecosystem with a table and bar chart",
-    ),
-];
+use crate::genui::{GenUiAction, UiBlock};
 
 fn greeting(hour: u32) -> &'static str {
     match hour {
@@ -80,7 +69,9 @@ pub fn view(app: &App, pal: &Pal, kit: &Kit, layout: Layout) -> El {
     if let Some((name, _)) = &app.chat.attachment {
         footer = footer.child(attachment_chip(pal, name));
     }
-    footer = footer.child(composer(app, pal, kit));
+    footer = footer
+        .child(composer(app, pal, kit))
+        .children(super::toast_line(app, pal, width));
 
     col()
         .w_full()
@@ -103,34 +94,51 @@ fn welcome(app: &App, pal: &Pal, width: f32, layout: Layout) -> El {
         "Download a model once. After that it works offline.".to_string()
     };
 
-    let mut starters = row().w_full().gap(8.0).justify_center().flex_wrap();
-    for (index, (title, prompt)) in STARTERS.into_iter().enumerate() {
-        starters = starters.child(
+    let column = width.min(540.0);
+    let mut ideas = col().w_full().gap(8.0).items_center();
+    let questions = app.suggest.questions();
+    for (index, question) in questions.iter().enumerate() {
+        let prompt = question.clone();
+        ideas = ideas.child(
             row()
                 .key(format!("starter-{index}"))
                 .role("button")
-                .label(title)
+                .label(question.clone())
                 .focusable(true)
-                .h(38.0)
+                .max_w(column)
+                .min_h(38.0)
                 .px(16.0)
+                .py(9.0)
                 .radius(19.0)
                 .center_y()
                 .fill(pal.card.alpha(0.75))
                 .border(1.0, pal.border)
                 .hover(pal.raised)
-                .press_scale(0.96)
-                .on_press(move |app: &mut App, tx: &mut Tx| app.send(prompt.to_string(), tx))
-                .child(label(title, 13.0, pal.text)),
+                .press_scale(0.97)
+                .transition(arrive())
+                .on_press(move |app: &mut App, tx: &mut Tx| app.send(prompt.clone(), tx))
+                .child(label(question.clone(), 13.0, pal.text).min_w(0.0).wrap()),
+        );
+    }
+    if app.suggest.thinking() && questions.len() < 4 {
+        ideas = ideas.child(
+            row()
+                .key("starter-thinking")
+                .h(30.0)
+                .center_y()
+                .looping(LoopSpec::opacity(1.2, 0.0, 0.35, 1.0))
+                .child(label("Thinking of ideas…", 12.0, pal.muted)),
         );
     }
 
     let mut page = col()
-        .w(width.min(540.0))
+        .w(column)
+        .grow(1.0)
         .gap(12.0)
         .pt(layout.under_bar + 14.0)
         .pb(16.0)
         .items_center()
-        .shrink()
+        .justify_center()
         .children(
             (layout.height >= SHORT).then(|| logo(pal, "welcome-logo", 104.0, app.chat.pending())),
         )
@@ -142,7 +150,7 @@ fn welcome(app: &App, pal: &Pal, width: f32, layout: Layout) -> El {
                 .on_press(|app: &mut App, tx: &mut Tx| app.go(Tab::Models, tx)),
         );
     }
-    page.child(starters.pt(10.0))
+    page.child(ideas.pt(10.0))
 }
 
 fn attachment_chip(pal: &Pal, name: &str) -> El {
@@ -230,7 +238,7 @@ fn bubble(app: &App, pal: &Pal, kit: &Kit, message: &Message, width: f32, last: 
         .w_full()
         .gap(8.0)
         .center_y()
-        .child(logo(
+        .child(mark(
             pal,
             &format!("{key}-mark"),
             20.0,
@@ -280,6 +288,17 @@ fn bubble(app: &App, pal: &Pal, kit: &Kit, message: &Message, width: f32, last: 
                         &format!("{key}-s{index}"),
                         width,
                     ));
+                }
+            }
+            _ if app.state.read().settings.show_cards => {
+                for (index, segment) in compose(&message.body, message.id).into_iter().enumerate() {
+                    reply = reply.child(match segment {
+                        Segment::Text(text) => markdown(kit, text, &format!("{key}-md{index}")),
+                        Segment::Block(block) => {
+                            let key = format!("{key}-gen{index}");
+                            cards::block(app, pal, kit, &block, &key, width).transition(arrive())
+                        }
+                    });
                 }
             }
             _ => reply = reply.child(markdown(kit, message.body.clone(), &format!("{key}-md"))),
@@ -332,6 +351,18 @@ fn bubble(app: &App, pal: &Pal, kit: &Kit, message: &Message, width: f32, last: 
             );
         }
         reply = reply.child(actions);
+        if last
+            && app.state.read().settings.show_cards
+            && !message.body.is_empty()
+            && message.body != INTERRUPTED
+        {
+            let segments = compose(&message.body, message.id);
+            let next = UiBlock::Suggestions {
+                items: follow_ups(&message.body, &segments, message.id),
+            };
+            let key = format!("{key}-next");
+            reply = reply.child(cards::block(app, pal, kit, &next, &key, width));
+        }
     }
     reply
 }
@@ -452,8 +483,6 @@ fn steps(pal: &Pal, kit: &Kit, message: &Message, key: &str) -> El {
 }
 
 fn composer(app: &App, pal: &Pal, kit: &Kit) -> El {
-    let options = app.chat.options;
-    let web = app.state.read().settings.web_search;
     let pending = app.chat.pending();
 
     let field = TextArea::new(&app.composer)
@@ -494,51 +523,25 @@ fn composer(app: &App, pal: &Pal, kit: &Kit) -> El {
             .child(icon(&icons::SEND, 18.0).color(if ready { pal.accent_fg } else { pal.muted }))
     };
 
-    let toggles = row()
-        .grow(1.0)
-        .min_w(0.0)
-        .gap(2.0)
-        .flex_wrap()
-        .child(
-            lamp(pal, "t-memory", "Memory", &icons::MEMORY, options.memories)
-                .on_press(|app: &mut App| app.chat.options.memories ^= true),
-        )
-        .child(
-            lamp(pal, "t-tools", "Tools", &icons::TOOL, options.device_tools)
-                .on_press(|app: &mut App| app.chat.options.device_tools ^= true),
-        )
-        .child(
-            lamp(pal, "t-web", "Web", &icons::WEB, web)
-                .on_press(|app: &mut App, tx: &mut Tx| app.toggle_web(tx)),
-        )
-        .child(
-            lamp(
-                pal,
-                "t-cards",
-                "Cards",
-                &icons::SPARK,
-                options.structured_cards,
-            )
-            .on_press(|app: &mut App| app.chat.options.structured_cards ^= true),
-        );
-
-    col()
+    row()
         .w_full()
-        .padding(10.0)
-        .gap(8.0)
+        .padding(8.0)
+        .gap(6.0)
+        .items_end()
         .radius(28.0)
         .fill(pal.card.alpha(0.94))
         .border(1.0, pal.border_strong.alpha(0.8))
         .shadow(8.0, 26.0, pal.shade())
-        .child(col().w_full().px(8.0).pt(6.0).child(field))
         .child(
-            row()
-                .w_full()
-                .gap(6.0)
-                .center_y()
-                .child(toggles)
-                .child(send),
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .min_h(40.0)
+                .px(10.0)
+                .justify_center()
+                .child(field),
         )
+        .child(send)
 }
 
 fn download_strip(app: &App, pal: &Pal) -> Option<El> {

@@ -209,39 +209,6 @@ pub fn pill(p: &Pal, key: impl Into<String>, title: impl Into<String>, on: bool)
         )
 }
 
-pub fn lamp(
-    p: &Pal,
-    key: impl Into<String>,
-    title: &str,
-    glyph: &'static rune::Icon,
-    on: bool,
-) -> El {
-    row()
-        .key(key)
-        .role("button")
-        .label(title)
-        .checked(on)
-        .focusable(true)
-        .h(32.0)
-        .px(10.0)
-        .gap(6.0)
-        .radius(16.0)
-        .fill(if on {
-            p.accent_soft
-        } else {
-            Color::TRANSPARENT
-        })
-        .center_y()
-        .shrink()
-        .press_scale(0.95)
-        .child(icon(glyph, 14.0).color(if on { p.accent } else { p.muted }))
-        .child(
-            text(title)
-                .font(style(12.5, 500.0))
-                .color(if on { p.text } else { p.muted }),
-        )
-}
-
 pub fn bullet(p: &Pal, s: impl Into<String>) -> El {
     row()
         .w_full()

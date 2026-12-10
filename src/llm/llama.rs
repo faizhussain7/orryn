@@ -15,39 +15,11 @@ use llama_cpp_2::sampling::LlamaSampler;
 use llama_cpp_2::token::LlamaToken;
 use serde_json::{Map, Value, json};
 
-use super::{ChatMsg, GenerationStats, InferenceEngine, ResponseFormat};
+use super::{ChatMsg, GenerationStats, InferenceEngine};
 
 const N_CTX: u32 = 4096;
 const N_BATCH: usize = 512;
 const N_UBATCH: u32 = 256;
-
-const A2UI_GBNF: &str = r#"root ::= "{\"summary\":" string ",\"blocks\":[" block ("," block)* "]}"
-block ::= insight | chart | todo | table | plan | progress | metrics | comparison | recommendation | choice | suggestions | code | tabs | keyvalue
-insight ::= "{\"type\":\"insight\",\"title\":" string ",\"body\":" string ",\"metrics\":[" mitem ("," mitem)* "],\"points\":[" bar ("," bar)* "]}"
-chart ::= "{\"type\":\"chart\",\"title\":" string ",\"unit\":" string ",\"bars\":[" bar ("," bar)* "]}"
-bar ::= "{\"label\":" string ",\"value\":" number "}"
-todo ::= "{\"type\":\"todo\",\"title\":" string ",\"items\":[" string ("," string)* "]}"
-table ::= "{\"type\":\"table\",\"title\":" string ",\"headers\":[" string ("," string)* "],\"rows\":[" strrow ("," strrow)* "]}"
-strrow ::= "[" string ("," string)* "]"
-plan ::= "{\"type\":\"plan\",\"title\":" string ",\"steps\":[" tstep ("," tstep)* "]}"
-tstep ::= "{\"title\":" string ",\"detail\":" string ",\"status\":" ("\"done\"" | "\"active\"" | "\"pending\"") "}"
-progress ::= "{\"type\":\"progress\",\"title\":" string ",\"items\":[" pitem ("," pitem)* "]}"
-pitem ::= "{\"label\":" string ",\"percent\":" number ",\"note\":" string "}"
-metrics ::= "{\"type\":\"metrics\",\"title\":" string ",\"items\":[" mitem ("," mitem)* "]}"
-mitem ::= "{\"label\":" string ",\"value\":" string ",\"hint\":" string "}"
-comparison ::= "{\"type\":\"comparison\",\"title\":" string ",\"columns\":[" col ("," col)* "]}"
-col ::= "{\"title\":" string ",\"badge\":" string ",\"points\":[" string ("," string)* "]}"
-recommendation ::= "{\"type\":\"recommendation\",\"title\":" string ",\"description\":" string ",\"primary_label\":" string ",\"prompt\":" string "}"
-choice ::= "{\"type\":\"choice\",\"label\":" string ",\"options\":[" string ("," string)* "]}"
-suggestions ::= "{\"type\":\"suggestions\",\"items\":[" string ("," string)* "]}"
-code ::= "{\"type\":\"code\",\"language\":" string ",\"code\":" string "}"
-tabs ::= "{\"type\":\"tabs\",\"title\":" string ",\"tabs\":[" tabitem ("," tabitem)* "]}"
-tabitem ::= "{\"label\":" string ",\"body\":" string ",\"bullets\":[" string ("," string)* "]}"
-keyvalue ::= "{\"type\":\"keyvalue\",\"title\":" string ",\"rows\":[" kvrow ("," kvrow)* "]}"
-kvrow ::= "{\"key\":" string ",\"value\":" string "}"
-string ::= "\"" [^"\\\x00-\x1F\x7F]{1,400} "\""
-number ::= "-"? ([0-9] | [1-9] [0-9]{0,9}) ("." [0-9]{1,4})?
-"#;
 
 struct CachedRuntime {
     path: PathBuf,
@@ -195,6 +167,7 @@ fn ensure_runtime<'a>(
 pub struct LlamaEngine {
     label: String,
     path: PathBuf,
+    tools: bool,
 }
 
 impl LlamaEngine {
@@ -205,10 +178,11 @@ impl LlamaEngine {
         let mut guard = runtime_slot()
             .lock()
             .map_err(|_| "Inference lock poisoned".to_string())?;
-        let _ = ensure_runtime(&mut guard, path)?;
+        let tools = ensure_runtime(&mut guard, path)?.tmpl_supports_tools;
         Ok(Self {
             label: name.to_string(),
             path: path.to_path_buf(),
+            tools,
         })
     }
 
@@ -218,25 +192,10 @@ impl LlamaEngine {
         messages: &[ChatMsg],
         tools: &[Value],
         memory_context: &str,
-        format: ResponseFormat,
     ) -> (String, bool) {
         let mut system_parts: Vec<String> = Vec::new();
-        if format == ResponseFormat::StructuredA2ui {
-            system_parts.push(
-                "Output a JSON object {\"summary\":\"...\",\"blocks\":[...]} using these block types: insight, chart, table, todo, plan, progress, metrics, comparison, recommendation, choice, suggestions, code, tabs, keyvalue."
-                    .to_string(),
-            );
-        }
         if !memory_context.trim().is_empty() {
             system_parts.push(format!("Context:\n{}", memory_context.trim()));
-        }
-        if !tools.is_empty() && !rt.tmpl_supports_tools {
-            if let Ok(tools_json) = serde_json::to_string(tools) {
-                system_parts.push(format!(
-                    "<tools>\n{}\n</tools>\nCall any tool with <tool_call>{{\"name\":\"...\",\"arguments\":{{...}}}}</tool_call>.",
-                    tools_json
-                ));
-            }
         }
         let system_text = system_parts.join("\n\n");
 
@@ -414,12 +373,15 @@ impl InferenceEngine for LlamaEngine {
         true
     }
 
+    fn supports_tools(&self) -> bool {
+        self.tools
+    }
+
     fn generate_stream(
         &self,
         messages: &[ChatMsg],
         tools: &[Value],
         memory_context: &str,
-        format: ResponseFormat,
         cancel: &AtomicBool,
         on_chunk: &mut dyn FnMut(&str),
     ) -> Result<GenerationStats, String> {
@@ -429,8 +391,7 @@ impl InferenceEngine for LlamaEngine {
         let rt = ensure_runtime(&mut guard, &self.path)?;
         let model: &LlamaModel = unsafe { &*rt.model };
 
-        let (prompt, add_bos) =
-            Self::render_prompt(rt, model, messages, tools, memory_context, format);
+        let (prompt, add_bos) = Self::render_prompt(rt, model, messages, tools, memory_context);
         let ctx = rt
             .ctx
             .as_mut()
@@ -490,33 +451,19 @@ impl InferenceEngine for LlamaEngine {
             .unwrap_or(42);
 
         let n_vocab = model.n_vocab();
-        let mut chain: Vec<LlamaSampler> = Vec::new();
-        if format == ResponseFormat::StructuredA2ui {
-            if let Ok(g) = LlamaSampler::grammar(model, A2UI_GBNF, "root") {
-                chain.push(g);
-            }
-            chain.push(LlamaSampler::penalties(n_vocab, 64, 1.15, 0.0, 0.0));
-            chain.push(LlamaSampler::top_k(40));
-            chain.push(LlamaSampler::temp(0.35));
-            chain.push(LlamaSampler::top_p(0.9, 1));
-            chain.push(LlamaSampler::dist(seed));
-        } else {
-            chain.push(LlamaSampler::penalties(n_vocab, 64, 1.1, 0.0, 0.0));
-            chain.push(LlamaSampler::top_k(40));
-            chain.push(LlamaSampler::temp(0.6));
-            chain.push(LlamaSampler::top_p(0.9, 1));
-            chain.push(LlamaSampler::dist(seed));
-        }
+        let chain = vec![
+            LlamaSampler::penalties(n_vocab, 64, 1.1, 0.0, 0.0),
+            LlamaSampler::top_k(40),
+            LlamaSampler::temp(0.6),
+            LlamaSampler::top_p(0.9, 1),
+            LlamaSampler::dist(seed),
+        ];
         let mut sampler = LlamaSampler::chain_simple(chain);
 
         let max_gen: usize = 1024;
         let mut generated = 0usize;
         let mut pending_bytes: Vec<u8> = Vec::new();
         let mut emitted_any = false;
-        let mut json_depth: i32 = 0;
-        let mut json_in_str = false;
-        let mut json_escape = false;
-        let mut json_started = false;
         let started = Instant::now();
 
         for _ in 0..max_gen {
@@ -533,7 +480,6 @@ impl InferenceEngine for LlamaEngine {
             let piece = vocab.token_to_piece(token, false, None);
             pending_bytes.extend_from_slice(&piece);
 
-            let mut json_closed = false;
             match std::str::from_utf8(&pending_bytes) {
                 Ok(valid) => {
                     let s = if !emitted_any {
@@ -543,34 +489,6 @@ impl InferenceEngine for LlamaEngine {
                     };
                     if !s.is_empty() {
                         emitted_any = true;
-                        if format == ResponseFormat::StructuredA2ui {
-                            for ch in s.chars() {
-                                if json_in_str {
-                                    if json_escape {
-                                        json_escape = false;
-                                    } else if ch == '\\' {
-                                        json_escape = true;
-                                    } else if ch == '"' {
-                                        json_in_str = false;
-                                    }
-                                } else {
-                                    match ch {
-                                        '"' => json_in_str = true,
-                                        '{' => {
-                                            json_started = true;
-                                            json_depth += 1;
-                                        }
-                                        '}' => {
-                                            json_depth -= 1;
-                                            if json_started && json_depth <= 0 {
-                                                json_closed = true;
-                                            }
-                                        }
-                                        _ => {}
-                                    }
-                                }
-                            }
-                        }
                         on_chunk(s);
                     }
                     pending_bytes.clear();
@@ -595,10 +513,6 @@ impl InferenceEngine for LlamaEngine {
             }
 
             generated += 1;
-            if json_closed {
-                rt.cached_tokens.push(token);
-                break;
-            }
             batch.clear();
             batch
                 .add(token, pos, &[0], true)

@@ -11,14 +11,15 @@ mod theme;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use chrono::Timelike;
 use parking_lot::{Mutex, RwLock};
 use rune::{
-    AppSpec, Cx, El, Haptic, Image, ImageCache, Key, KeyEvent, ScrollSpec, TextEdit, Transition,
-    Tx, Waker, col, el, icon, row,
+    AppSpec, ColorScheme, Cx, El, Haptic, Image, ImageCache, Key, KeyEvent, ScrollSpec, TextEdit,
+    Transition, Tx, Waker, col, el, icon, row,
 };
 use rune_kit::{Dialog, SwipeState};
 
@@ -28,6 +29,7 @@ use crate::genui::GenUiAction;
 use crate::library::Library;
 use crate::models::{ModelInfo, ModelStatus};
 use crate::state::{OrrynState, SharedState, shared_state};
+use crate::suggest::Suggestions;
 use crate::tools::{self, DevicePerm};
 use theme::{Kind, Pal, button, display, label, strong};
 
@@ -114,6 +116,10 @@ pub struct App {
     math: rune_kit::math::Client,
     pictures: Mutex<HashMap<String, Image>>,
     settled: bool,
+    pub suggest: Suggestions,
+    system_dark: AtomicBool,
+    bars: AtomicU8,
+    tool_cache: Mutex<HashMap<String, bool>>,
     pub checked: HashSet<String>,
     pub picks: HashMap<String, usize>,
     pub sheet: Option<Sheet>,
@@ -148,6 +154,10 @@ impl App {
             math: rune_kit::math::Client::default(),
             pictures: Mutex::default(),
             settled: false,
+            suggest: Suggestions::default(),
+            system_dark: AtomicBool::new(true),
+            bars: AtomicU8::new(0),
+            tool_cache: Mutex::default(),
             checked: HashSet::new(),
             picks: HashMap::new(),
             sheet: None,
@@ -175,7 +185,44 @@ impl App {
     }
 
     pub fn pal(&self) -> Pal {
-        Pal::new(self.state.read().settings.dark_mode)
+        Pal::new(self.dark())
+    }
+
+    pub fn dark(&self) -> bool {
+        let state = self.state.read();
+        if state.settings.follow_system {
+            self.system_dark.load(Ordering::Relaxed)
+        } else {
+            state.settings.dark_mode
+        }
+    }
+
+    fn scheme(&self) -> ColorScheme {
+        let state = self.state.read();
+        match (state.settings.follow_system, state.settings.dark_mode) {
+            (true, _) => ColorScheme::System,
+            (false, true) => ColorScheme::Dark,
+            (false, false) => ColorScheme::Light,
+        }
+    }
+
+    pub fn set_theme(&mut self, follow_system: bool, dark: bool, tx: &mut Tx) {
+        {
+            let mut state = self.state.write();
+            state.settings.follow_system = follow_system;
+            state.settings.dark_mode = dark;
+            state.save_settings();
+        }
+        tx.set_color_scheme(self.scheme());
+        self.tap(tx);
+    }
+
+    fn sync_bars(&self) {
+        let dark = self.dark();
+        let wanted = if dark { 1 } else { 2 };
+        if self.bars.swap(wanted, Ordering::Relaxed) != wanted && !self.frozen {
+            tools::set_system_bars(dark);
+        }
     }
 
     pub fn hour(&self) -> u32 {
@@ -187,8 +234,11 @@ impl App {
     }
 
     pub fn say(&mut self, message: impl Into<String>, tx: &mut Tx) {
-        self.toast = Some((message.into(), Instant::now()));
-        tx.wake_after(TOAST);
+        let message = message.into();
+        let shown = Duration::from_millis(55 * message.chars().count() as u64)
+            .clamp(TOAST, Duration::from_secs(5));
+        self.toast = Some((message, Instant::now() + shown));
+        tx.wake_after(shown);
     }
 
     pub fn tap(&self, tx: &mut Tx) {
@@ -223,6 +273,39 @@ impl App {
             }
             _ => {}
         }
+    }
+
+    pub fn tools_available(&self) -> bool {
+        let active = {
+            let state = self.state.read();
+            state
+                .settings
+                .active_model
+                .as_ref()
+                .and_then(|id| state.find_model(id))
+        };
+        let Some(info) = active else {
+            return true;
+        };
+        if let Some(known) = self.tool_cache.lock().get(&info.id) {
+            return *known;
+        }
+        let path = crate::models::local_path(&info);
+        if !path.exists() {
+            return true;
+        }
+        let supported = crate::models::supports_tools(&path);
+        self.tool_cache.lock().insert(info.id, supported);
+        supported
+    }
+
+    pub fn flip(&mut self, change: fn(&mut crate::state::AppSettings), tx: &mut Tx) {
+        {
+            let mut state = self.state.write();
+            change(&mut state.settings);
+            state.save_settings();
+        }
+        self.tap(tx);
     }
 
     pub fn open_palette(&mut self, tx: &mut Tx) {
@@ -282,8 +365,9 @@ impl App {
 
     pub fn send(&mut self, prompt: String, tx: &mut Tx) {
         if !self.state.read().settings.web_search && crate::web::wants_image(&prompt) {
-            self.say("Turn on Web to see pictures", tx);
+            self.say("Turn on Web search in Settings to see pictures", tx);
         }
+        self.suggest.stop();
         let wake = self.wake();
         if self.chat.send(&prompt, &self.state, wake) {
             self.tap(tx);
@@ -308,6 +392,7 @@ impl App {
         self.checked.clear();
         self.picks.clear();
         self.go(Tab::Chat, tx);
+        tx.request_poll();
     }
 
     pub fn open_session(&mut self, id: &str, tx: &mut Tx) {
@@ -446,6 +531,7 @@ impl App {
     fn poll(&mut self, tx: &mut Tx) -> bool {
         if !self.settled && !self.frozen {
             self.settled = true;
+            tx.set_color_scheme(self.scheme());
             tx.scroll_to_bottom("transcript");
         }
         let streaming = self.chat.pending();
@@ -475,6 +561,12 @@ impl App {
         }
         changed |= self.hub.changed();
 
+        if !self.frozen && self.tab == Tab::Chat && self.chat.messages.is_empty() {
+            let wake = self.wake();
+            self.suggest.want(&self.chat.session_id, &self.state, wake);
+        }
+        changed |= self.suggest.changed();
+
         let notices = std::mem::take(&mut *self.notices.lock());
         for notice in notices {
             if let Some(permissions) = notice.permissions {
@@ -487,7 +579,7 @@ impl App {
         if self
             .toast
             .as_ref()
-            .is_some_and(|(_, at)| at.elapsed() >= TOAST)
+            .is_some_and(|(_, until)| Instant::now() >= *until)
         {
             self.toast = None;
             changed = true;
@@ -548,7 +640,35 @@ pub struct Layout {
     pub margin: f32,
 }
 
+pub fn toast_line(app: &App, pal: &Pal, width: f32) -> Option<El> {
+    if app.sheet.is_some() {
+        return None;
+    }
+    let (message, _) = app.toast.as_ref()?;
+    Some(
+        row()
+            .key("toast")
+            .w(width)
+            .min_h(24.0)
+            .px(14.0)
+            .gap(9.0)
+            .center_y()
+            .role("status")
+            .transition(Transition::offset(0.0, 8.0).combined(Transition::opacity()))
+            .on_press(|app: &mut App| app.toast = None)
+            .child(logo::mark(pal, "toast-mark", 14.0, false))
+            .child(
+                label(message.clone(), 12.0, pal.secondary)
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .wrap(),
+            ),
+    )
+}
+
 fn view(app: &App, cx: &mut Cx<App>) -> El {
+    app.system_dark.store(cx.system_dark(), Ordering::Relaxed);
+    app.sync_bars();
     let pal = app.pal();
     let kit = pal.kit();
     let (width, height) = cx.window_size();
@@ -626,6 +746,11 @@ fn view(app: &App, cx: &mut Cx<App>) -> El {
         );
     }
     main = main.child(stage);
+    if app.tab != Tab::Chat
+        && let Some(toast) = toast_line(app, &pal, (content_w - 28.0).min(COLUMN))
+    {
+        main = main.child(col().w_full().items_center().py(8.0).child(toast));
+    }
 
     let shell = if wide {
         row()
@@ -694,29 +819,41 @@ fn view(app: &App, cx: &mut Cx<App>) -> El {
                 .child(strong("Drop a text file to ask about it", 16.0, pal.text)),
         );
     }
-    if let Some((message, _)) = &app.toast {
+    if let Some((message, _)) = &app.toast
+        && app.sheet.is_some()
+    {
+        let toast = row()
+            .key("sheet-toast")
+            .pin(
+                Some(left + 12.0),
+                Some(top + if wide { 18.0 } else { 8.0 }),
+                Some(right + if wide { 20.0 } else { 12.0 }),
+                None,
+            )
+            .transition(Transition::offset(0.0, -18.0).combined(Transition::opacity()));
+        let toast = if wide {
+            toast.justify_end()
+        } else {
+            toast.justify_center()
+        };
         layer.push(
-            row()
-                .key("toast")
-                .pin(
-                    Some(0.0),
-                    None,
-                    Some(0.0),
-                    Some(bottom.max(keyboard) + if wide || rail { 24.0 } else { DOCK + 28.0 }),
-                )
-                .justify_center()
-                .transition(Transition::offset(0.0, 12.0).combined(Transition::opacity()))
-                .child(
-                    row()
-                        .px(14.0)
-                        .py(9.0)
-                        .radius(10.0)
-                        .fill(pal.raised.alpha(0.78))
-                        .backdrop_blur(16.0)
-                        .border(1.0, pal.border_strong)
-                        .role("status")
-                        .child(label(message.clone(), 12.5, pal.text)),
-                ),
+            toast.child(
+                row()
+                    .key("toast-card")
+                    .min_h(40.0)
+                    .min_w(0.0)
+                    .px(14.0)
+                    .py(8.0)
+                    .gap(10.0)
+                    .radius(14.0)
+                    .center_y()
+                    .fill(pal.raised)
+                    .border(1.0, pal.border_strong)
+                    .role("status")
+                    .on_press(|app: &mut App| app.toast = None)
+                    .child(logo::mark(&pal, "toast-mark", 16.0, false))
+                    .child(label(message.clone(), 12.5, pal.text).min_w(0.0).wrap()),
+            ),
         );
     }
     rune_kit::root(shell, layer)
@@ -844,7 +981,7 @@ fn sidebar(app: &App, pal: &Pal) -> El {
                 .px(6.0)
                 .gap(10.0)
                 .center_y()
-                .child(logo::logo(pal, "brand", 24.0, false))
+                .child(logo::mark(pal, "brand", 22.0, false))
                 .child(display("Orryn", 22.0, pal.text).grow(1.0))
                 .child(
                     theme::icon_button(pal, "palette-open", &icons::SEARCH, "Command palette")
@@ -872,7 +1009,7 @@ fn rail_bar(app: &App, pal: &Pal) -> El {
         .gap(2.0)
         .py(8.0)
         .scroll(ScrollSpec::default())
-        .child(row().w_full().h(40.0).shrink().center().child(logo::logo(
+        .child(row().w_full().h(40.0).shrink().center().child(logo::mark(
             pal,
             "rail-logo",
             28.0,

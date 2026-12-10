@@ -97,6 +97,41 @@ pub fn open_app_settings() -> bool {
     crate::platform::permissions::open_app_settings()
 }
 
+pub fn set_system_bars(dark: bool) {
+    #[cfg(target_os = "android")]
+    crate::platform::intents::system_bars(dark);
+    #[cfg(not(target_os = "android"))]
+    let _ = dark;
+}
+
+#[cfg(target_os = "android")]
+pub fn open_system(screen: &str) -> bool {
+    crate::platform::intents::open_system(screen)
+}
+
+#[cfg(not(target_os = "android"))]
+pub fn open_system(screen: &str) -> bool {
+    let target = match screen {
+        "models" => crate::paths::models_dir().into_os_string(),
+        "notifications" if cfg!(target_os = "macos") => {
+            "x-apple.systempreferences:com.apple.preference.notifications".into()
+        }
+        "notifications" if cfg!(target_os = "windows") => "ms-settings:notifications".into(),
+        _ => return false,
+    };
+    let program = if cfg!(target_os = "macos") {
+        "open"
+    } else if cfg!(target_os = "windows") {
+        "explorer"
+    } else {
+        "xdg-open"
+    };
+    std::process::Command::new(program)
+        .arg(target)
+        .spawn()
+        .is_ok()
+}
+
 pub fn open_url(url: &str) -> Result<String, String> {
     let trimmed = url.trim();
     if trimmed.is_empty() {

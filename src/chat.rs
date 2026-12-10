@@ -19,30 +19,13 @@ pub struct Message {
     pub blocks: Vec<UiBlock>,
 }
 
-#[derive(Debug, Clone, Copy)]
-pub struct Options {
-    pub memories: bool,
-    pub device_tools: bool,
-    pub structured_cards: bool,
-}
-
-impl Default for Options {
-    fn default() -> Self {
-        Self {
-            memories: true,
-            device_tools: true,
-            structured_cards: false,
-        }
-    }
-}
-
-const INTERRUPTED: &str = "The app closed before this reply finished. Tap retry to run it again.";
+pub const INTERRUPTED: &str =
+    "The app closed before this reply finished. Tap retry to run it again.";
 
 #[derive(Default)]
 pub struct Chat {
     pub session_id: String,
     pub messages: Vec<Message>,
-    pub options: Options,
     pub attachment: Option<(String, String)>,
     next_id: u64,
     turn: Option<(u64, Turn)>,
@@ -180,9 +163,9 @@ impl Chat {
         });
         let history = self.history();
 
-        let (model_name, web_on, memory_context, memory_count) = {
+        let (model_name, web_on, device_tools, cards, memory_context, memory_count) = {
             let g = state.read();
-            let facts: Vec<&str> = if self.options.memories {
+            let facts: Vec<&str> = if g.settings.use_memory {
                 g.memories.iter().map(|m| m.text.as_str()).collect()
             } else {
                 Vec::new()
@@ -190,15 +173,13 @@ impl Chat {
             (
                 active_model_name(&g),
                 g.settings.web_search,
+                g.settings.use_tools,
+                g.settings.show_cards,
                 facts.join("\n"),
                 facts.len(),
             )
         };
-        let slash_tool = self
-            .options
-            .device_tools
-            .then(|| tools::parse_slash_tool(&prompt))
-            .flatten();
+        let slash_tool = tools::parse_slash_tool(&prompt);
         let wants_image = web_on && slash_tool.is_none() && web::wants_image(&prompt);
         let image = wants_image.then(|| self.image_subject()).flatten();
         let do_web =
@@ -245,8 +226,8 @@ impl Chat {
             memory_count,
             slash_tool,
             web: do_web,
-            device_tools: self.options.device_tools,
-            structured_cards: self.options.structured_cards,
+            device_tools,
+            cards,
             image,
             attachment,
         };
