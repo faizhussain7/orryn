@@ -1,0 +1,1075 @@
+mod cards;
+mod chat;
+mod icons;
+mod logo;
+mod memory;
+mod models;
+mod palette;
+mod scenes;
+mod settings;
+mod theme;
+
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
+
+use chrono::Timelike;
+use parking_lot::{Mutex, RwLock};
+use rune::{
+    AppSpec, Cx, El, Haptic, Image, ImageCache, Key, KeyEvent, ScrollSpec, TextEdit, Transition,
+    Tx, Waker, col, el, icon, row,
+};
+use rune_kit::{Dialog, SwipeState};
+
+use crate::agent::Wake;
+use crate::chat::Chat;
+use crate::genui::GenUiAction;
+use crate::library::Library;
+use crate::models::{ModelInfo, ModelStatus};
+use crate::state::{OrrynState, SharedState, shared_state};
+use crate::tools::{self, DevicePerm};
+use theme::{Kind, Pal, button, display, label, strong};
+
+pub use scenes::SCENES;
+
+const MOBILE: bool = cfg!(any(target_os = "android", target_os = "ios"));
+const TOAST: Duration = Duration::from_millis(1900);
+const SIDEBAR_W: f32 = 244.0;
+const WIDE_AT: f32 = 760.0;
+const COLUMN: f32 = 760.0;
+const TOP_BAR: f32 = 56.0;
+const RAIL_W: f32 = 72.0;
+const SHORT: f32 = 520.0;
+const DOCK: f32 = 62.0;
+const FONTS: &[&[u8]] = &[
+    include_bytes!("../../assets/fonts/Inter-Regular.ttf"),
+    include_bytes!("../../assets/fonts/Inter-Medium.ttf"),
+    include_bytes!("../../assets/fonts/Inter-SemiBold.ttf"),
+    include_bytes!("../../assets/fonts/Marcellus-Regular.ttf"),
+];
+const MAX_ATTACHMENT: u64 = 200 * 1024;
+const ATTACHMENT_CHARS: usize = 8000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tab {
+    Chat,
+    Models,
+    Memory,
+    Settings,
+}
+
+impl Tab {
+    const ALL: [Tab; 4] = [Tab::Chat, Tab::Models, Tab::Memory, Tab::Settings];
+
+    fn title(self) -> &'static str {
+        match self {
+            Tab::Chat => "Chat",
+            Tab::Models => "Models",
+            Tab::Memory => "Memory",
+            Tab::Settings => "Settings",
+        }
+    }
+
+    fn glyph(self) -> &'static rune::Icon {
+        match self {
+            Tab::Chat => &icons::CHAT,
+            Tab::Models => &icons::MODELS,
+            Tab::Memory => &icons::MEMORY,
+            Tab::Settings => &icons::SETTINGS,
+        }
+    }
+}
+
+pub enum Sheet {
+    Palette,
+    History,
+    Switcher,
+    Filters,
+    Model(Box<ModelInfo>),
+    DeleteModel(Box<ModelInfo>),
+}
+
+struct Notice {
+    message: String,
+    permissions: Option<Vec<(DevicePerm, bool)>>,
+}
+
+pub struct App {
+    pub state: SharedState,
+    pub chat: Chat,
+    pub library: Library,
+    pub hub: crate::models::Hub,
+    pub tab: Tab,
+    pub composer: TextEdit,
+    pub search: TextEdit,
+    pub memory_input: TextEdit,
+    pub palette: TextEdit,
+    pub palette_at: usize,
+    pub menu: Option<(u64, f32, f32)>,
+    pub history_swipe: SwipeState<String>,
+    pub memory_swipe: SwipeState<String>,
+    pub dropping: bool,
+    images: OnceLock<ImageCache>,
+    math: rune_kit::math::Client,
+    pictures: Mutex<HashMap<String, Image>>,
+    settled: bool,
+    pub checked: HashSet<String>,
+    pub picks: HashMap<String, usize>,
+    pub sheet: Option<Sheet>,
+    pub toast: Option<(String, Instant)>,
+    pub copied: Option<(u64, Instant)>,
+    pub permissions: Vec<(DevicePerm, bool)>,
+    pub disk: (u64, u64),
+    notices: Arc<Mutex<Vec<Notice>>>,
+    waker: Arc<OnceLock<Waker>>,
+    pub frozen: bool,
+}
+
+impl App {
+    fn new(state: SharedState, frozen: bool) -> Self {
+        let chat = Chat::restore(&state);
+        let mut app = Self {
+            state,
+            chat,
+            library: Library::default(),
+            hub: Default::default(),
+            tab: Tab::Chat,
+            composer: TextEdit::new(""),
+            search: TextEdit::new(""),
+            memory_input: TextEdit::new(""),
+            palette: TextEdit::new(""),
+            palette_at: 0,
+            menu: None,
+            history_swipe: SwipeState::new(),
+            memory_swipe: SwipeState::new(),
+            dropping: false,
+            images: OnceLock::new(),
+            math: rune_kit::math::Client::default(),
+            pictures: Mutex::default(),
+            settled: false,
+            checked: HashSet::new(),
+            picks: HashMap::new(),
+            sheet: None,
+            toast: None,
+            copied: None,
+            permissions: DevicePerm::ALL.iter().map(|&p| (p, false)).collect(),
+            disk: (0, 0),
+            notices: Arc::default(),
+            waker: Arc::default(),
+            frozen,
+        };
+        if !frozen {
+            app.refresh_disk();
+        }
+        app
+    }
+
+    pub fn wake(&self) -> Wake {
+        let waker = self.waker.clone();
+        Arc::new(move || {
+            if let Some(waker) = waker.get() {
+                waker();
+            }
+        })
+    }
+
+    pub fn pal(&self) -> Pal {
+        Pal::new(self.state.read().settings.dark_mode)
+    }
+
+    pub fn hour(&self) -> u32 {
+        if self.frozen {
+            21
+        } else {
+            chrono::Local::now().hour()
+        }
+    }
+
+    pub fn say(&mut self, message: impl Into<String>, tx: &mut Tx) {
+        self.toast = Some((message.into(), Instant::now()));
+        tx.wake_after(TOAST);
+    }
+
+    pub fn tap(&self, tx: &mut Tx) {
+        if self.state.read().settings.haptics {
+            tx.haptic(Haptic::Selection);
+        }
+    }
+
+    pub fn refresh_disk(&mut self) {
+        self.disk = crate::models::models_disk_usage();
+    }
+
+    pub fn go(&mut self, tab: Tab, tx: &mut Tx) {
+        self.tab = tab;
+        self.sheet = None;
+        tx.blur();
+        match tab {
+            Tab::Models => {
+                self.hub.retry();
+                tx.request_poll();
+                if !self.library.synced_once && !self.frozen {
+                    let wake = self.wake();
+                    self.library.refresh(&self.state, wake);
+                }
+            }
+            Tab::Settings if !self.frozen => {
+                self.refresh_disk();
+                self.state.write().refresh_device();
+                if MOBILE {
+                    self.permissions = tools::check_all_permissions();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub fn open_palette(&mut self, tx: &mut Tx) {
+        self.palette.clear();
+        self.palette_at = 0;
+        self.sheet = Some(Sheet::Palette);
+        tx.focus("palette-field", false);
+    }
+
+    pub fn toggle_web(&mut self, tx: &mut Tx) {
+        let on = {
+            let mut state = self.state.write();
+            state.settings.web_search = !state.settings.web_search;
+            state.save_settings();
+            state.settings.web_search
+        };
+        self.say(
+            if on {
+                "Web search on: questions may be sent to the web"
+            } else {
+                "Web search off"
+            },
+            tx,
+        );
+    }
+
+    pub fn attach_files(&mut self, paths: &[PathBuf], tx: &mut Tx) {
+        self.dropping = false;
+        let Some(path) = paths.first() else {
+            return;
+        };
+        let name = path
+            .file_name()
+            .map_or_else(|| "file".into(), |n| n.to_string_lossy().into_owned());
+        let small = std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() <= MAX_ATTACHMENT);
+        match small.then(|| std::fs::read_to_string(path).ok()).flatten() {
+            Some(text) => {
+                let text = text.chars().take(ATTACHMENT_CHARS).collect();
+                self.chat.attachment = Some((name, text));
+                self.go(Tab::Chat, tx);
+                tx.focus("composer", false);
+            }
+            None => self.say("Only text files up to 200 KB can be attached", tx),
+        }
+    }
+
+    pub fn picture(&self, key: &str, bytes: &Arc<[u8]>) -> Option<Image> {
+        let cache = self.images.get()?;
+        let mut pictures = self.pictures.lock();
+        Some(
+            pictures
+                .entry(key.to_string())
+                .or_insert_with(|| cache.load(bytes.clone()))
+                .clone(),
+        )
+    }
+
+    pub fn send(&mut self, prompt: String, tx: &mut Tx) {
+        if !self.state.read().settings.web_search && crate::web::wants_image(&prompt) {
+            self.say("Turn on Web to see pictures", tx);
+        }
+        let wake = self.wake();
+        if self.chat.send(&prompt, &self.state, wake) {
+            self.tap(tx);
+            tx.scroll_to_bottom("transcript");
+        }
+    }
+
+    pub fn send_composer(&mut self, tx: &mut Tx) {
+        if self.chat.pending() || self.composer.text.trim().is_empty() {
+            return;
+        }
+        let prompt = self.composer.text.clone();
+        self.composer.clear();
+        if MOBILE {
+            tx.blur();
+        }
+        self.send(prompt, tx);
+    }
+
+    pub fn new_chat(&mut self, tx: &mut Tx) {
+        self.chat.new_session(&self.state);
+        self.checked.clear();
+        self.picks.clear();
+        self.go(Tab::Chat, tx);
+    }
+
+    pub fn open_session(&mut self, id: &str, tx: &mut Tx) {
+        self.chat.open_session(id, &self.state);
+        self.checked.clear();
+        self.picks.clear();
+        self.go(Tab::Chat, tx);
+        tx.scroll_to_bottom("transcript");
+    }
+
+    pub fn select_model(&mut self, id: crate::models::ModelId, tx: &mut Tx) {
+        self.library.activate(id, &self.state);
+        self.sheet = None;
+        self.tap(tx);
+    }
+
+    pub fn background(
+        &self,
+        work: impl FnOnce() -> (String, Option<Vec<(DevicePerm, bool)>>) + Send + 'static,
+    ) {
+        let notices = self.notices.clone();
+        let wake = self.wake();
+        let _ = std::thread::Builder::new()
+            .name("orryn-action".into())
+            .spawn(move || {
+                let (message, permissions) = work();
+                notices.lock().push(Notice {
+                    message,
+                    permissions,
+                });
+                wake();
+            });
+    }
+
+    pub fn grant(&mut self, perm: DevicePerm, tx: &mut Tx) {
+        self.say(format!("Requesting {}…", perm.label()), tx);
+        self.background(move || {
+            let ok = tools::request_permission(perm);
+            let verdict = if ok { "allowed" } else { "denied" };
+            (
+                format!("{} {verdict}", perm.label()),
+                Some(tools::check_all_permissions()),
+            )
+        });
+    }
+
+    pub fn grant_all(&mut self, tx: &mut Tx) {
+        self.say("Requesting device permissions…", tx);
+        self.background(|| {
+            let all = tools::request_all_permissions();
+            let granted = all.iter().filter(|(_, ok)| *ok).count();
+            (
+                format!("{granted}/{} permissions allowed", all.len()),
+                Some(all),
+            )
+        });
+    }
+
+    pub fn card_action(&mut self, action: GenUiAction, tx: &mut Tx) {
+        let report = |app: &mut App, outcome: Result<String, String>, tx: &mut Tx| {
+            let (Ok(message) | Err(message)) = outcome;
+            app.say(message, tx);
+        };
+        match action {
+            GenUiAction::ToggleCheck(id) => {
+                if !self.checked.remove(&id) {
+                    self.checked.insert(id);
+                }
+                self.tap(tx);
+            }
+            GenUiAction::SelectTab(group, index) => {
+                self.picks.insert(group, index);
+                self.tap(tx);
+            }
+            GenUiAction::CopyText(text) => {
+                tx.copy(text);
+                self.say("Copied to clipboard", tx);
+            }
+            GenUiAction::SaveMemory(text) => {
+                let clean = text.trim();
+                if !clean.is_empty() {
+                    let saved = self.state.write().add_memory(clean);
+                    match saved {
+                        Ok(()) => self.say("Saved to Memory Vault", tx),
+                        Err(err) => self.say(format!("Not saved: {err}"), tx),
+                    }
+                }
+            }
+            GenUiAction::SendPrompt(prompt) => self.send(prompt, tx),
+            GenUiAction::OpenUrl(url) => match tools::open_url(&url) {
+                Ok(message) => self.say(message, tx),
+                Err(_) => {
+                    tx.copy(url);
+                    self.say("Copied link", tx);
+                }
+            },
+            GenUiAction::DialPhone(number) => report(self, tools::dial_phone(&number), tx),
+            GenUiAction::SendSms(number, body) => {
+                report(self, tools::compose_sms(&number, &body), tx)
+            }
+            GenUiAction::SendEmail(to, subject, body) => {
+                report(self, tools::compose_email(&to, &subject, &body), tx)
+            }
+            GenUiAction::ShareText(text) => {
+                if MOBILE {
+                    report(self, tools::share_text(&text, None), tx);
+                } else {
+                    tx.copy(text);
+                    self.say("Copied to share", tx);
+                }
+            }
+            GenUiAction::GrantPermission(perm) => self.grant(perm, tx),
+            GenUiAction::GrantAllPermissions => self.grant_all(tx),
+            GenUiAction::CreateCalendarEvent {
+                title,
+                start_ms,
+                end_ms,
+                location,
+                notes,
+            } => {
+                self.say("Saving to Calendar…", tx);
+                self.background(move || {
+                    let outcome =
+                        tools::create_calendar_event(&title, start_ms, end_ms, &location, &notes);
+                    let (Ok(message) | Err(message)) = outcome;
+                    (message, None)
+                });
+            }
+            GenUiAction::TriggerReminder { title, body } => {
+                crate::notify::reminder(&title, &body);
+                self.say("Reminder notification sent", tx);
+            }
+        }
+    }
+
+    fn poll(&mut self, tx: &mut Tx) -> bool {
+        if !self.settled && !self.frozen {
+            self.settled = true;
+            tx.scroll_to_bottom("transcript");
+        }
+        let streaming = self.chat.pending();
+        let mut changed = self.chat.sync(&self.state);
+        changed |= self.math.changed();
+        if streaming && !self.chat.pending() {
+            tx.haptic(Haptic::Notify(rune::HapticOutcome::Success));
+        }
+
+        let was_downloading = self.library.downloading().is_some();
+        changed |= self.library.sync(&self.state);
+        if self.library.downloading().is_some() {
+            tx.wake_after(Duration::from_millis(200));
+        } else if was_downloading {
+            self.refresh_disk();
+        }
+
+        if !self.frozen && (self.tab == Tab::Models || matches!(self.sheet, Some(Sheet::Switcher)))
+        {
+            let wake = self.wake();
+            for model in self.library.filtered(&self.state).iter().take(60) {
+                self.hub.want(&model.repo, &wake);
+            }
+            for model in downloaded(self) {
+                self.hub.want(&model.repo, &wake);
+            }
+        }
+        changed |= self.hub.changed();
+
+        let notices = std::mem::take(&mut *self.notices.lock());
+        for notice in notices {
+            if let Some(permissions) = notice.permissions {
+                self.permissions = permissions;
+            }
+            self.say(notice.message, tx);
+            changed = true;
+        }
+
+        if self
+            .toast
+            .as_ref()
+            .is_some_and(|(_, at)| at.elapsed() >= TOAST)
+        {
+            self.toast = None;
+            changed = true;
+        }
+        if self
+            .copied
+            .as_ref()
+            .is_some_and(|(_, at)| at.elapsed() >= TOAST)
+        {
+            self.copied = None;
+            changed = true;
+        }
+        changed
+    }
+
+    fn key(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
+        match event.key {
+            Key::Escape => {
+                if self.menu.take().is_some() || self.sheet.take().is_some() {
+                    true
+                } else if self.tab != Tab::Chat {
+                    self.go(Tab::Chat, tx);
+                    true
+                } else {
+                    false
+                }
+            }
+            Key::Command('k') => {
+                self.open_palette(tx);
+                true
+            }
+            Key::Command('n') => {
+                self.new_chat(tx);
+                true
+            }
+            Key::Command('h') if self.tab == Tab::Chat => {
+                self.sheet = Some(Sheet::History);
+                true
+            }
+            Key::Command(c @ '1'..='4') => {
+                let index = c as usize - '1' as usize;
+                self.go(Tab::ALL[index], tx);
+                true
+            }
+            _ => false,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct Layout {
+    pub wide: bool,
+    pub width: f32,
+    pub content_w: f32,
+    pub height: f32,
+    pub touch: bool,
+    pub under_bar: f32,
+    pub margin: f32,
+}
+
+fn view(app: &App, cx: &mut Cx<App>) -> El {
+    let pal = app.pal();
+    let kit = pal.kit();
+    let (width, height) = cx.window_size();
+    let [top, right, bottom, left] = cx.safe_area();
+    let keyboard = cx.keyboard_inset();
+    let wide = width >= WIDE_AT && height >= SHORT;
+    let rail = !wide && width > height && width >= 560.0;
+    let nav_w = if wide {
+        SIDEBAR_W + 8.0
+    } else if rail {
+        RAIL_W
+    } else {
+        0.0
+    };
+    let content_w = width - left - right - nav_w;
+    let typing = rail && keyboard > 0.0;
+    let warning = app.state.read().storage_warning.clone();
+    let glass = !wide && !typing && app.tab == Tab::Chat && warning.is_none();
+    let layout = Layout {
+        wide,
+        width: width - left - right,
+        content_w,
+        height: height - top - bottom,
+        touch: cx.touch_controls(),
+        under_bar: if glass { TOP_BAR } else { 0.0 },
+        margin: top.max(bottom) + 8.0,
+    };
+
+    let page = match app.tab {
+        Tab::Chat => chat::view(app, &pal, &kit, layout),
+        Tab::Models => models::view(app, &pal, &kit, layout),
+        Tab::Memory => memory::view(app, &pal, &kit, layout),
+        Tab::Settings => settings::view(app, &pal, &kit, layout),
+    };
+
+    let mut main = col().grow(1.0).min_w(0.0).h_full().min_h(0.0);
+    if !wide && !glass && !typing {
+        main = main.child(top_bar(app, &pal));
+    }
+    if let Some(warning) = warning {
+        main = main.child(
+            col()
+                .w_full()
+                .px(14.0)
+                .py(8.0)
+                .fill(pal.danger.alpha(0.14))
+                .child(
+                    label(warning, 12.0, pal.danger)
+                        .w_full()
+                        .wrap()
+                        .role("alert"),
+                ),
+        );
+    }
+    let body = col()
+        .key(format!("page-{}", app.tab.title()))
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .transition(Transition::asymmetric(
+            Transition::opacity(),
+            Transition::none(),
+        ))
+        .child(page);
+    let mut stage = col().w_full().grow(1.0).min_h(0.0).child(body);
+    if glass {
+        stage = stage.child(
+            col()
+                .key("glass-bar")
+                .pin(Some(0.0), Some(0.0), Some(0.0), None)
+                .fill(pal.bg.alpha(0.72))
+                .backdrop_blur(18.0)
+                .child(top_bar(app, &pal))
+                .child(theme::divider(&pal)),
+        );
+    }
+    main = main.child(stage);
+
+    let shell = if wide {
+        row()
+            .w_full()
+            .h_full()
+            .fill(pal.surface)
+            .pt(top)
+            .pl(left)
+            .pr(right)
+            .pb(bottom.max(keyboard))
+            .child(sidebar(app, &pal))
+            .child(
+                col().grow(1.0).min_w(0.0).h_full().py(8.0).pr(8.0).child(
+                    col()
+                        .w_full()
+                        .h_full()
+                        .radius(22.0)
+                        .clip_rounded(22.0)
+                        .fill(pal.bg)
+                        .border(1.0, pal.border)
+                        .child(main),
+                ),
+            )
+    } else if rail {
+        row()
+            .w_full()
+            .h_full()
+            .fill(pal.bg)
+            .pt(top)
+            .pl(left)
+            .pr(right)
+            .child(rail_bar(app, &pal))
+            .child(main.pb(bottom.max(keyboard)))
+    } else {
+        if keyboard <= 0.0 {
+            main = main.child(tab_bar(app, &pal, width - left - right, bottom));
+        } else {
+            main = main.pb(keyboard);
+        }
+        col()
+            .w_full()
+            .h_full()
+            .fill(pal.bg)
+            .pt(top)
+            .pl(left)
+            .pr(right)
+            .child(main)
+    };
+
+    let shell = shell
+        .on_drop_files(|app: &mut App, paths, tx| app.attach_files(paths, tx))
+        .on_drop_hover(|app: &mut App, over, _| app.dropping = over);
+
+    let mut layer = Vec::new();
+    let shell = chat::message_menu(app, &kit, shell, &mut layer);
+    sheets(app, &pal, &kit, layout, &mut layer);
+    if app.dropping {
+        layer.push(
+            col()
+                .key("drop-hint")
+                .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                .center()
+                .fill(pal.bg.alpha(0.55))
+                .backdrop_blur(14.0)
+                .transition(Transition::opacity())
+                .child(strong("Drop a text file to ask about it", 16.0, pal.text)),
+        );
+    }
+    if let Some((message, _)) = &app.toast {
+        layer.push(
+            row()
+                .key("toast")
+                .pin(
+                    Some(0.0),
+                    None,
+                    Some(0.0),
+                    Some(bottom.max(keyboard) + if wide || rail { 24.0 } else { DOCK + 28.0 }),
+                )
+                .justify_center()
+                .transition(Transition::offset(0.0, 12.0).combined(Transition::opacity()))
+                .child(
+                    row()
+                        .px(14.0)
+                        .py(9.0)
+                        .radius(10.0)
+                        .fill(pal.raised.alpha(0.78))
+                        .backdrop_blur(16.0)
+                        .border(1.0, pal.border_strong)
+                        .role("status")
+                        .child(label(message.clone(), 12.5, pal.text)),
+                ),
+        );
+    }
+    rune_kit::root(shell, layer)
+}
+
+fn engine_chip(app: &App, pal: &Pal) -> El {
+    let ready = app.state.read().engine_ready;
+    let name =
+        crate::chat::active_model_name(&app.state.read()).unwrap_or_else(|| "No model".into());
+    row()
+        .key("engine-chip")
+        .role("button")
+        .label("Choose model")
+        .focusable(true)
+        .h(32.0)
+        .px(12.0)
+        .gap(7.0)
+        .radius(16.0)
+        .min_w(0.0)
+        .center_y()
+        .fill(pal.card.alpha(0.7))
+        .hover(pal.raised)
+        .press_scale(0.97)
+        .on_press(|app: &mut App, tx: &mut Tx| {
+            app.sheet = Some(Sheet::Switcher);
+            tx.request_poll();
+        })
+        .child(
+            el().size(7.0, 7.0)
+                .radius(3.5)
+                .fill(if ready { pal.success } else { pal.muted }),
+        )
+        .child(label(name, 12.0, pal.secondary).truncate().min_w(0.0))
+        .child(icon(&icons::DOWN, 12.0).color(pal.muted))
+}
+
+fn sidebar(app: &App, pal: &Pal) -> El {
+    const ROW: f32 = 40.0;
+    let current = Tab::ALL.iter().position(|t| *t == app.tab).unwrap_or(0);
+    let mut nav = col()
+        .w_full()
+        .h(ROW * Tab::ALL.len() as f32)
+        .shrink()
+        .child(
+            el().key("nav-marker")
+                .absolute(0.0, ROW * current as f32)
+                .size(SIDEBAR_W - 24.0, ROW)
+                .radius(14.0)
+                .fill(pal.accent_soft),
+        );
+    for (index, tab) in Tab::ALL.into_iter().enumerate() {
+        let on = app.tab == tab;
+        nav = nav.child(
+            row()
+                .key(format!("nav-{index}"))
+                .role("button")
+                .label(tab.title())
+                .focusable(true)
+                .w_full()
+                .h(ROW)
+                .px(14.0)
+                .gap(12.0)
+                .radius(14.0)
+                .center_y()
+                .hover_brightness(1.15)
+                .on_press(move |app: &mut App, tx: &mut Tx| app.go(tab, tx))
+                .child(icon(tab.glyph(), 17.0).color(if on { pal.accent } else { pal.secondary }))
+                .child(label(
+                    tab.title(),
+                    13.5,
+                    if on { pal.text } else { pal.secondary },
+                )),
+        );
+    }
+
+    let mut recent = col()
+        .key("recent")
+        .w_full()
+        .gap(1.0)
+        .scroll(ScrollSpec::default());
+    for session in app.state.read().sessions.iter().take(20) {
+        let id = session.id.clone();
+        let on = app.tab == Tab::Chat && app.chat.session_id == session.id;
+        recent = recent.child(
+            row()
+                .key(format!("recent-{}", session.id))
+                .role("button")
+                .label(session.title.clone())
+                .focusable(true)
+                .w_full()
+                .h(32.0)
+                .px(14.0)
+                .radius(12.0)
+                .center_y()
+                .shrink()
+                .fill(if on {
+                    pal.raised
+                } else {
+                    rune::Color::TRANSPARENT
+                })
+                .hover(pal.raised)
+                .on_press(move |app: &mut App, tx: &mut Tx| app.open_session(&id, tx))
+                .child(
+                    label(
+                        session.title.clone(),
+                        12.5,
+                        if on { pal.text } else { pal.muted },
+                    )
+                    .truncate()
+                    .min_w(0.0),
+                ),
+        );
+    }
+
+    col()
+        .w(SIDEBAR_W)
+        .h_full()
+        .shrink()
+        .padding(12.0)
+        .gap(14.0)
+        .child(
+            row()
+                .w_full()
+                .h(36.0)
+                .px(6.0)
+                .gap(10.0)
+                .center_y()
+                .child(logo::logo(pal, "brand", 24.0, false))
+                .child(display("Orryn", 22.0, pal.text).grow(1.0))
+                .child(
+                    theme::icon_button(pal, "palette-open", &icons::SEARCH, "Command palette")
+                        .on_press(|app: &mut App, tx: &mut Tx| app.open_palette(tx)),
+                ),
+        )
+        .child(
+            button(pal, "new-chat", "New chat", Kind::Primary)
+                .w_full()
+                .on_press(|app: &mut App, tx: &mut Tx| app.new_chat(tx)),
+        )
+        .child(nav)
+        .child(display("Recent", 15.0, pal.muted).px(14.0))
+        .child(recent.grow(1.0).min_h(0.0))
+        .child(engine_chip(app, pal))
+}
+
+fn rail_bar(app: &App, pal: &Pal) -> El {
+    let mut bar = col()
+        .key("rail")
+        .w(RAIL_W)
+        .h_full()
+        .shrink()
+        .items_center()
+        .gap(2.0)
+        .py(8.0)
+        .scroll(ScrollSpec::default())
+        .child(row().w_full().h(40.0).shrink().center().child(logo::logo(
+            pal,
+            "rail-logo",
+            28.0,
+            app.chat.pending(),
+        )));
+    for (index, tab) in Tab::ALL.into_iter().enumerate() {
+        let on = app.tab == tab;
+        let color = if on { pal.accent } else { pal.muted };
+        bar = bar.child(
+            col()
+                .key(format!("rail-{index}"))
+                .role("button")
+                .label(tab.title())
+                .focusable(true)
+                .size(RAIL_W - 12.0, 50.0)
+                .shrink()
+                .radius(16.0)
+                .gap(3.0)
+                .center()
+                .fill(if on {
+                    pal.accent_soft
+                } else {
+                    rune::Color::TRANSPARENT
+                })
+                .press_scale(0.92)
+                .on_press(move |app: &mut App, tx: &mut Tx| {
+                    app.go(tab, tx);
+                    app.tap(tx);
+                })
+                .child(icon(tab.glyph(), 19.0).color(color))
+                .child(label(tab.title(), 10.5, color)),
+        );
+    }
+    bar
+}
+
+fn top_bar(app: &App, pal: &Pal) -> El {
+    let mut bar = row()
+        .w_full()
+        .h(TOP_BAR)
+        .px(14.0)
+        .gap(4.0)
+        .center_y()
+        .shrink();
+    let chat = app.tab == Tab::Chat;
+    bar = bar.child(display(
+        if chat { "Orryn" } else { app.tab.title() },
+        if chat { 24.0 } else { 26.0 },
+        pal.text,
+    ));
+    bar = bar.child(el().grow(1.0));
+    if chat {
+        bar = bar
+            .child(engine_chip(app, pal).max_w(140.0))
+            .child(
+                theme::icon_button(pal, "history", &icons::HISTORY, "Chat history")
+                    .on_press(|app: &mut App| app.sheet = Some(Sheet::History)),
+            )
+            .child(
+                theme::icon_button(pal, "new-chat", &icons::PLUS, "New chat")
+                    .on_press(|app: &mut App, tx: &mut Tx| app.new_chat(tx)),
+            );
+    }
+    bar.child(
+        theme::icon_button(pal, "palette-open", &icons::SEARCH, "Command palette")
+            .on_press(|app: &mut App, tx: &mut Tx| app.open_palette(tx)),
+    )
+}
+
+fn tab_bar(app: &App, pal: &Pal, width: f32, inset: f32) -> El {
+    let dock_w = (width - 28.0).min(440.0);
+    let item = (dock_w - 14.0) / Tab::ALL.len() as f32;
+    let current = Tab::ALL.iter().position(|t| *t == app.tab).unwrap_or(0);
+    let mut dock = row()
+        .key("dock")
+        .w(dock_w)
+        .h(DOCK)
+        .padding(6.0)
+        .radius(DOCK / 2.0)
+        .fill(pal.card.alpha(0.80))
+        .backdrop_blur(22.0)
+        .border(1.0, pal.border)
+        .shadow(10.0, 28.0, pal.shade())
+        .child(
+            el().key("dock-marker")
+                .absolute(6.0 + item * current as f32, 5.0)
+                .size(item, DOCK - 12.0)
+                .radius((DOCK - 12.0) / 2.0)
+                .fill(pal.accent_soft),
+        );
+    for (index, tab) in Tab::ALL.into_iter().enumerate() {
+        let color = if app.tab == tab {
+            pal.accent
+        } else {
+            pal.muted
+        };
+        dock = dock.child(
+            col()
+                .key(format!("tab-{index}"))
+                .role("button")
+                .label(tab.title())
+                .focusable(true)
+                .w(item)
+                .h(DOCK - 12.0)
+                .gap(3.0)
+                .center()
+                .press_scale(0.9)
+                .on_press(move |app: &mut App, tx: &mut Tx| {
+                    app.go(tab, tx);
+                    app.tap(tx);
+                })
+                .child(icon(tab.glyph(), 19.0).color(color))
+                .child(label(tab.title(), 10.5, color)),
+        );
+    }
+    col()
+        .w_full()
+        .shrink()
+        .items_center()
+        .pt(4.0)
+        .pb(inset.max(10.0))
+        .child(dock)
+}
+
+fn sheets(app: &App, pal: &Pal, kit: &rune_kit::Kit, layout: Layout, layer: &mut Vec<El>) {
+    let Some(sheet) = &app.sheet else {
+        return;
+    };
+    let width = (layout.width - 24.0).min(460.0);
+
+    let dialog = match sheet {
+        Sheet::Palette => Dialog::new("palette", "Commands").child(palette::view(app, pal, kit)),
+        Sheet::History => Dialog::new("history", "Chats").child(chat::history(app, pal, kit)),
+        Sheet::Switcher => {
+            Dialog::new("switcher", "Choose a model").child(chat::switcher(app, pal))
+        }
+        Sheet::Filters => {
+            Dialog::new("filters", "Filter models").child(models::filters(app, pal, kit))
+        }
+        Sheet::Model(info) => {
+            Dialog::new("model", info.name.clone()).child(models::detail(app, pal, info))
+        }
+        Sheet::DeleteModel(info) => {
+            Dialog::new("delete-model", "Delete model?").child(models::confirm_delete(pal, info))
+        }
+    };
+    dialog
+        .open(true)
+        .width(width)
+        .layer_margin(layout.margin)
+        .fit()
+        .body_padded(true)
+        .body_scrollable(true)
+        .on_close(|app: &mut App| app.sheet = None)
+        .build(kit, layer);
+}
+
+fn load_app() -> App {
+    let state = shared_state();
+    crate::notify::register();
+    App::new(state, false)
+}
+
+fn sample_app() -> App {
+    App::new(Arc::new(RwLock::new(OrrynState::ephemeral())), true)
+}
+
+fn downloaded(app: &App) -> Vec<ModelInfo> {
+    let guard = app.state.read();
+    guard
+        .catalog
+        .iter()
+        .filter(|m| guard.model_status.get(&m.id) == Some(&ModelStatus::Downloaded))
+        .cloned()
+        .collect()
+}
+
+pub fn spec() -> AppSpec<App> {
+    let headless = !MOBILE && rune::is_headless();
+    AppSpec {
+        min_size: Some((360.0, 560.0)),
+        fonts: FONTS,
+        families: ("Inter", "ui-monospace"),
+        setup: Some(|app, waker| {
+            let _ = app.images.set(ImageCache::new(waker.clone()));
+            app.math.set_waker(waker.clone());
+            let _ = app.waker.set(waker.clone());
+            waker();
+        }),
+        poll: Some(|app, _, tx| app.poll(tx)),
+        on_key: Some(|app, event, tx| app.key(event, tx)),
+        scenes: SCENES,
+        ..AppSpec::new(
+            "Orryn",
+            (1080.0, 740.0),
+            if headless { sample_app } else { load_app },
+            view,
+        )
+    }
+}

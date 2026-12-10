@@ -1,0 +1,93 @@
+use rune::Icon;
+
+macro_rules! icon {
+    ($name:ident, $id:literal, $body:literal) => {
+        pub static $name: Icon = Icon {
+            name: $id,
+            view: 24.0,
+            body: concat!(
+                r#"<g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">"#,
+                $body,
+                "</g>"
+            ),
+        };
+    };
+}
+
+icon!(CHAT, "o-chat", r#"<path d="M4 5h16v11H10l-4 4v-4H4z"/>"#);
+icon!(
+    MODELS,
+    "o-models",
+    r#"<path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M4 7.5l8 4.5 8-4.5M12 12v9"/>"#
+);
+icon!(
+    MEMORY,
+    "o-memory",
+    r#"<rect x="5" y="10" width="14" height="10" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/>"#
+);
+icon!(
+    SETTINGS,
+    "o-settings",
+    r#"<path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/>"#
+);
+icon!(SEND, "o-send", r#"<path d="M12 19V5M6 11l6-6 6 6"/>"#);
+icon!(
+    STOP,
+    "o-stop",
+    r#"<rect x="7" y="7" width="10" height="10" rx="1.5"/>"#
+);
+icon!(PLUS, "o-plus", r#"<path d="M12 5v14M5 12h14"/>"#);
+icon!(
+    HISTORY,
+    "o-history",
+    r#"<path d="M4 12a8 8 0 1 0 2.4-5.7L4 8.5M4 4v4.500h4.500"/><path d="M12 8v4l3 2"/>"#
+);
+icon!(
+    TRASH,
+    "o-trash",
+    r#"<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/>"#
+);
+icon!(
+    COPY,
+    "o-copy",
+    r#"<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M15 9V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v9a1 1 0 0 0 1 1h4"/>"#
+);
+icon!(
+    RETRY,
+    "o-retry",
+    r#"<path d="M20 12a8 8 0 1 1-2.400-5.700L20 8.500M20 4v4.500h-4.500"/>"#
+);
+icon!(EDIT, "o-edit", r#"<path d="M14 5l5 5L9 20H4v-5z"/>"#);
+icon!(
+    CHECK,
+    "o-check",
+    r#"<path d="M5 12.500l4.500 4.500L19 7"/>"#
+);
+icon!(DOWN, "o-down", r#"<path d="M7 10l5 5 5-5"/>"#);
+icon!(
+    WEB,
+    "o-web",
+    r#"<circle cx="12" cy="12" r="8.500"/><path d="M3.500 12h17M12 3.500c3 3 3 14 0 17M12 3.500c-3 3-3 14 0 17"/>"#
+);
+icon!(
+    TOOL,
+    "o-tool",
+    r#"<path d="M14 7a4 4 0 0 0 5 5l-8.500 8.500a2.100 2.100 0 0 1-3-3L16 9a4 4 0 0 1-2-2zM14 7a4 4 0 0 1 4-4l-2 3 2 2 3-2a4 4 0 0 1-2 6"/>"#
+);
+icon!(
+    SPARK,
+    "o-spark",
+    r#"<path d="M12 3l1.800 5.200L19 10l-5.200 1.800L12 17l-1.800-5.200L5 10l5.200-1.800z"/>"#
+);
+icon!(
+    SEARCH,
+    "o-search",
+    r#"<circle cx="11" cy="11" r="6.500"/><path d="M16 16l4 4"/>"#
+);
+icon!(CLOSE, "o-close", r#"<path d="M6 6l12 12M18 6L6 18"/>"#);
+icon!(FILE, "o-file", r#"<path d="M7 3h7l5 5v13H7zM14 3v5h5"/>"#);
+icon!(
+    SHARE,
+    "o-share",
+    r#"<path d="M12 15V4M8 8l4-4 4 4M5 13v7h14v-7"/>"#
+);

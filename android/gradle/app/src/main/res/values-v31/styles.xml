@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="OrrynTheme" parent="@android:style/Theme.DeviceDefault.NoActionBar">
+        <item name="android:windowBackground">@color/orryn_surface</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowSplashScreenBackground">@color/orryn_surface</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/avd_splash_orryn</item>
+        <item name="android:windowSplashScreenAnimationDuration">860</item>
+    </style>
+</resources>

@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="bgGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#14161D"/>
+      <stop offset="55%" stop-color="#0B0C10"/>
+      <stop offset="100%" stop-color="#050608"/>
+    </linearGradient>
+    <linearGradient id="amberStroke" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#F5CA7A"/>
+      <stop offset="55%" stop-color="#E5A446"/>
+      <stop offset="100%" stop-color="#D48E2E"/>
+    </linearGradient>
+    <linearGradient id="fadeMid" x1="0" y1="1" x2="0" y2="0">
+      <stop offset="0%" stop-color="#E5A446" stop-opacity="1"/>
+      <stop offset="68%" stop-color="#E5A446" stop-opacity="0.88"/>
+      <stop offset="100%" stop-color="#E5A446" stop-opacity="0.06"/>
+    </linearGradient>
+    <linearGradient id="fadeInner" x1="0" y1="1" x2="0" y2="0">
+      <stop offset="0%" stop-color="#E5A446" stop-opacity="0.92"/>
+      <stop offset="100%" stop-color="#E5A446" stop-opacity="0.58"/>
+    </linearGradient>
+  </defs>
+  <rect width="1024" height="1024" rx="225" fill="url(#bgGrad)"/>
+  <rect x="10" y="10" width="1004" height="1004" rx="216" fill="none" stroke="#E5A446" stroke-opacity="0.14" stroke-width="4"/>
+  <g fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M 255 640 L 255 268 Q 255 236 287 236 L 732 236 Q 758 236 740 256 L 274 722 Q 256 740 282 752 L 716 752 Q 748 752 748 720 L 748 408" stroke="url(#amberStroke)" stroke-width="42"/>
+    <path d="M 350 550 L 350 362 Q 350 332 380 332 L 610 332" stroke="url(#amberStroke)" stroke-width="40"/>
+    <path d="M 372 658 L 622 658 Q 652 658 652 628 L 652 442" stroke="url(#fadeMid)" stroke-width="40"/>
+    <path d="M 446 462 L 446 446 Q 446 426 466 426 L 528 426" stroke="url(#amberStroke)" stroke-width="38"/>
+    <path d="M 476 562 L 538 562 Q 558 562 558 542 L 558 522" stroke="url(#fadeInner)" stroke-width="38"/>
+  </g>
+</svg>

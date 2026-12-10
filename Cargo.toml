@@ -1,0 +1,84 @@
+[package]
+name = "orryn"
+version = "0.5.0"
+edition = "2024"
+rust-version = "1.99"
+authors = ["MFH Apps", "MFH APP Studio"]
+description = "Orryn — offline personal AI companion by MFH Apps / MFH APP Studio"
+license = "MIT"
+repository = "https://github.com/faizhussain7/orryn"
+publish = false
+
+[lib]
+name = "orryn"
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "orryn"
+path = "src/main.rs"
+
+[features]
+default = ["llm"]
+llm = ["dep:llama-cpp-2"]
+
+[dependencies]
+rune = { git = "https://github.com/anomalyco/rune", rev = "befa88921d40e1b4d28537675538d8006b97ad93" }
+rune-notify = { git = "https://github.com/anomalyco/rune", rev = "befa88921d40e1b4d28537675538d8006b97ad93" }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "befa88921d40e1b4d28537675538d8006b97ad93", features = ["markdown", "mermaid", "math"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+parking_lot = "0.12"
+ureq = { version = "2.12", default-features = false, features = ["tls"] }
+sha2 = "0.10"
+chacha20poly1305 = "0.10"
+zeroize = { version = "1", features = ["derive"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+chrono = { version = "0.4", features = ["serde", "clock"] }
+hf-chat-template = "1.0.0"
+
+[target.'cfg(any(target_os = "android", target_os = "linux"))'.dependencies]
+libc = "0.2"
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21"
+llama-cpp-2 = { version = "0.1.161", optional = true, default-features = false, features = ["android-shared-stdcxx"] }
+
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+dirs = "6"
+fs4 = "0.13"
+sysinfo = { version = "0.36", default-features = false, features = ["system"] }
+open = "5"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+keyring = { version = "3", features = ["apple-native"] }
+llama-cpp-2 = { version = "0.1.161", optional = true, default-features = false, features = ["metal"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+keyring = { version = "3", features = ["windows-native"] }
+
+[target.'cfg(any(target_os = "windows", target_os = "linux"))'.dependencies]
+llama-cpp-2 = { version = "0.1.161", optional = true, default-features = false }
+
+[build-dependencies]
+embed-resource = "3"
+
+[patch.crates-io]
+winit = { git = "https://github.com/anomalyco/rune", rev = "befa88921d40e1b4d28537675538d8006b97ad93" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "befa88921d40e1b4d28537675538d8006b97ad93" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "befa88921d40e1b4d28537675538d8006b97ad93" }
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "befa88921d40e1b4d28537675538d8006b97ad93" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "befa88921d40e1b4d28537675538d8006b97ad93" }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+panic = "abort"
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+opt-level = 2

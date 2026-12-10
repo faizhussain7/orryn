@@ -1,0 +1,199 @@
+#[cfg(target_os = "android")]
+mod android;
+
+use serde::Deserialize;
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+
+#[cfg(not(target_os = "android"))]
+fn raw_call(method: &str, _args: &str) -> Result<String, String> {
+    Err(format!("{method} is only available on Android"))
+}
+
+#[cfg(target_os = "android")]
+use android::call as raw_call;
+
+fn call<T: DeserializeOwned>(method: &str, args: Value) -> Result<T, String> {
+    #[derive(Deserialize)]
+    struct Reply {
+        ok: Option<Value>,
+        err: Option<String>,
+    }
+    let reply = raw_call(method, &args.to_string())?;
+    let reply: Reply = serde_json::from_str(&reply).map_err(|e| format!("{method}: {e}"))?;
+    if let Some(err) = reply.err {
+        return Err(err);
+    }
+    serde_json::from_value(reply.ok.unwrap_or(Value::Null)).map_err(|e| format!("{method}: {e}"))
+}
+
+pub mod permissions {
+    use super::*;
+
+    pub fn check(key: &str) -> bool {
+        call("checkPermission", json!({ "key": key })).unwrap_or(false)
+    }
+
+    pub fn request(key: &str) -> bool {
+        call("requestPermission", json!({ "key": key })).unwrap_or(false)
+    }
+
+    pub fn open_app_settings() -> bool {
+        call("openAppSettings", json!({})).unwrap_or(false)
+    }
+}
+
+pub mod intents {
+    use super::*;
+
+    pub fn open_url(url: &str) -> Result<bool, String> {
+        call("openUrl", json!({ "url": url }))
+    }
+
+    pub fn share_text(text: &str, subject: Option<&str>) -> Result<(), String> {
+        call::<bool>("shareText", json!({ "text": text, "subject": subject })).map(|_| ())
+    }
+
+    pub fn open_maps(query: &str) -> Result<bool, String> {
+        call("openMaps", json!({ "query": query }))
+    }
+}
+
+pub mod calendar {
+    use super::*;
+
+    #[derive(Debug, Clone, Deserialize)]
+    pub struct Calendar {
+        pub id: String,
+        pub name: String,
+        pub is_read_only: bool,
+    }
+
+    #[derive(Debug, Clone, Deserialize)]
+    pub struct CalendarEvent {
+        pub title: String,
+        pub description: String,
+        pub location: String,
+        pub start_ms: i64,
+        pub end_ms: i64,
+        pub all_day: bool,
+    }
+
+    pub fn calendars() -> Result<Vec<Calendar>, String> {
+        call("calendars", json!({}))
+    }
+
+    pub fn events(start_ms: i64, end_ms: i64) -> Result<Vec<CalendarEvent>, String> {
+        call("events", json!({ "start_ms": start_ms, "end_ms": end_ms }))
+    }
+
+    pub fn create_event(calendar_id: &str, event: &CalendarEvent) -> Result<(), String> {
+        let args = json!({
+            "calendar_id": calendar_id,
+            "title": event.title,
+            "description": event.description,
+            "location": event.location,
+            "start_ms": event.start_ms,
+            "end_ms": event.end_ms,
+        });
+        call::<bool>("createEvent", args).map(|_| ())
+    }
+}
+
+pub mod contacts {
+    use super::*;
+
+    #[derive(Debug, Clone, Deserialize)]
+    pub struct PhoneNumber {
+        pub number: String,
+        pub label: String,
+    }
+
+    #[derive(Debug, Clone, Deserialize)]
+    pub struct Contact {
+        pub display_name: String,
+        pub phones: Vec<PhoneNumber>,
+        pub emails: Vec<String>,
+    }
+
+    pub fn search(query: &str) -> Result<Vec<Contact>, String> {
+        call("contacts", json!({ "query": query }))
+    }
+}
+
+pub mod location {
+    use super::*;
+
+    #[derive(Debug, Clone, Deserialize)]
+    pub struct Position {
+        pub latitude: f64,
+        pub longitude: f64,
+        pub altitude: f64,
+        pub accuracy: f64,
+    }
+
+    pub fn services_enabled() -> bool {
+        call("locationEnabled", json!({})).unwrap_or(false)
+    }
+
+    pub fn current_position() -> Result<Position, String> {
+        call("location", json!({}))
+    }
+}
+
+pub mod status {
+    use super::*;
+
+    #[derive(Debug, Clone, Deserialize)]
+    pub struct Battery {
+        pub level: i32,
+        pub state: String,
+        pub saver: bool,
+    }
+
+    pub fn battery() -> Option<Battery> {
+        call("battery", json!({})).ok()
+    }
+
+    pub fn connectivity() -> String {
+        call("connectivity", json!({})).unwrap_or_else(|_| "Unknown".into())
+    }
+
+    #[derive(Debug, Clone, Deserialize)]
+    pub struct DeviceInfo {
+        pub manufacturer: String,
+        pub model: String,
+    }
+
+    pub fn device_info() -> Option<DeviceInfo> {
+        call("deviceInfo", json!({})).ok()
+    }
+
+    pub fn files_dir() -> Option<String> {
+        call("filesDir", json!({})).ok()
+    }
+
+    pub fn clipboard_text() -> Result<Option<String>, String> {
+        call("clipboardText", json!({}))
+    }
+
+    pub fn report(method: &str) -> Result<String, String> {
+        call(method, json!({}))
+    }
+
+    pub fn photos(limit: i32) -> Result<String, String> {
+        call("listPhotos", json!({ "limit": limit }))
+    }
+}
+
+pub mod keystore {
+    use super::*;
+
+    pub fn wrap(key_hex: &str) -> Result<String, String> {
+        call("keystoreWrap", json!({ "value": key_hex }))
+    }
+
+    pub fn unwrap(wrapped_hex: &str) -> Result<String, String> {
+        call("keystoreUnwrap", json!({ "value": wrapped_hex }))
+    }
+}

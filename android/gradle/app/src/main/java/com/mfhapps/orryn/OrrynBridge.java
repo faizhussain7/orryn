@@ -1,0 +1,439 @@
+package com.mfhapps.orryn;
+
+import android.Manifest;
+import android.app.Activity;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.ContentResolver;
+import android.content.ContentUris;
+import android.content.ContentValues;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.content.pm.PackageManager;
+import android.database.Cursor;
+import android.location.Location;
+import android.location.LocationManager;
+import android.net.ConnectivityManager;
+import android.net.NetworkCapabilities;
+import android.net.Uri;
+import android.os.BatteryManager;
+import android.os.Build;
+import android.os.CancellationSignal;
+import android.os.Looper;
+import android.os.PowerManager;
+import android.provider.CalendarContract;
+import android.provider.ContactsContract;
+import android.provider.Settings;
+
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
+
+import java.lang.ref.WeakReference;
+import java.util.TimeZone;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
+
+public final class OrrynBridge {
+    private static final int PERMISSION_REQUEST = 0x0511;
+
+    private static Context app;
+    private static WeakReference<Activity> activity = new WeakReference<>(null);
+    private static volatile CountDownLatch pendingPermission;
+
+    private OrrynBridge() {}
+
+    private static native void nativeAttach(Context context);
+
+    static void attach(Context context) {
+        app = context.getApplicationContext();
+        nativeAttach(app);
+    }
+
+    static void setActivity(Activity current) {
+        activity = new WeakReference<>(current);
+        nativeAttach(current);
+    }
+
+    static void clearActivity(Activity gone) {
+        if (activity.get() == gone) {
+            activity = new WeakReference<>(null);
+        }
+    }
+
+    static void permissionAnswered(int requestCode) {
+        CountDownLatch waiting = pendingPermission;
+        if (requestCode == PERMISSION_REQUEST && waiting != null) {
+            waiting.countDown();
+        }
+    }
+
+    public static String call(String method, String argsJson) {
+        try {
+            Object value = dispatch(method, new JSONObject(argsJson));
+            return new JSONObject().put("ok", value == null ? JSONObject.NULL : value).toString();
+        } catch (Exception e) {
+            String message = e.getMessage();
+            try {
+                return new JSONObject()
+                        .put("err", message == null ? e.getClass().getSimpleName() : message)
+                        .toString();
+            } catch (JSONException impossible) {
+                return "{\"err\":\"unknown error\"}";
+            }
+        }
+    }
+
+    private static Object dispatch(String method, JSONObject args) throws Exception {
+        switch (method) {
+            case "checkPermission": return granted(args.getString("key"));
+            case "requestPermission": return request(args.getString("key"));
+            case "openAppSettings":
+                return start(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        Uri.fromParts("package", app.getPackageName(), null)));
+            case "openUrl": return openUrl(args.getString("url"));
+            case "openMaps":
+                return start(new Intent(Intent.ACTION_VIEW,
+                        Uri.parse("geo:0,0?q=" + Uri.encode(args.getString("query")))));
+            case "shareText": return share(args.getString("text"), args.optString("subject", ""));
+            case "calendars": return calendars();
+            case "events": return events(args.getLong("start_ms"), args.getLong("end_ms"));
+            case "createEvent": return createEvent(args);
+            case "contacts": return contacts(args.getString("query"));
+            case "locationEnabled": return locationEnabled();
+            case "location": return location();
+            case "battery": return battery();
+            case "connectivity": return connectivity();
+            case "deviceInfo":
+                return new JSONObject()
+                        .put("manufacturer", Build.MANUFACTURER)
+                        .put("model", Build.MODEL);
+            case "filesDir": return app.getFilesDir().getAbsolutePath();
+            case "clipboardText": return clipboardText();
+            case "listPhotos": return OrrynReports.listPhotos(app, args.getInt("limit"));
+            case "bluetoothInfo": return OrrynReports.bluetoothInfo(app);
+            case "phoneInfo": return OrrynReports.phoneInfo(app);
+            case "sensorsInfo": return OrrynReports.sensorsInfo(app);
+            case "hardwareCaps": return OrrynReports.hardwareCaps(app);
+            case "keystoreWrap": return keystore(OrrynKeystore.wrap(args.getString("value")));
+            case "keystoreUnwrap": return keystore(OrrynKeystore.unwrap(args.getString("value")));
+            default: throw new IllegalArgumentException("unknown method " + method);
+        }
+    }
+
+    private static String keystore(String result) {
+        if (result.startsWith("ERR:")) {
+            throw new IllegalStateException("Android Keystore: " + result.substring(4));
+        }
+        return result;
+    }
+
+    private static String[] permissionsFor(String key) {
+        switch (key) {
+            case "notifications":
+                return Build.VERSION.SDK_INT >= 33
+                        ? new String[]{Manifest.permission.POST_NOTIFICATIONS} : new String[0];
+            case "contacts": return new String[]{Manifest.permission.READ_CONTACTS};
+            case "calendar":
+                return new String[]{Manifest.permission.READ_CALENDAR, Manifest.permission.WRITE_CALENDAR};
+            case "location":
+                return new String[]{Manifest.permission.ACCESS_FINE_LOCATION,
+                        Manifest.permission.ACCESS_COARSE_LOCATION};
+            case "photos":
+                return new String[]{Build.VERSION.SDK_INT >= 33
+                        ? Manifest.permission.READ_MEDIA_IMAGES
+                        : Manifest.permission.READ_EXTERNAL_STORAGE};
+            case "bluetooth":
+                return Build.VERSION.SDK_INT >= 31
+                        ? new String[]{Manifest.permission.BLUETOOTH_CONNECT} : new String[0];
+            default: throw new IllegalArgumentException("unknown permission " + key);
+        }
+    }
+
+    private static boolean has(String permission) {
+        return app.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private static boolean granted(String key) {
+        String[] wanted = permissionsFor(key);
+        if (wanted.length == 0) {
+            return true;
+        }
+        if (key.equals("location")) {
+            return has(wanted[0]) || has(wanted[1]);
+        }
+        for (String permission : wanted) {
+            if (!has(permission)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static synchronized boolean request(String key) throws InterruptedException {
+        Activity current = activity.get();
+        if (granted(key) || current == null) {
+            return granted(key);
+        }
+        CountDownLatch latch = new CountDownLatch(1);
+        pendingPermission = latch;
+        current.runOnUiThread(() -> current.requestPermissions(permissionsFor(key), PERMISSION_REQUEST));
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            latch.await(90, TimeUnit.SECONDS);
+        }
+        pendingPermission = null;
+        return granted(key);
+    }
+
+    private static boolean start(Intent intent) {
+        Activity current = activity.get();
+        Context from = current != null ? current : app;
+        if (current == null) {
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        }
+        try {
+            from.startActivity(intent);
+            return true;
+        } catch (android.content.ActivityNotFoundException e) {
+            return false;
+        }
+    }
+
+    private static boolean openUrl(String url) {
+        Uri uri = Uri.parse(url);
+        String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(java.util.Locale.ROOT);
+        String action;
+        switch (scheme) {
+            case "tel": action = Intent.ACTION_DIAL; break;
+            case "sms":
+            case "smsto":
+            case "mailto": action = Intent.ACTION_SENDTO; break;
+            default: action = Intent.ACTION_VIEW;
+        }
+        return start(new Intent(action, uri));
+    }
+
+    private static boolean share(String text, String subject) {
+        Intent send = new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text);
+        if (!subject.isEmpty() && !subject.equals("null")) {
+            send.putExtra(Intent.EXTRA_SUBJECT, subject);
+        }
+        return start(Intent.createChooser(send, null));
+    }
+
+    private static String text(Cursor cursor, int column) {
+        String value = cursor.getString(column);
+        return value == null ? "" : value;
+    }
+
+    private static JSONArray calendars() throws JSONException {
+        JSONArray out = new JSONArray();
+        String[] columns = {
+                CalendarContract.Calendars._ID,
+                CalendarContract.Calendars.CALENDAR_DISPLAY_NAME,
+                CalendarContract.Calendars.CALENDAR_ACCESS_LEVEL,
+        };
+        try (Cursor cursor = app.getContentResolver().query(
+                CalendarContract.Calendars.CONTENT_URI, columns, null, null,
+                CalendarContract.Calendars.IS_PRIMARY + " DESC")) {
+            while (cursor != null && cursor.moveToNext()) {
+                out.put(new JSONObject()
+                        .put("id", text(cursor, 0))
+                        .put("name", text(cursor, 1))
+                        .put("is_read_only",
+                                cursor.getInt(2) < CalendarContract.Calendars.CAL_ACCESS_CONTRIBUTOR));
+            }
+        }
+        return out;
+    }
+
+    private static JSONArray events(long startMs, long endMs) throws JSONException {
+        JSONArray out = new JSONArray();
+        Uri.Builder uri = CalendarContract.Instances.CONTENT_URI.buildUpon();
+        ContentUris.appendId(uri, startMs);
+        ContentUris.appendId(uri, endMs);
+        String[] columns = {
+                CalendarContract.Instances.TITLE,
+                CalendarContract.Instances.DESCRIPTION,
+                CalendarContract.Instances.EVENT_LOCATION,
+                CalendarContract.Instances.BEGIN,
+                CalendarContract.Instances.END,
+                CalendarContract.Instances.ALL_DAY,
+        };
+        try (Cursor cursor = app.getContentResolver().query(
+                uri.build(), columns, null, null, CalendarContract.Instances.BEGIN + " ASC")) {
+            while (cursor != null && cursor.moveToNext() && out.length() < 100) {
+                out.put(new JSONObject()
+                        .put("title", text(cursor, 0))
+                        .put("description", text(cursor, 1))
+                        .put("location", text(cursor, 2))
+                        .put("start_ms", cursor.getLong(3))
+                        .put("end_ms", cursor.getLong(4))
+                        .put("all_day", cursor.getInt(5) != 0));
+            }
+        }
+        return out;
+    }
+
+    private static boolean createEvent(JSONObject args) throws JSONException {
+        ContentValues values = new ContentValues();
+        values.put(CalendarContract.Events.CALENDAR_ID, Long.parseLong(args.getString("calendar_id")));
+        values.put(CalendarContract.Events.TITLE, args.getString("title"));
+        values.put(CalendarContract.Events.DESCRIPTION, args.getString("description"));
+        values.put(CalendarContract.Events.EVENT_LOCATION, args.getString("location"));
+        values.put(CalendarContract.Events.DTSTART, args.getLong("start_ms"));
+        values.put(CalendarContract.Events.DTEND, args.getLong("end_ms"));
+        values.put(CalendarContract.Events.EVENT_TIMEZONE, TimeZone.getDefault().getID());
+        if (app.getContentResolver().insert(CalendarContract.Events.CONTENT_URI, values) == null) {
+            throw new IllegalStateException("The calendar rejected the event");
+        }
+        return true;
+    }
+
+    private static JSONArray contacts(String query) throws JSONException {
+        JSONArray out = new JSONArray();
+        ContentResolver resolver = app.getContentResolver();
+        Uri uri = query.isEmpty()
+                ? ContactsContract.Contacts.CONTENT_URI
+                : Uri.withAppendedPath(ContactsContract.Contacts.CONTENT_FILTER_URI, Uri.encode(query));
+        String[] columns = {ContactsContract.Contacts._ID, ContactsContract.Contacts.DISPLAY_NAME_PRIMARY};
+        try (Cursor cursor = resolver.query(uri, columns, null, null,
+                ContactsContract.Contacts.DISPLAY_NAME_PRIMARY + " ASC")) {
+            while (cursor != null && cursor.moveToNext() && out.length() < 50) {
+                String id = text(cursor, 0);
+                out.put(new JSONObject()
+                        .put("display_name", text(cursor, 1))
+                        .put("phones", phones(resolver, id))
+                        .put("emails", emails(resolver, id)));
+            }
+        }
+        return out;
+    }
+
+    private static JSONArray phones(ContentResolver resolver, String contactId) throws JSONException {
+        JSONArray out = new JSONArray();
+        String[] columns = {
+                ContactsContract.CommonDataKinds.Phone.NUMBER,
+                ContactsContract.CommonDataKinds.Phone.TYPE,
+                ContactsContract.CommonDataKinds.Phone.LABEL,
+        };
+        try (Cursor cursor = resolver.query(ContactsContract.CommonDataKinds.Phone.CONTENT_URI, columns,
+                ContactsContract.CommonDataKinds.Phone.CONTACT_ID + " = ?", new String[]{contactId}, null)) {
+            while (cursor != null && cursor.moveToNext()) {
+                CharSequence label = ContactsContract.CommonDataKinds.Phone.getTypeLabel(
+                        app.getResources(), cursor.getInt(1), cursor.getString(2));
+                out.put(new JSONObject().put("number", text(cursor, 0)).put("label", label.toString()));
+            }
+        }
+        return out;
+    }
+
+    private static JSONArray emails(ContentResolver resolver, String contactId) {
+        JSONArray out = new JSONArray();
+        try (Cursor cursor = resolver.query(ContactsContract.CommonDataKinds.Email.CONTENT_URI,
+                new String[]{ContactsContract.CommonDataKinds.Email.ADDRESS},
+                ContactsContract.CommonDataKinds.Email.CONTACT_ID + " = ?", new String[]{contactId}, null)) {
+            while (cursor != null && cursor.moveToNext()) {
+                out.put(text(cursor, 0));
+            }
+        }
+        return out;
+    }
+
+    private static boolean locationEnabled() {
+        LocationManager manager = app.getSystemService(LocationManager.class);
+        if (manager == null) {
+            return false;
+        }
+        return Build.VERSION.SDK_INT >= 28
+                ? manager.isLocationEnabled()
+                : !manager.getProviders(true).isEmpty();
+    }
+
+    @SuppressWarnings("MissingPermission")
+    private static JSONObject location() throws Exception {
+        LocationManager manager = app.getSystemService(LocationManager.class);
+        Location best = null;
+        for (String provider : manager.getProviders(true)) {
+            try {
+                Location found = manager.getLastKnownLocation(provider);
+                if (found != null && (best == null || found.getTime() > best.getTime())) {
+                    best = found;
+                }
+            } catch (SecurityException coarseOnly) {
+            }
+        }
+        if (best == null && Build.VERSION.SDK_INT >= 30
+                && Looper.myLooper() != Looper.getMainLooper()) {
+            CountDownLatch latch = new CountDownLatch(1);
+            AtomicReference<Location> fix = new AtomicReference<>();
+            CancellationSignal cancel = new CancellationSignal();
+            manager.getCurrentLocation(LocationManager.NETWORK_PROVIDER, cancel, app.getMainExecutor(), found -> {
+                fix.set(found);
+                latch.countDown();
+            });
+            if (!latch.await(15, TimeUnit.SECONDS)) {
+                cancel.cancel();
+            }
+            best = fix.get();
+        }
+        if (best == null) {
+            throw new IllegalStateException("No position available yet");
+        }
+        return new JSONObject()
+                .put("latitude", best.getLatitude())
+                .put("longitude", best.getLongitude())
+                .put("altitude", best.getAltitude())
+                .put("accuracy", best.getAccuracy());
+    }
+
+    private static JSONObject battery() throws JSONException {
+        Intent status = app.registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+        int level = -1;
+        String state = "Unknown";
+        if (status != null) {
+            int raw = status.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
+            int scale = status.getIntExtra(BatteryManager.EXTRA_SCALE, -1);
+            if (raw >= 0 && scale > 0) {
+                level = Math.round(raw * 100f / scale);
+            }
+            switch (status.getIntExtra(BatteryManager.EXTRA_STATUS, -1)) {
+                case BatteryManager.BATTERY_STATUS_CHARGING: state = "Charging"; break;
+                case BatteryManager.BATTERY_STATUS_FULL: state = "Full"; break;
+                case BatteryManager.BATTERY_STATUS_DISCHARGING:
+                case BatteryManager.BATTERY_STATUS_NOT_CHARGING: state = "On battery"; break;
+                default: break;
+            }
+        }
+        PowerManager power = app.getSystemService(PowerManager.class);
+        return new JSONObject()
+                .put("level", level)
+                .put("state", state)
+                .put("saver", power != null && power.isPowerSaveMode());
+    }
+
+    private static String connectivity() {
+        ConnectivityManager manager = app.getSystemService(ConnectivityManager.class);
+        NetworkCapabilities network =
+                manager == null ? null : manager.getNetworkCapabilities(manager.getActiveNetwork());
+        if (network == null) {
+            return "Offline";
+        }
+        if (network.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) {
+            return "Wi-Fi";
+        }
+        return network.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) ? "Cellular" : "Online";
+    }
+
+    private static String clipboardText() {
+        ClipboardManager manager = app.getSystemService(ClipboardManager.class);
+        ClipData clip = manager == null ? null : manager.getPrimaryClip();
+        if (clip == null || clip.getItemCount() == 0) {
+            return null;
+        }
+        CharSequence value = clip.getItemAt(0).coerceToText(app);
+        return value == null ? null : value.toString();
+    }
+}

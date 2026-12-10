@@ -1,0 +1,263 @@
+use rune::{Color, El, Family, TextStyle, col, el, icon, row, text};
+use rune_kit::{Kit, PaletteSeed};
+
+pub const DISPLAY: Family = Family::Named("Marcellus");
+
+#[derive(Clone, Copy)]
+pub struct Pal {
+    pub dark: bool,
+    pub bg: Color,
+    pub surface: Color,
+    pub card: Color,
+    pub raised: Color,
+    pub border: Color,
+    pub border_strong: Color,
+    pub text: Color,
+    pub secondary: Color,
+    pub muted: Color,
+    pub accent: Color,
+    pub accent_fg: Color,
+    pub accent_soft: Color,
+    pub bubble: Color,
+    pub success: Color,
+    pub danger: Color,
+}
+
+fn hex(v: u32) -> Color {
+    let channel = |shift: u32| {
+        let c = ((v >> shift) & 0xff) as f32 / 255.0;
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    Color {
+        r: channel(16),
+        g: channel(8),
+        b: channel(0),
+        a: 1.0,
+    }
+}
+
+impl Pal {
+    pub fn new(dark: bool) -> Self {
+        if dark {
+            Self {
+                dark,
+                bg: hex(0x0B0B0C),
+                surface: hex(0x101011),
+                card: hex(0x161617),
+                raised: hex(0x202022),
+                border: hex(0x28282A),
+                border_strong: hex(0x3C3C3F),
+                text: hex(0xF2F2F0),
+                secondary: hex(0xB5B5B2),
+                muted: hex(0x858582),
+                accent: hex(0xE5A446),
+                accent_fg: hex(0x181004),
+                accent_soft: hex(0xE5A446).alpha(0.13),
+                bubble: hex(0x1D1D1F),
+                success: hex(0x6CC495),
+                danger: hex(0xF0765F),
+            }
+        } else {
+            Self {
+                dark,
+                bg: hex(0xFAFAFA),
+                surface: hex(0xF1F1F1),
+                card: hex(0xFFFFFF),
+                raised: hex(0xEFEFEF),
+                border: hex(0xE4E4E4),
+                border_strong: hex(0xCCCCCC),
+                text: hex(0x141415),
+                secondary: hex(0x48484A),
+                muted: hex(0x6C6C70),
+                accent: hex(0x8F5A0A),
+                accent_fg: hex(0xFFFFFF),
+                accent_soft: hex(0x8F5A0A).alpha(0.10),
+                bubble: hex(0xEDEDED),
+                success: hex(0x1E7A4F),
+                danger: hex(0xB23B2C),
+            }
+        }
+    }
+
+    pub fn kit(&self) -> Kit {
+        Kit::from_palette(PaletteSeed {
+            bg: self.card,
+            fg: self.text,
+            accent: self.accent,
+        })
+    }
+
+    pub fn shade(&self) -> Color {
+        hex(0x000000).alpha(if self.dark { 0.45 } else { 0.08 })
+    }
+}
+
+pub fn style(size: f32, weight: f32) -> TextStyle {
+    TextStyle::new(size, weight)
+}
+
+pub fn label(s: impl Into<String>, size: f32, color: Color) -> El {
+    text(s).font(style(size, 400.0)).color(color)
+}
+
+pub fn strong(s: impl Into<String>, size: f32, color: Color) -> El {
+    text(s).font(style(size, 600.0)).color(color)
+}
+
+pub fn display(s: impl Into<String>, size: f32, color: Color) -> El {
+    text(s)
+        .font(style(size, 400.0).family(DISPLAY))
+        .color(color)
+}
+
+pub fn panel(p: &Pal) -> El {
+    col()
+        .w_full()
+        .padding(16.0)
+        .gap(12.0)
+        .radius(20.0)
+        .fill(p.card)
+        .border(1.0, p.border)
+}
+
+pub fn chip(s: impl Into<String>, fg: Color, bg: Color) -> El {
+    row()
+        .h(24.0)
+        .px(10.0)
+        .radius(12.0)
+        .fill(bg)
+        .center_y()
+        .shrink()
+        .child(text(s).font(style(11.0, 600.0)).color(fg))
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Kind {
+    Primary,
+    Secondary,
+    Ghost,
+    Danger,
+}
+
+pub fn button(p: &Pal, key: impl Into<String>, title: impl Into<String>, kind: Kind) -> El {
+    let title = title.into();
+    let (bg, fg) = match kind {
+        Kind::Primary => (p.accent, p.accent_fg),
+        Kind::Secondary => (p.raised, p.text),
+        Kind::Ghost => (Color::TRANSPARENT, p.secondary),
+        Kind::Danger => (p.danger.alpha(0.15), p.danger),
+    };
+    row()
+        .key(key)
+        .role("button")
+        .label(title.clone())
+        .focusable(true)
+        .h(36.0)
+        .px(16.0)
+        .radius(18.0)
+        .fill(bg)
+        .center()
+        .shrink()
+        .hover_brightness(1.08)
+        .press_scale(0.96)
+        .child(text(title).font(style(13.0, 600.0)).color(fg))
+}
+
+pub fn icon_button(p: &Pal, key: impl Into<String>, glyph: &'static rune::Icon, name: &str) -> El {
+    row()
+        .key(key)
+        .role("button")
+        .label(name)
+        .help(name)
+        .focusable(true)
+        .size(36.0, 36.0)
+        .radius(18.0)
+        .center()
+        .shrink()
+        .hover(p.raised)
+        .press_scale(0.92)
+        .child(icon(glyph, 18.0).color(p.secondary))
+}
+
+pub fn pill(p: &Pal, key: impl Into<String>, title: impl Into<String>, on: bool) -> El {
+    let title = title.into();
+    row()
+        .key(key)
+        .role("button")
+        .label(title.clone())
+        .focusable(true)
+        .h(32.0)
+        .px(13.0)
+        .radius(16.0)
+        .fill(if on {
+            p.accent_soft
+        } else {
+            p.raised.alpha(0.55)
+        })
+        .center()
+        .shrink()
+        .hover_brightness(1.08)
+        .press_scale(0.96)
+        .child(
+            text(title)
+                .font(style(12.5, 500.0))
+                .color(if on { p.accent } else { p.secondary }),
+        )
+}
+
+pub fn lamp(
+    p: &Pal,
+    key: impl Into<String>,
+    title: &str,
+    glyph: &'static rune::Icon,
+    on: bool,
+) -> El {
+    row()
+        .key(key)
+        .role("button")
+        .label(title)
+        .checked(on)
+        .focusable(true)
+        .h(32.0)
+        .px(10.0)
+        .gap(6.0)
+        .radius(16.0)
+        .fill(if on {
+            p.accent_soft
+        } else {
+            Color::TRANSPARENT
+        })
+        .center_y()
+        .shrink()
+        .press_scale(0.95)
+        .child(icon(glyph, 14.0).color(if on { p.accent } else { p.muted }))
+        .child(
+            text(title)
+                .font(style(12.5, 500.0))
+                .color(if on { p.text } else { p.muted }),
+        )
+}
+
+pub fn bullet(p: &Pal, s: impl Into<String>) -> El {
+    row()
+        .w_full()
+        .gap(8.0)
+        .child(label("•", 12.5, p.accent).shrink())
+        .child(label(s, 12.5, p.secondary).grow(1.0).min_w(0.0).wrap())
+}
+
+pub fn divider(p: &Pal) -> El {
+    el().w_full().h(1.0).fill(p.border.alpha(0.7))
+}
+
+pub fn section_title(p: &Pal, title: &str) -> El {
+    col()
+        .w_full()
+        .pt(12.0)
+        .px(4.0)
+        .child(display(title, 17.0, p.text))
+}

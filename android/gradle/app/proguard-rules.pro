@@ -1,0 +1,2 @@
+-keep class com.mfhapps.orryn.** { *; }
+-keep class dev.rune.** { *; }

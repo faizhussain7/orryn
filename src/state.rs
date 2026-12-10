@@ -1,0 +1,414 @@
+use parking_lot::RwLock;
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use crate::crypto::VaultKey;
+use crate::device::DeviceProfile;
+use crate::models::{
+    CatalogFilter, DownloadProgress, ModelId, ModelInfo, ModelStatus, fallback_catalog,
+    is_runnable_gguf, local_path,
+};
+use crate::paths;
+use crate::storage;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AppSettings {
+    pub dark_mode: bool,
+    pub haptics: bool,
+    pub stream_replies: bool,
+    pub notify_on_model_ready: bool,
+    pub active_model: Option<ModelId>,
+    #[serde(default = "default_filter")]
+    pub catalog_filter: String,
+    #[serde(default)]
+    pub web_search: bool,
+}
+
+fn default_filter() -> String {
+    "phone".into()
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            dark_mode: true,
+            haptics: true,
+            stream_replies: true,
+            notify_on_model_ready: true,
+            active_model: None,
+            catalog_filter: default_filter(),
+            web_search: false,
+        }
+    }
+}
+
+impl AppSettings {
+    pub fn filter(&self) -> CatalogFilter {
+        match self.catalog_filter.as_str() {
+            "all" => CatalogFilter::All,
+            "compatible" => CatalogFilter::Compatible,
+            _ => CatalogFilter::PhoneFriendly,
+        }
+    }
+
+    pub fn set_filter(&mut self, filter: CatalogFilter) {
+        self.catalog_filter = match filter {
+            CatalogFilter::All => "all",
+            CatalogFilter::Compatible => "compatible",
+            CatalogFilter::PhoneFriendly => "phone",
+        }
+        .into();
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MemoryItem {
+    pub id: String,
+    pub text: String,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SavedMessage {
+    pub id: u64,
+    pub user: bool,
+    pub body: String,
+    pub time: String,
+    #[serde(default)]
+    pub model_tag: Option<String>,
+    #[serde(default)]
+    pub speed_tag: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChatSession {
+    pub id: String,
+    pub title: String,
+    #[serde(default)]
+    pub model_id: Option<ModelId>,
+    #[serde(default)]
+    pub model_name: Option<String>,
+    pub updated_at: i64,
+    #[serde(default)]
+    pub messages: Vec<SavedMessage>,
+}
+
+pub struct OrrynState {
+    pub settings: AppSettings,
+    pub memories: Vec<MemoryItem>,
+    pub sessions: Vec<ChatSession>,
+    pub model_status: HashMap<ModelId, ModelStatus>,
+    pub downloads: HashMap<ModelId, DownloadProgress>,
+    pub catalog: Vec<ModelInfo>,
+    pub device: DeviceProfile,
+    pub catalog_loading: bool,
+    pub catalog_error: Option<String>,
+    pub engine_ready: bool,
+    pub engine_label: String,
+    memories_locked: bool,
+    sessions_locked: bool,
+    pub storage_warning: Option<String>,
+    ephemeral: bool,
+}
+
+impl OrrynState {
+    pub fn load() -> Self {
+        let _ = crate::models::cleanup_orphan_partials();
+        let device = DeviceProfile::detect();
+        let settings: AppSettings = load_json("settings.json").unwrap_or_default();
+        let mut cached: Vec<ModelInfo> =
+            load_json("catalog_cache.json").unwrap_or_else(|| fallback_catalog(&device));
+        for m in &mut cached {
+            crate::models::sanitize_model(m, &device);
+        }
+        cached.retain(|m| {
+            is_runnable_gguf(&m.filename) && (m.recommended || m.compatible || m.downloads == 0)
+        });
+
+        let key = VaultKey::load_or_create();
+        let dir = paths::data_dir();
+        let memories = storage::load_vault::<MemoryItem>(
+            &dir,
+            storage::MEMORIES_ENC,
+            storage::MEMORIES_PLAIN,
+            &key,
+        );
+        let sessions = storage::load_vault::<ChatSession>(
+            &dir,
+            storage::SESSIONS_ENC,
+            storage::SESSIONS_PLAIN,
+            &key,
+        );
+
+        let mut state = Self {
+            settings,
+            storage_warning: memories.warning.or(sessions.warning),
+            memories_locked: memories.locked,
+            sessions_locked: sessions.locked,
+            memories: memories.items,
+            sessions: sessions.items,
+            model_status: HashMap::new(),
+            downloads: HashMap::new(),
+            catalog: if cached.is_empty() {
+                fallback_catalog(&device)
+            } else {
+                cached
+            },
+            device,
+            catalog_loading: false,
+            catalog_error: None,
+            engine_ready: false,
+            engine_label: "No model loaded".into(),
+            ephemeral: false,
+        };
+
+        state.reindex_local_models();
+        state.sync_engine_label();
+        state
+    }
+
+    pub fn ephemeral() -> Self {
+        let device = DeviceProfile::sample();
+        Self {
+            settings: AppSettings::default(),
+            memories: Vec::new(),
+            sessions: Vec::new(),
+            model_status: HashMap::new(),
+            downloads: HashMap::new(),
+            catalog: fallback_catalog(&device),
+            device,
+            catalog_loading: false,
+            catalog_error: None,
+            engine_ready: false,
+            engine_label: "No model loaded".into(),
+            memories_locked: false,
+            sessions_locked: false,
+            storage_warning: None,
+            ephemeral: true,
+        }
+    }
+
+    pub fn reindex_local_models(&mut self) {
+        if self.ephemeral {
+            return;
+        }
+        for model in &self.catalog {
+            let exists = local_path(model).exists();
+            let current = self.model_status.get(&model.id).copied();
+            if exists {
+                self.model_status
+                    .insert(model.id.clone(), ModelStatus::Downloaded);
+            } else if current != Some(ModelStatus::Downloading) {
+                self.model_status
+                    .insert(model.id.clone(), ModelStatus::Available);
+            }
+        }
+    }
+
+    pub fn refresh_device(&mut self) {
+        if self.ephemeral {
+            return;
+        }
+        self.device = DeviceProfile::detect();
+    }
+
+    pub fn sync_engine_label(&mut self) {
+        if let Some(active) = self.settings.active_model.clone()
+            && self.model_status.get(&active) == Some(&ModelStatus::Downloaded)
+        {
+            self.engine_ready = true;
+            if let Some(info) = self.catalog.iter().find(|m| m.id == active) {
+                self.engine_label = format!("{} ready", info.name);
+                return;
+            }
+            self.engine_label = "Model ready".into();
+            return;
+        }
+        if let Some(first) = self
+            .catalog
+            .iter()
+            .find(|m| self.model_status.get(&m.id) == Some(&ModelStatus::Downloaded))
+            .cloned()
+        {
+            self.settings.active_model = Some(first.id);
+            self.engine_ready = true;
+            self.engine_label = format!("{} ready", first.name);
+            return;
+        }
+        self.engine_ready = false;
+        self.engine_label = "No model loaded".into();
+    }
+
+    pub fn save_settings(&self) {
+        if self.ephemeral {
+            return;
+        }
+        let _ = save_json("settings.json", &self.settings);
+    }
+
+    pub fn add_memory(&mut self, text: &str) -> Result<(), String> {
+        self.memories.insert(
+            0,
+            MemoryItem {
+                id: uuid::Uuid::new_v4().to_string(),
+                text: text.to_string(),
+                created_at: chrono::Utc::now().timestamp(),
+            },
+        );
+        let saved = self.save_memories();
+        if saved.is_err() {
+            self.memories.remove(0);
+        }
+        saved
+    }
+
+    pub fn save_memories(&mut self) -> Result<(), String> {
+        if self.ephemeral {
+            return Ok(());
+        }
+        let result = write_vault(self.memories_locked, storage::MEMORIES_ENC, &self.memories);
+        self.note_save(&result);
+        result
+    }
+
+    pub fn save_sessions(&mut self) {
+        if self.ephemeral {
+            return;
+        }
+        let result = write_vault(self.sessions_locked, storage::SESSIONS_ENC, &self.sessions);
+        self.note_save(&result);
+    }
+
+    fn note_save(&mut self, result: &Result<(), String>) {
+        if let Err(err) = result {
+            self.storage_warning = Some(format!("Not saved: {err}"));
+        }
+    }
+
+    pub fn upsert_session(&mut self, session: ChatSession) {
+        if let Some(pos) = self.sessions.iter().position(|s| s.id == session.id) {
+            self.sessions.remove(pos);
+        }
+        self.sessions.insert(0, session);
+        if self.sessions.len() > 40 {
+            self.sessions.truncate(40);
+        }
+        self.save_sessions();
+    }
+
+    pub fn delete_session(&mut self, id: &str) {
+        self.sessions.retain(|s| s.id != id);
+        self.save_sessions();
+    }
+
+    pub fn save_catalog_cache(&self) {
+        if self.ephemeral {
+            return;
+        }
+        let _ = save_json("catalog_cache.json", &self.catalog);
+    }
+
+    pub fn set_catalog(&mut self, catalog: Vec<ModelInfo>) {
+        self.catalog = catalog;
+        self.reindex_local_models();
+        self.sync_engine_label();
+        self.save_catalog_cache();
+    }
+
+    pub fn merge_catalog_page(
+        &mut self,
+        incoming: Vec<ModelInfo>,
+        replace_remote: bool,
+        persist: bool,
+    ) {
+        if replace_remote {
+            let mut preserved: Vec<ModelInfo> = self
+                .catalog
+                .iter()
+                .filter(|m| {
+                    matches!(
+                        self.model_status.get(&m.id),
+                        Some(ModelStatus::Downloaded | ModelStatus::Downloading)
+                    )
+                })
+                .cloned()
+                .collect();
+            for item in incoming {
+                if !preserved.iter().any(|existing| existing.id == item.id) {
+                    preserved.push(item);
+                }
+            }
+            self.catalog = preserved;
+        } else {
+            for item in incoming {
+                if let Some(slot) = self
+                    .catalog
+                    .iter_mut()
+                    .find(|existing| existing.id == item.id)
+                {
+                    *slot = item;
+                } else {
+                    self.catalog.push(item);
+                }
+            }
+        }
+        self.reindex_local_models();
+        self.sync_engine_label();
+        if persist {
+            self.save_catalog_cache();
+        }
+    }
+
+    pub fn upsert_model(&mut self, model: ModelInfo) {
+        if let Some(slot) = self.catalog.iter_mut().find(|m| m.id == model.id) {
+            *slot = model;
+        } else {
+            self.catalog.push(model);
+        }
+        self.reindex_local_models();
+    }
+
+    pub fn visible_catalog(&self) -> Vec<ModelInfo> {
+        crate::models::query_catalog(
+            &self.catalog,
+            &self.model_status,
+            crate::models::CatalogQuery {
+                fit: self.settings.filter(),
+                series: crate::models::ModelSeries::All,
+                category: crate::models::ModelCategory::All,
+                saved_only: false,
+            },
+        )
+    }
+
+    pub fn find_model(&self, id: &ModelId) -> Option<ModelInfo> {
+        self.catalog.iter().find(|m| &m.id == id).cloned()
+    }
+}
+
+pub type SharedState = Arc<RwLock<OrrynState>>;
+
+pub fn shared_state() -> SharedState {
+    Arc::new(RwLock::new(OrrynState::load()))
+}
+
+fn load_json<T: for<'de> Deserialize<'de>>(name: &str) -> Option<T> {
+    let path = paths::data_dir().join(name);
+    let bytes = std::fs::read(path).ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
+fn save_json<T: Serialize>(name: &str, value: &T) -> Result<(), String> {
+    let path = paths::data_dir().join(name);
+    let bytes = serde_json::to_vec_pretty(value).map_err(|e| e.to_string())?;
+    storage::write_atomic(&path, &bytes).map_err(|e| e.to_string())
+}
+
+fn write_vault<T: Serialize>(locked: bool, name: &str, items: &[T]) -> Result<(), String> {
+    if locked {
+        return Err("the vault is locked".into());
+    }
+    let key = VaultKey::load_or_create()?;
+    storage::save_vault(&paths::data_dir(), name, items, &key)
+}
