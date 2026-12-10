@@ -39,6 +39,8 @@ pub struct AppSettings {
     pub think: bool,
     #[serde(default)]
     pub follow_ups: bool,
+    #[serde(default = "enabled")]
+    pub check_updates: bool,
 }
 
 fn enabled() -> bool {
@@ -66,6 +68,7 @@ impl Default for AppSettings {
             interactive_cards: false,
             think: false,
             follow_ups: false,
+            check_updates: true,
         }
     }
 }

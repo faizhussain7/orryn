@@ -1,0 +1,85 @@
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      prerelease:
+        description: Mark it as a pre-release
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    uses: ./.github/workflows/build.yml
+    with:
+      platform: all
+    secrets: inherit
+
+  publish:
+    name: Publish the release
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          path: artifacts
+      - name: Package the files
+        run: |
+          set -euo pipefail
+          VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)"
+          echo "VERSION=$VERSION" >>"$GITHUB_ENV"
+          mkdir -p release windows
+          find artifacts/Orryn-macOS -name '*.dmg' -exec cp {} release/ \;
+          cp "$(find artifacts/Orryn-Android-release -name app-release.apk)" "release/Orryn-$VERSION-android-arm64.apk"
+          cp "$(find artifacts/Orryn-Windows -name orryn.exe)" "$(find artifacts/Orryn-Windows -name orryn-browser.exe)" windows/
+          cp LICENSE NOTICE THIRD_PARTY_NOTICES.md windows/
+          (cd windows && zip -q -9 "../release/Orryn-$VERSION-windows-x64.zip" ./*)
+          test -f "release/Orryn-$VERSION-macos-arm64.dmg"
+          (cd release && sha256sum ./* | sed 's# \./# #' >SHA256SUMS.txt)
+          cat release/SHA256SUMS.txt
+      - name: Write the notes
+        run: |
+          cat >notes.md <<'NOTES'
+          Orryn is a private AI companion that runs the model on your own device.
+
+          This is an early build. Please [report problems](https://github.com/faizhussain7/orryn/issues).
+
+          ## Download
+
+          | Platform | File | Needs |
+          |---|---|---|
+          | Android | `Orryn-@VERSION@-android-arm64.apk` | Android 12 or later, 64-bit ARM |
+          | macOS | `Orryn-@VERSION@-macos-arm64.dmg` | Apple silicon, macOS 13 or later |
+          | Windows | `Orryn-@VERSION@-windows-x64.zip` | 64-bit Windows and the [Microsoft Visual C++ runtime](https://aka.ms/vs/17/release/vc_redist.x64.exe) |
+
+          ## Installing
+
+          **Android.** Open the APK and allow your browser or file manager to install apps when asked.
+
+          **macOS.** Open the DMG and drag `Orryn` onto `Applications`. The app is not notarized by Apple, so the first launch says Apple cannot verify it. Choose **Done**, then open **System Settings**, **Privacy & Security**, and choose **Open Anyway**.
+
+          **Windows.** Unzip into a folder you own and run `orryn.exe`. Keep `orryn-browser.exe` beside it. SmartScreen may warn you because the app is not code signed: choose **More info**, then **Run anyway**.
+
+          On macOS and Windows, later versions install from **Settings > Startup and updates**. Checksums are in `SHA256SUMS.txt`.
+          NOTES
+          sed -i "s/^          //; s/@VERSION@/$VERSION/g" notes.md
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PRERELEASE: ${{ inputs.prerelease }}
+        run: |
+          set -euo pipefail
+          flags=()
+          if [ "$PRERELEASE" = true ]; then flags+=(--prerelease); fi
+          gh release create "v$VERSION" release/* \
+            --target "$GITHUB_SHA" \
+            --title "Orryn $VERSION" \
+            --notes-file notes.md \
+            --generate-notes \
+            "${flags[@]}"

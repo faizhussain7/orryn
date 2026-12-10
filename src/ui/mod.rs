@@ -1,5 +1,6 @@
 mod cards;
 mod chat;
+mod desktop;
 mod icons;
 mod logo;
 mod memory;
@@ -33,12 +34,16 @@ use crate::models::{ModelInfo, ModelStatus};
 use crate::state::{OrrynState, SharedState, shared_state};
 use crate::suggest::{FollowUps, Suggestions};
 use crate::tools::{self, DevicePerm};
+use crate::update::Updater;
 use theme::{Kind, Pal, button, display, label, strong};
 
 pub use scenes::SCENES;
 
+pub const TITLE_BAR: f32 = 40.0;
+
 const MOBILE: bool = cfg!(any(target_os = "android", target_os = "ios"));
 const TOAST: Duration = Duration::from_millis(1900);
+const SPLASH: Duration = Duration::from_millis(1200);
 const SIDEBAR_W: f32 = 244.0;
 const WIDE_AT: f32 = 760.0;
 const COLUMN: f32 = 760.0;
@@ -150,6 +155,9 @@ pub struct App {
     notices: Arc<Mutex<Vec<Notice>>>,
     waker: Arc<OnceLock<Waker>>,
     pub frozen: bool,
+    pub update: Updater,
+    pub login: Arc<AtomicBool>,
+    splash: Option<Instant>,
 }
 
 impl App {
@@ -196,9 +204,13 @@ impl App {
             notices: Arc::default(),
             waker: Arc::default(),
             frozen,
+            update: Updater::default(),
+            login: Arc::default(),
+            splash: (!MOBILE && !frozen).then(|| Instant::now() + SPLASH),
         };
         if !frozen {
             app.refresh_disk();
+            crate::update::tidy();
             let state = app.state.clone();
             let _ = std::thread::Builder::new()
                 .name("orryn-warmup".into())
@@ -612,6 +624,12 @@ impl App {
                 let wake = self.wake();
                 self.chat.resume(&self.state, wake);
             }
+            if !MOBILE {
+                self.read_login();
+                if self.state.read().settings.check_updates {
+                    self.update.check(true, self.wake());
+                }
+            }
         }
         if self.chat.pending() {
             tx.wake_after(Duration::from_millis(100));
@@ -657,6 +675,17 @@ impl App {
             self.suggest.want(&self.chat.session_id, &self.state, wake);
         }
         changed |= self.suggest.changed();
+        changed |= self.update.changed();
+
+        if let Some(until) = self.splash {
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                self.splash = None;
+                changed = true;
+            } else {
+                tx.wake_after(left);
+            }
+        }
 
         let notices = std::mem::take(&mut *self.notices.lock());
         for notice in notices {
@@ -776,7 +805,10 @@ fn view(app: &App, cx: &mut Cx<App>) -> El {
     app.sync_bars();
     let pal = app.pal();
     let kit = pal.kit();
-    let (width, height) = cx.window_size();
+    let (width, full_height) = cx.window_size();
+    let chrome = cx.chrome_insets();
+    let bar = chrome.height;
+    let height = full_height - bar;
     let [top, right, bottom, left] = cx.safe_area();
     let keyboard = cx.keyboard_inset();
     let wide = width >= WIDE_AT && height >= SHORT;
@@ -804,7 +836,7 @@ fn view(app: &App, cx: &mut Cx<App>) -> El {
         } else {
             0.0
         },
-        margin: top.max(bottom) + 8.0,
+        margin: top.max(bottom).max(bar) + 8.0,
     };
 
     let page = match app.tab {
@@ -891,16 +923,23 @@ fn view(app: &App, cx: &mut Cx<App>) -> El {
             .pb(bottom.max(keyboard))
             .child(sidebar(app, &pal))
             .child(
-                col().grow(1.0).min_w(0.0).h_full().py(8.0).pr(8.0).child(
-                    col()
-                        .w_full()
-                        .h_full()
-                        .radius(22.0)
-                        .clip_rounded(22.0)
-                        .fill(pal.bg)
-                        .border(1.0, pal.border)
-                        .child(main),
-                ),
+                col()
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .h_full()
+                    .pt(if bar > 0.0 { 0.0 } else { 8.0 })
+                    .pb(8.0)
+                    .pr(8.0)
+                    .child(
+                        col()
+                            .w_full()
+                            .h_full()
+                            .radius(22.0)
+                            .clip_rounded(22.0)
+                            .fill(pal.bg)
+                            .border(1.0, pal.border)
+                            .child(main),
+                    ),
             )
     } else if rail {
         row()
@@ -924,6 +963,17 @@ fn view(app: &App, cx: &mut Cx<App>) -> El {
             .child(main)
     };
 
+    let shell = if bar > 0.0 {
+        col()
+            .w_full()
+            .h_full()
+            .fill(if wide { pal.surface } else { pal.bg })
+            .child(desktop::title_bar(app, &pal, chrome))
+            .child(col().w_full().grow(1.0).min_h(0.0).child(shell))
+    } else {
+        shell
+    };
+
     let shell = shell
         .on_drop_files(|app: &mut App, paths, tx| app.attach_files(paths, tx))
         .on_drop_hover(|app: &mut App, over, _| app.dropping = over);
@@ -935,8 +985,8 @@ fn view(app: &App, cx: &mut Cx<App>) -> El {
         app,
         &pal,
         &kit,
-        [width, height],
-        [top, right, bottom, left],
+        [width, full_height],
+        [top.max(bar), right, bottom, left],
     ));
     if app.dropping {
         layer.push(
@@ -957,7 +1007,7 @@ fn view(app: &App, cx: &mut Cx<App>) -> El {
             .key("sheet-toast")
             .pin(
                 Some(left + 12.0),
-                Some(top + if wide { 18.0 } else { 8.0 }),
+                Some(top + bar + if wide { 18.0 } else { 8.0 }),
                 Some(right + if wide { 20.0 } else { 12.0 }),
                 None,
             )
@@ -986,6 +1036,9 @@ fn view(app: &App, cx: &mut Cx<App>) -> El {
                     .child(label(message.clone(), 12.5, pal.text).min_w(0.0).wrap()),
             ),
         );
+    }
+    if app.splash.is_some() {
+        layer.push(desktop::splash(&pal));
     }
     rune_kit::root(shell, layer)
 }
