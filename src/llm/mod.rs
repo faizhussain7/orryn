@@ -38,6 +38,7 @@ pub struct GenerationStats {
     pub model_name: String,
     pub tokens: usize,
     pub tok_per_sec: f32,
+    pub truncated: bool,
 }
 
 pub trait InferenceEngine: Send + Sync {
@@ -68,6 +69,15 @@ pub fn unload_cached_model(path: Option<&std::path::Path>) {
 }
 
 pub fn build_engine(state: &SharedState) -> Box<dyn InferenceEngine> {
+    let think = state.read().settings.think;
+    engine(state, think)
+}
+
+pub fn build_quiet_engine(state: &SharedState) -> Box<dyn InferenceEngine> {
+    engine(state, false)
+}
+
+fn engine(state: &SharedState, think: bool) -> Box<dyn InferenceEngine> {
     let guard = state.read();
     let active = guard.settings.active_model.clone();
     let info = active.as_ref().and_then(|id| guard.find_model(id));
@@ -101,7 +111,7 @@ pub fn build_engine(state: &SharedState) -> Box<dyn InferenceEngine> {
 
     #[cfg(feature = "llm")]
     {
-        match llama::LlamaEngine::load(&path, &info.name) {
+        match llama::LlamaEngine::load(&path, &info.name, think) {
             Ok(engine) => return Box::new(engine),
             Err(err) => {
                 return Box::new(EchoEngine::download_only(&info.name, &err));
@@ -111,7 +121,7 @@ pub fn build_engine(state: &SharedState) -> Box<dyn InferenceEngine> {
 
     #[cfg(not(feature = "llm"))]
     {
-        let _ = path;
+        let _ = (path, think);
         Box::new(EchoEngine::download_only(
             &info.name,
             "Model file is on disk, but this build was compiled without the `llm` feature.",

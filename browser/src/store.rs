@@ -5,6 +5,35 @@ use url::Url;
 
 const HISTORY_LIMIT: usize = 500;
 
+pub const TRACKERS: &[&str] = &[
+    "adnxs.com",
+    "adservice.google.com",
+    "ads-twitter.com",
+    "adsrvr.org",
+    "amazon-adsystem.com",
+    "analytics.tiktok.com",
+    "clarity.ms",
+    "connect.facebook.net",
+    "criteo.com",
+    "criteo.net",
+    "doubleclick.net",
+    "google-analytics.com",
+    "googleadservices.com",
+    "googlesyndication.com",
+    "googletagmanager.com",
+    "googletagservices.com",
+    "hotjar.com",
+    "mixpanel.com",
+    "moatads.com",
+    "outbrain.com",
+    "pubmatic.com",
+    "quantserve.com",
+    "rubiconproject.com",
+    "scorecardresearch.com",
+    "segment.io",
+    "taboola.com",
+];
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Page {
     pub title: String,

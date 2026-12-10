@@ -199,6 +199,12 @@ impl App {
         };
         if !frozen {
             app.refresh_disk();
+            let state = app.state.clone();
+            let _ = std::thread::Builder::new()
+                .name("orryn-warmup".into())
+                .spawn(move || {
+                    let _ = crate::llm::build_engine(&state);
+                });
         }
         app
     }
@@ -577,7 +583,7 @@ impl App {
     }
 
     fn suggest_follow_ups(&mut self) {
-        if !self.state.read().settings.show_cards {
+        if !self.state.read().settings.follow_ups {
             return;
         }
         let mut latest = self.chat.messages.iter().rev();
@@ -591,7 +597,7 @@ impl App {
         self.follow.start(
             (&self.chat.session_id, reply.id),
             &question.body,
-            &reply.body,
+            crate::reasoning::answer(&reply.body),
             &self.state,
             wake,
         );

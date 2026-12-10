@@ -84,12 +84,10 @@ h3 { font-size: 13px; color: var(--muted); margin: 20px 0 8px; }
 .zoom b { flex: 1; text-align: center; }
 .empty { color: var(--muted); padding: 28px 8px; text-align: center; }
 .brand { font: 34px serif; text-align: center; margin: 36px 0 22px; }
-.swatches { display: flex; flex-wrap: wrap; margin-bottom: 10px; }
-.swatches button { width: 44px; height: 44px; border-radius: 12px; border: 1px solid var(--line); margin: 0 8px 8px 0; }
-body.private #bar, body.private .field { background: #2a1f3d; color: #f2effa; }
+body.private #bar, body.private .field { background: var(--line); }
 .search { display: flex; align-items: center; width: 100%; height: 50px; border-radius: 25px; background: var(--card); border: 1px solid var(--line); padding: 0 18px; color: var(--muted); }
 .search img { margin-right: 11px; }
-.message { background: var(--card); border-radius: 14px; padding: 14px; margin-bottom: 12px; white-space: pre-wrap; }
+.message { background: var(--card); border-radius: 14px; padding: 14px; margin-bottom: 12px; }
 .boxed { width: 100%; height: 44px; background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 0 14px; margin-bottom: 10px; }
 </style>
 </head>
@@ -120,7 +118,7 @@ body.private #bar, body.private .field { background: #2a1f3d; color: #f2effa; }
 <div id="panel"><div class="sheet" id="sheet"></div></div>
 <script>
 const $ = id => document.getElementById(id);
-const send = (action, extra) => alert(JSON.stringify(Object.assign({ do: action }, extra || {})));
+const send = (action, extra) => (window.orryn || window.ipc).postMessage(JSON.stringify(Object.assign({ do: action }, extra || {})));
 let state = null;
 let finding = false;
 let shownPanel = "";
@@ -204,7 +202,7 @@ function favicon(url) {
 function avatar(url) {
   const name = host(url) || "?";
   const icon = favicon(url);
-  if (icon) return make("div", { className: "avatar site" }, make("img", { src: icon, alt: "" }));
+  if (icon) return make("div", { className: "avatar site" }, make("img", { src: icon, alt: "", onerror: event => event.target.remove() }));
   let hue = 0;
   for (let i = 0; i < name.length; i++) hue = (hue * 31 + name.charCodeAt(i)) % 360;
   const element = make("div", { className: "avatar" }, text(name.charAt(0)));
@@ -317,7 +315,7 @@ const panels = {
       tile("Find", "search", startFinding),
       tile("Copy link", "copy", () => send("copy")),
       state.mobile ? tile("Share", "share", () => send("share")) : null,
-      tile("Desktop site", "desktop", () => send("set", { key: "desktop_site", value: String(!settings.desktop_site) }), settings.desktop_site),
+      state.mobile ? tile("Desktop site", "desktop", () => send("set", { key: "desktop_site", value: String(!settings.desktop_site) }), settings.desktop_site) : null,
       tile("Home", "home", () => send("home")),
       tile("Open outside", "external", () => send("external")),
       tile("Settings", "gear", () => send("panel", { value: "settings" })),
@@ -382,31 +380,15 @@ const panels = {
   dialog: sheet => {
     const ask = state.dialog;
     if (!ask) return;
-    sheet.append(make("h3", null, text(ask.from)));
+    const cancel = make("button", { className: "pill", onclick: () => send("answer", { ok: false }) }, text("Cancel"));
+    sheet.append(make("h3", { className: "clip" }, text(ask.from)));
     if (ask.kind === "select") {
-      const rows = ask.options.map(option => row(null, option.label, "", () => option.disabled || send("answer", { ok: true, index: option.id })));
-      sheet.append(group(rows), make("button", { className: "pill", onclick: () => send("answer", { ok: false }) }, text("Cancel")));
+      sheet.append(group(ask.options.map((label, index) => row(null, label, "", () => send("answer", { ok: true, index })))), cancel);
       return;
     }
-    if (ask.message) sheet.append(make("div", { className: "message" }, text(ask.message)));
-    const input = make("input", { className: "boxed", value: ask.value || "", spellcheck: false });
+    const user = make("input", { className: "boxed", placeholder: "User name", spellcheck: false });
     const secret = make("input", { className: "boxed", type: "password", placeholder: "Password" });
-    if (ask.kind === "login") {
-      input.placeholder = "User name";
-      sheet.append(input, secret);
-    }
-    if (ask.kind === "color") {
-      const swatches = make("div", { className: "swatches" });
-      for (const color of ["#000000", "#ffffff", "#9ca3af", "#ef4444", "#f97316", "#eab308", "#22c55e", "#14b8a6", "#3b82f6", "#6366f1", "#a855f7", "#ec4899"]) {
-        const swatch = make("button", { title: color, onclick: () => { input.value = color; } });
-        swatch.style.background = color;
-        swatches.appendChild(swatch);
-      }
-      sheet.append(swatches);
-    }
-    if (ask.kind === "prompt" || ask.kind === "color") sheet.append(input);
-    sheet.append(make("button", { className: "pill on", onclick: () => send("answer", { ok: true, value: input.value, secret: secret.value }) }, text("OK")));
-    if (ask.kind !== "alert") sheet.append(make("button", { className: "pill", onclick: () => send("answer", { ok: false }) }, text("Cancel")));
+    sheet.append(user, secret, make("button", { className: "pill on", onclick: () => send("answer", { ok: true, value: user.value, secret: secret.value }) }, text("Sign in")), cancel);
   }
 };
 

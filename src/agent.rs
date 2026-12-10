@@ -10,15 +10,16 @@ use crate::chat;
 use crate::genui::{Picture, UiBlock};
 use crate::llm::{self, ChatMsg, GenerationStats};
 use crate::reader;
+use crate::reasoning;
 use crate::state::SharedState;
 use crate::tools::{self, ToolCall};
 use crate::web;
 
 const MAX_TOOL_ROUNDS: usize = 5;
 const PHONE: bool = cfg!(any(target_os = "android", target_os = "ios"));
-const WEB_RESULTS: usize = 5;
-const WEB_PAGES: usize = if PHONE { 3 } else { 4 };
-const PAGE_CHARS: usize = if PHONE { 900 } else { 1800 };
+const WEB_RESULTS: usize = if PHONE { 4 } else { 5 };
+const WEB_PAGES: usize = if PHONE { 2 } else { 4 };
+const PAGE_CHARS: usize = if PHONE { 700 } else { 1800 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StepKind {
@@ -184,9 +185,13 @@ impl Worker {
             partial,
             ..
         } = request;
-        let asks_interface = wants_interface(&prompt);
-        let interface = cards && (asks_interface || image.is_some());
-        let context = system_prompt(&memory_context, web_enabled, cards);
+        let interface = cards
+            && (wants_interface(&prompt)
+                || image.is_some()
+                || history.iter().rev().take(2).any(|m| {
+                    matches!(m, ChatMsg::Assistant { content, .. } if content.contains("```ui"))
+                }));
+        let context = system_prompt(&memory_context, web_enabled);
         let mut material = String::new();
 
         if memory_count > 0 {
@@ -217,6 +222,7 @@ impl Worker {
                 model_name: "On-device tools".into(),
                 tokens: 0,
                 tok_per_sec: 0.0,
+                truncated: false,
             }));
         }
 
@@ -310,7 +316,7 @@ impl Worker {
             *text = format!("{material}\n\nQuestion: {text}");
         }
         if interface && let Some(ChatMsg::User(text)) = messages.last_mut() {
-            append(text, "Answer with a ```ui block.");
+            *text = format!("{}\n\n{text}", crate::surface::GUIDE);
         }
         let mut total_tokens = 0usize;
         let mut model_name = label;
@@ -318,12 +324,7 @@ impl Worker {
         let mut fallbacks: Vec<String> = Vec::new();
         let mut seen_calls: HashSet<String> = HashSet::new();
         let mut force_synthesis = false;
-        let layout = cards
-            && (interface || !cited.is_empty())
-            && !mentions_any(
-                &prompt,
-                &["code", "draft", "function", "program", "script", "write"],
-            );
+        let mut truncated = false;
 
         for round in 0..MAX_TOOL_ROUNDS {
             if self.cancelled() {
@@ -332,15 +333,7 @@ impl Worker {
             let last_round = force_synthesis || round + 1 == MAX_TOOL_ROUNDS;
             let allow_tools = !schemas.is_empty() && !last_round;
 
-            let opening = if allow_tools {
-                ""
-            } else if !partial.is_empty() {
-                partial.as_str()
-            } else if layout {
-                "```ui\n"
-            } else {
-                ""
-            };
+            let opening = if allow_tools { "" } else { partial.as_str() };
             if !opening.is_empty() {
                 messages.push(ChatMsg::Assistant {
                     content: opening.to_string(),
@@ -377,7 +370,7 @@ impl Worker {
                     if saw_tool_tag {
                         return;
                     }
-                    if allow_tools && tools::contains_tool_start(&raw) {
+                    if allow_tools && tools::contains_tool_start(reasoning::answer(&raw)) {
                         saw_tool_tag = true;
                         self.publish(|p| {
                             p.text = tools::strip_tool_blocks(&raw);
@@ -411,6 +404,7 @@ impl Worker {
             match outcome {
                 Ok(stats) => {
                     total_tokens += stats.tokens;
+                    truncated = stats.truncated;
                     if !stats.model_name.is_empty() {
                         model_name = stats.model_name;
                     }
@@ -430,7 +424,7 @@ impl Worker {
 
             if !allow_tools || self.cancelled() {
                 self.publish(|p| {
-                    if cleaned.is_empty() {
+                    if reasoning::answer(&cleaned).is_empty() && !fallbacks.is_empty() {
                         use_fallbacks(p, &fallbacks);
                     } else {
                         p.text = cleaned.clone();
@@ -439,7 +433,7 @@ impl Worker {
                 break;
             }
 
-            let requested = tools::extract_llm_tool_calls(&raw);
+            let requested = tools::extract_llm_tool_calls(reasoning::answer(&raw));
             let had_calls = !requested.is_empty();
             let calls: Vec<_> = requested
                 .into_iter()
@@ -447,7 +441,7 @@ impl Worker {
                 .collect();
 
             if calls.is_empty() {
-                if !cleaned.is_empty() {
+                if !reasoning::answer(&cleaned).is_empty() {
                     self.publish(|p| p.text = cleaned.clone());
                     break;
                 }
@@ -484,7 +478,7 @@ impl Worker {
                 records.push(record);
             }
             messages.push(ChatMsg::Assistant {
-                content: cleaned,
+                content: reasoning::answer(&cleaned).to_string(),
                 tool_calls: records,
             });
             messages.extend(results);
@@ -493,10 +487,16 @@ impl Worker {
         let gen_ms = gen_start.elapsed().as_millis() as u64;
         let tok_per_sec = total_tokens as f32 / (gen_ms as f32 / 1000.0).max(0.05);
         self.publish(|p| {
-            if p.text.trim().is_empty() && !fallbacks.is_empty() {
+            if reasoning::answer(&p.text).trim().is_empty() && !fallbacks.is_empty() {
                 p.text = fallbacks.join("\n\n");
             }
+            reasoning::close(&mut p.text);
             p.text = with_sources(&p.text, &cited);
+            if truncated {
+                p.text.push_str(
+                    "\n\n*This chat reached the model's length limit. Start a new chat to continue.*",
+                );
+            }
             p.step(StepKind::Generate, |s| {
                 s.elapsed_ms = Some(gen_ms);
                 match &failure {
@@ -520,6 +520,7 @@ impl Worker {
                 model_name,
                 tokens: total_tokens,
                 tok_per_sec,
+                truncated,
             }),
         })
     }
@@ -697,6 +698,7 @@ impl Worker {
             model_name: "Picture search".into(),
             tokens: 0,
             tok_per_sec: 0.0,
+            truncated: false,
         }))
     }
 
@@ -858,25 +860,17 @@ fn wants_interface(prompt: &str) -> bool {
     )
 }
 
-fn system_prompt(memories: &str, web_enabled: bool, cards: bool) -> String {
+fn system_prompt(memories: &str, web_enabled: bool) -> String {
     let today = chrono::Local::now().format("%A %e %B %Y");
-    let mut prompt = format!(
-        "You are Orryn, a helpful assistant running on the user's own device. Today is {today}. Answer the question directly and completely."
-    );
+    let mut prompt = format!("You are Orryn, a helpful assistant. Today is {today}.");
     if !web_enabled {
-        append(
-            &mut prompt,
-            "You have no internet access now. If the question needs current information, say that, and that Web search can be turned on in Settings.",
-        );
+        prompt.push_str(" You cannot browse the web right now.");
     }
     if !memories.trim().is_empty() {
         append(
             &mut prompt,
             &format!("What the user told you about themselves:\n{memories}"),
         );
-    }
-    if cards {
-        append(&mut prompt, crate::surface::GUIDE);
     }
     prompt
 }

@@ -97,6 +97,22 @@ fn assistant(app: &App, pal: &Pal, kit: &Kit, settings: &AppSettings) -> El {
             settings.show_cards,
             |s| s.show_cards = !s.show_cards,
         ))
+        .child(switch_line(
+            pal,
+            kit,
+            "Thinking",
+            "Reasoning models think before answering. Slower",
+            settings.think,
+            |s| s.think = !s.think,
+        ))
+        .child(switch_line(
+            pal,
+            kit,
+            "Follow-up ideas",
+            "Suggests next questions. Slows the next reply",
+            settings.follow_ups,
+            |s| s.follow_ups = !s.follow_ups,
+        ))
 }
 
 fn theme_choice(pal: &Pal, settings: &AppSettings) -> El {

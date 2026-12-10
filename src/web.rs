@@ -579,7 +579,7 @@ pub fn format_web_context(results: &[WebResult], pages: &[Option<String>]) -> St
         ));
     }
     out.push_str(
-        "Answer the question below using these results. State the facts directly, cite them like [1], and present them the way that suits the question: text, or a ```ui block using only the addresses above, such as one section per finding with its link. If they do not answer it, say so.",
+        "Answer the question below from these results and cite them like [1]. If they do not answer it, say so.",
     );
     out
 }

@@ -25,11 +25,10 @@ jobs:
       - uses: actions/checkout@v7
       - uses: Swatinem/rust-cache@v2
       - run: scripts/bundle-macos.sh
-      - run: ditto -c -k --keepParent dist/Orryn.app dist/Orryn-macOS.zip
       - uses: actions/upload-artifact@v7
         with:
           name: Orryn-macOS
-          path: dist/Orryn-macOS.zip
+          path: dist/*.dmg
           if-no-files-found: error
 
   windows:
