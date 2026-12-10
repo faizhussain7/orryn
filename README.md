@@ -55,6 +55,18 @@ cd android/gradle && ./gradlew installDebug
 
 Only `arm64-v8a` is built.
 
+### Built-in browser
+
+Links open in Orryn's own browser, in [browser/](browser/), built on the [Servo](https://servo.org) engine written in Rust. It has tabs, bookmarks, history and settings. Servo does not yet handle every site, and videos on sites such as YouTube do not play.
+
+It is a separate crate with a long first build. `scripts/bundle-macos.sh` and `scripts/package-android-libs.sh` include it unless `ORRYN_SKIP_BROWSER=1` is set. For `cargo run`, build it once into the same folder:
+
+```bash
+cargo build --release --manifest-path browser/Cargo.toml --target-dir target
+```
+
+Without it, links open in your system browser. On Android it needs Android 12 or later.
+
 ### Without a model engine
 
 `--no-default-features` skips llama.cpp, which makes interface work much faster to compile:

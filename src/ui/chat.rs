@@ -2,17 +2,19 @@ use std::time::Instant;
 
 use rune::{El, LoopSpec, ScrollSpec, Transition, Tx, col, el, icon, row};
 use rune_kit::{
-    Kit, Markdown, MenuItem, Skeleton, Spinner, SwipeAction, SwipeRow, TextArea, context_menu,
+    Kit, Markdown, MenuItem, Skeleton, Spinner, SwipeAction, SwipeRow, TextArea, TextInput,
+    context_menu,
 };
 
 use super::logo::{logo, mark};
-use super::theme::{Kind, Pal, button, chip, display, icon_button, label};
+use super::surface;
+use super::theme::{Kind, Pal, button, display, icon_button, label, pill};
 use super::{App, COLUMN, Layout, SHORT, Sheet, Tab, cards, downloaded, icons};
 use crate::agent::{AgentStep, StepKind, StepStatus};
-use crate::chat::{INTERRUPTED, Message};
-use crate::compose::{Segment, compose, follow_ups};
+use crate::chat::Message;
 use crate::device::human_bytes;
-use crate::genui::{GenUiAction, UiBlock};
+use crate::genui::{GenUiAction, Picture, SuggestionChip, UiBlock};
+use crate::surface::{Part, caption_pictures, places_pictures, split};
 
 fn greeting(hour: u32) -> &'static str {
     match hour {
@@ -33,7 +35,7 @@ pub fn view(app: &App, pal: &Pal, kit: &Kit, layout: Layout) -> El {
             .w(width)
             .gap(18.0)
             .pt(16.0 + layout.under_bar)
-            .pb(16.0)
+            .pb(app.footer_height + layout.over_dock + 12.0)
             .shrink();
         let last = app.chat.messages.last().map(|m| m.id);
         for message in &app.chat.messages {
@@ -62,7 +64,7 @@ pub fn view(app: &App, pal: &Pal, kit: &Kit, layout: Layout) -> El {
         .scroll(follow)
         .child(body);
 
-    let mut footer = col().w(width).gap(8.0).shrink().pb(12.0);
+    let mut footer = col().w(width).gap(8.0).shrink().pb(8.0);
     if let Some(strip) = download_strip(app, pal) {
         footer = footer.child(strip);
     }
@@ -72,6 +74,12 @@ pub fn view(app: &App, pal: &Pal, kit: &Kit, layout: Layout) -> El {
     footer = footer
         .child(composer(app, pal, kit))
         .children(super::toast_line(app, pal, width));
+
+    let footer = col()
+        .key("footer")
+        .pin(Some(0.0), None, Some(0.0), Some(layout.over_dock))
+        .items_center()
+        .child(footer.on_layout(|app: &mut App, [_, _, _, height]| app.footer_height = height));
 
     col()
         .w_full()
@@ -120,6 +128,17 @@ fn welcome(app: &App, pal: &Pal, width: f32, layout: Layout) -> El {
                 .child(label(question.clone(), 13.0, pal.text).min_w(0.0).wrap()),
         );
     }
+    if !questions.is_empty() && !app.suggest.thinking() {
+        ideas = ideas.child(
+            button(pal, "starter-refresh", "New ideas", Kind::Ghost).on_press(
+                |app: &mut App, tx: &mut Tx| {
+                    let wake = app.wake();
+                    app.suggest.refresh(&app.state, wake);
+                    app.tap(tx);
+                },
+            ),
+        );
+    }
     if app.suggest.thinking() && questions.len() < 4 {
         ideas = ideas.child(
             row()
@@ -136,7 +155,7 @@ fn welcome(app: &App, pal: &Pal, width: f32, layout: Layout) -> El {
         .grow(1.0)
         .gap(12.0)
         .pt(layout.under_bar + 14.0)
-        .pb(16.0)
+        .pb(app.footer_height + layout.over_dock + 12.0)
         .items_center()
         .justify_center()
         .children(
@@ -252,15 +271,24 @@ fn bubble(app: &App, pal: &Pal, kit: &Kit, message: &Message, width: f32, last: 
     if !message.steps.is_empty() {
         reply = reply.child(steps(pal, kit, message, &key));
     }
+    let mut pictures: Vec<Picture> = message
+        .blocks
+        .iter()
+        .filter_map(|block| match block {
+            UiBlock::Gallery { items, .. } => Some(items),
+            _ => None,
+        })
+        .flatten()
+        .cloned()
+        .collect();
+    caption_pictures(&message.body, &mut pictures);
+    let card = |index: usize, block: &UiBlock| {
+        cards::block(app, pal, kit, block, &format!("{key}-b{index}"), width)
+    };
     for (index, block) in message.blocks.iter().enumerate() {
-        reply = reply.child(cards::block(
-            app,
-            pal,
-            kit,
-            block,
-            &format!("{key}-b{index}"),
-            width,
-        ));
+        if !matches!(block, UiBlock::Gallery { .. } | UiBlock::Sources { .. }) {
+            reply = reply.child(card(index, block));
+        }
     }
     if message.streaming && message.body.is_empty() {
         for (index, share) in [0.92, 0.78, 0.5].into_iter().enumerate() {
@@ -274,34 +302,29 @@ fn bubble(app: &App, pal: &Pal, kit: &Kit, message: &Message, width: f32, last: 
         }
     }
     if !message.body.is_empty() {
-        match crate::genui::parse_structured_envelope(&message.body, message.id) {
-            Some((summary, blocks)) if !message.streaming => {
-                if !summary.is_empty() {
-                    reply = reply.child(markdown(kit, summary, &format!("{key}-sum")));
-                }
-                for (index, block) in blocks.iter().enumerate() {
-                    reply = reply.child(cards::block(
-                        app,
-                        pal,
-                        kit,
-                        block,
-                        &format!("{key}-s{index}"),
-                        width,
-                    ));
-                }
+        if app.state.read().settings.show_cards {
+            for (index, part) in split(&message.body).into_iter().enumerate() {
+                reply = reply.child(match part {
+                    Part::Markdown(text) => markdown(kit, text, &format!("{key}-md{index}")),
+                    Part::Surface(nodes) => {
+                        let scope = format!("{key}-ui{index}");
+                        surface::view(app, pal, kit, &nodes, &scope, width, &pictures)
+                            .transition(arrive())
+                    }
+                });
             }
-            _ if app.state.read().settings.show_cards => {
-                for (index, segment) in compose(&message.body, message.id).into_iter().enumerate() {
-                    reply = reply.child(match segment {
-                        Segment::Text(text) => markdown(kit, text, &format!("{key}-md{index}")),
-                        Segment::Block(block) => {
-                            let key = format!("{key}-gen{index}");
-                            cards::block(app, pal, kit, &block, &key, width).transition(arrive())
-                        }
-                    });
-                }
+        } else {
+            reply = reply.child(markdown(kit, message.body.clone(), &format!("{key}-md")));
+        }
+    }
+
+    let placed =
+        app.state.read().settings.show_cards && places_pictures(&message.body, pictures.len());
+    if !message.streaming && !placed {
+        for (index, block) in message.blocks.iter().enumerate() {
+            if matches!(block, UiBlock::Gallery { .. }) {
+                reply = reply.child(card(index, block));
             }
-            _ => reply = reply.child(markdown(kit, message.body.clone(), &format!("{key}-md"))),
         }
     }
 
@@ -337,6 +360,19 @@ fn bubble(app: &App, pal: &Pal, kit: &Kit, message: &Message, width: f32, last: 
                     tx.wake_after(super::TOAST);
                 }),
             );
+        if last && message.interrupted {
+            actions = actions.child(
+                pill(pal, format!("{key}-continue"), "Continue", true).on_press(
+                    |app: &mut App, tx: &mut Tx| {
+                        let wake = app.wake();
+                        if app.chat.resume(&app.state, wake) {
+                            app.tap(tx);
+                            tx.scroll_to_bottom("transcript");
+                        }
+                    },
+                ),
+            );
+        }
         if last {
             actions = actions.child(
                 icon_button(pal, format!("{key}-retry"), &icons::RETRY, "Regenerate").on_press(
@@ -351,17 +387,23 @@ fn bubble(app: &App, pal: &Pal, kit: &Kit, message: &Message, width: f32, last: 
             );
         }
         reply = reply.child(actions);
-        if last
-            && app.state.read().settings.show_cards
-            && !message.body.is_empty()
-            && message.body != INTERRUPTED
-        {
-            let segments = compose(&message.body, message.id);
-            let next = UiBlock::Suggestions {
-                items: follow_ups(&message.body, &segments, message.id),
-            };
-            let key = format!("{key}-next");
-            reply = reply.child(cards::block(app, pal, kit, &next, &key, width));
+        if last && app.state.read().settings.show_cards {
+            let items: Vec<SuggestionChip> = app
+                .follow
+                .questions(&app.chat.session_id, id)
+                .into_iter()
+                .enumerate()
+                .map(|(i, question)| SuggestionChip {
+                    id: format!("next-{id}-{i}"),
+                    label: question.clone(),
+                    prompt: question,
+                })
+                .collect();
+            if !items.is_empty() {
+                let next = UiBlock::Suggestions { items };
+                let key = format!("{key}-next");
+                reply = reply.child(cards::block(app, pal, kit, &next, &key, width));
+            }
         }
     }
     reply
@@ -529,9 +571,10 @@ fn composer(app: &App, pal: &Pal, kit: &Kit) -> El {
         .gap(6.0)
         .items_end()
         .radius(28.0)
-        .fill(pal.card.alpha(0.94))
+        .fill(pal.card.alpha(0.82))
+        .backdrop_blur(22.0)
         .border(1.0, pal.border_strong.alpha(0.8))
-        .shadow(8.0, 26.0, pal.shade())
+        .shadow(10.0, 30.0, pal.shade())
         .child(
             col()
                 .grow(1.0)
@@ -593,29 +636,76 @@ pub fn history(app: &App, pal: &Pal, kit: &Kit) -> El {
     list = list.child(
         button(pal, "history-new", "New chat", Kind::Primary)
             .w_full()
+            .h(44.0)
+            .radius(22.0)
             .on_press(|app: &mut App, tx: &mut Tx| app.new_chat(tx)),
     );
     if state.sessions.is_empty() {
-        list = list.child(label("No saved chats yet.", 12.5, pal.muted));
+        return list.child(
+            col()
+                .w_full()
+                .items_center()
+                .py(28.0)
+                .gap(8.0)
+                .child(icon(&icons::HISTORY, 24.0).color(pal.muted))
+                .child(label("Your chats will appear here.", 13.0, pal.muted)),
+        );
     }
+    if state.sessions.len() > 5 {
+        list = list.child(
+            TextInput::new(&app.history_search)
+                .placeholder("Search chats")
+                .on_edit(|app: &mut App| &mut app.history_search)
+                .build(kit)
+                .w_full(),
+        );
+    }
+    let needle = app.history_search.text.trim().to_lowercase();
+    let today = chrono::Local::now().date_naive();
+    let mut group = "";
+    let mut shown = 0;
     for session in &state.sessions {
+        let found = needle.is_empty()
+            || session.title.to_lowercase().contains(&needle)
+            || session
+                .messages
+                .iter()
+                .any(|m| m.body.to_lowercase().contains(&needle));
+        if !found {
+            continue;
+        }
+        shown += 1;
+        let updated = chrono::DateTime::from_timestamp(session.updated_at, 0)
+            .map(|t| t.with_timezone(&chrono::Local));
+        let age = updated.map_or(0, |t| (today - t.date_naive()).num_days());
+        let heading = match age {
+            ..=0 => "Today",
+            1 => "Yesterday",
+            2..=6 => "This week",
+            _ => "Earlier",
+        };
+        if heading != group {
+            group = heading;
+            list = list.child(label(heading, 12.0, pal.muted).px(6.0).pt(10.0));
+        }
+        let when = updated.map_or_else(String::new, |t| {
+            t.format(if age <= 0 { "%H:%M" } else { "%e %b" })
+                .to_string()
+        });
+        let detail = match &session.model_name {
+            Some(model) => format!("{when} · {model}"),
+            None => when,
+        };
         let (open_id, delete_id) = (session.id.clone(), session.id.clone());
-        let when = chrono::DateTime::from_timestamp(session.updated_at, 0)
-            .map(|t| {
-                t.with_timezone(&chrono::Local)
-                    .format("%b %d · %H:%M")
-                    .to_string()
-            })
-            .unwrap_or_default();
         let current = session.id == app.chat.session_id;
         let swipe_id = session.id.clone();
         let mut line = row()
             .key(format!("session-{}", session.id))
             .w_full()
+            .min_h(56.0)
             .gap(6.0)
-            .radius(10.0)
             .center_y()
-            .border(1.0, if current { pal.accent } else { pal.border })
+            .fill(if current { pal.accent_soft } else { pal.card })
             .child(
                 col()
                     .key(format!("open-{}", session.id))
@@ -624,11 +714,20 @@ pub fn history(app: &App, pal: &Pal, kit: &Kit) -> El {
                     .focusable(true)
                     .grow(1.0)
                     .min_w(0.0)
-                    .padding(10.0)
+                    .px(14.0)
+                    .py(10.0)
                     .gap(3.0)
                     .on_press(move |app: &mut App, tx: &mut Tx| app.open_session(&open_id, tx))
-                    .child(label(session.title.clone(), 13.0, pal.text).truncate())
-                    .child(label(when, 11.0, pal.muted)),
+                    .child(
+                        label(
+                            session.title.clone(),
+                            14.0,
+                            if current { pal.accent } else { pal.text },
+                        )
+                        .w_full()
+                        .truncate(),
+                    )
+                    .child(label(detail, 11.5, pal.muted).w_full().truncate()),
             );
         if !super::MOBILE {
             let id = delete_id.clone();
@@ -661,9 +760,18 @@ pub fn history(app: &App, pal: &Pal, kit: &Kit) -> El {
             col()
                 .w_full()
                 .shrink()
-                .radius(14.0)
-                .clip_rounded(14.0)
+                .radius(16.0)
+                .clip_rounded(16.0)
                 .child(swipe),
+        );
+    }
+    if shown == 0 {
+        list = list.child(label("No chat matches.", 13.0, pal.muted).px(6.0).py(14.0));
+    } else if super::MOBILE {
+        list = list.child(
+            label("Swipe a chat left to delete it.", 11.5, pal.muted)
+                .px(6.0)
+                .pt(6.0),
         );
     }
     list
@@ -743,34 +851,52 @@ pub fn switcher(app: &App, pal: &Pal) -> El {
             .focusable(true)
             .w_full()
             .shrink()
-            .padding(10.0)
-            .gap(8.0)
-            .radius(10.0)
+            .min_h(64.0)
+            .px(14.0)
+            .py(10.0)
+            .gap(12.0)
+            .radius(18.0)
             .center_y()
-            .border(1.0, if on { pal.accent } else { pal.border })
+            .fill(if on { pal.accent_soft } else { pal.card })
             .hover(pal.raised)
+            .press_scale(0.98)
             .on_press(move |app: &mut App, tx: &mut Tx| app.select_model(id.clone(), tx))
-            .child(super::models::maker_logo(app, pal, &model.repo, 34.0))
+            .child(super::models::maker_logo(app, pal, &model.repo, 40.0))
             .child(
                 col()
                     .grow(1.0)
                     .min_w(0.0)
                     .gap(3.0)
-                    .child(label(model.name.clone(), 13.0, pal.text).truncate())
+                    .child(
+                        label(
+                            model
+                                .name
+                                .split(" · ")
+                                .next()
+                                .unwrap_or(&model.name)
+                                .to_string(),
+                            14.0,
+                            if on { pal.accent } else { pal.text },
+                        )
+                        .w_full()
+                        .truncate(),
+                    )
                     .child(label(
-                        format!("{} · {}", model.quant, model.size_label),
-                        11.0,
+                        format!("{} · {}", model.size_label, model.quant),
+                        11.5,
                         pal.muted,
                     )),
             );
         if on {
-            line = line.child(chip("Active", pal.accent, pal.accent_soft));
+            line = line.child(icon(&icons::CHECK, 18.0).color(pal.accent));
         }
         list = list.child(line);
     }
     list.child(
         button(pal, "switcher-browse", "Browse models", Kind::Secondary)
             .w_full()
+            .h(44.0)
+            .radius(22.0)
             .on_press(|app: &mut App, tx: &mut Tx| {
                 app.sheet = None::<Sheet>;
                 app.go(Tab::Models, tx);

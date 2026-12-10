@@ -92,6 +92,7 @@ fn sample_facts(app: &mut App) {
             languages: vec!["en".into()],
             task: Some("text-generation".into()),
             tool_calling: Some(false),
+            ..RepoFacts::default()
         },
     );
 }

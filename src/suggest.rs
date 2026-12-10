@@ -3,13 +3,26 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use chrono::{Datelike, Timelike};
 use parking_lot::Mutex;
+use serde::{Deserialize, Serialize};
 
 use crate::agent::Wake;
 use crate::llm::{self, ChatMsg};
 use crate::state::{OrrynState, SharedState};
 
 const WANTED: usize = 4;
+const VERSION: u8 = 2;
 const MAX_OUTPUT: usize = 600;
+const FRESH_SECONDS: i64 = 12 * 60 * 60;
+const NEXT: usize = 3;
+const CONTEXT_CHARS: usize = 500;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Starters {
+    pub made_at: i64,
+    #[serde(default)]
+    pub version: u8,
+    pub questions: Vec<String>,
+}
 
 #[derive(Default)]
 struct Job {
@@ -21,55 +34,156 @@ struct Job {
 
 #[derive(Default)]
 pub struct Suggestions {
-    key: String,
-    job: Arc<Job>,
+    session: String,
+    shown: Vec<String>,
+    job: Option<Arc<Job>>,
 }
 
 impl Suggestions {
     pub fn want(&mut self, session: &str, state: &SharedState, wake: Wake) {
-        let key = {
+        let new_screen = self.session != session;
+        if new_screen {
+            self.session = session.to_string();
+        }
+        let (saved, made_at, ready) = {
             let state = state.read();
-            match &state.settings.active_model {
-                Some(model) if state.engine_ready => format!("{session}|{model}"),
-                _ => String::new(),
-            }
+            let saved = state.starters.first().filter(|s| s.version == VERSION);
+            (
+                saved.map(|s| s.questions.clone()).unwrap_or_default(),
+                saved.map_or(0, |s| s.made_at),
+                state.engine_ready,
+            )
         };
-        if key == self.key {
-            return;
+        if new_screen {
+            self.shown = saved;
         }
-        self.stop();
-        self.job = Arc::default();
-        self.key = key;
-        if self.key.is_empty() {
-            return;
+        let stale = chrono::Utc::now().timestamp() - made_at > FRESH_SECONDS;
+        let missing = self.shown.is_empty() && self.job.is_none();
+        if ready && !self.running() && (missing || (new_screen && stale)) {
+            self.start(state, wake);
         }
+    }
+
+    pub fn refresh(&mut self, state: &SharedState, wake: Wake) {
+        if !self.running() && state.read().engine_ready {
+            self.shown.clear();
+            self.start(state, wake);
+        }
+    }
+
+    fn start(&mut self, state: &SharedState, wake: Wake) {
+        let job: Arc<Job> = Arc::default();
+        self.job = Some(job.clone());
         let prompt = prompt(&state.read());
-        let (job, state) = (self.job.clone(), state.clone());
+        let state = state.clone();
         let _ = std::thread::Builder::new()
             .name("orryn-suggest".into())
             .spawn(move || {
                 generate(&job, &state, prompt, &wake);
+                let questions = job.questions.lock().clone();
+                if questions.len() >= 2 {
+                    state.write().save_starters(Starters {
+                        made_at: chrono::Utc::now().timestamp(),
+                        version: VERSION,
+                        questions,
+                    });
+                }
                 job.done.store(true, Ordering::Release);
                 job.changed.store(true, Ordering::Release);
                 wake();
             });
     }
 
+    fn running(&self) -> bool {
+        self.job
+            .as_ref()
+            .is_some_and(|job| !job.done.load(Ordering::Acquire))
+    }
+
     pub fn stop(&self) {
-        self.job.stop.store(true, Ordering::Relaxed);
+        if let Some(job) = &self.job {
+            job.stop.store(true, Ordering::Relaxed);
+        }
     }
 
     pub fn questions(&self) -> Vec<String> {
-        self.job.questions.lock().clone()
+        if !self.shown.is_empty() {
+            return self.shown.clone();
+        }
+        self.job
+            .as_ref()
+            .map(|job| job.questions.lock().clone())
+            .unwrap_or_default()
     }
 
     pub fn thinking(&self) -> bool {
-        !self.key.is_empty() && !self.job.done.load(Ordering::Acquire)
+        self.shown.is_empty() && self.running()
     }
 
     pub fn changed(&self) -> bool {
-        self.job.changed.swap(false, Ordering::AcqRel)
+        self.job
+            .as_ref()
+            .is_some_and(|job| job.changed.swap(false, Ordering::AcqRel))
     }
+}
+
+#[derive(Default)]
+pub struct FollowUps {
+    key: (String, u64),
+    job: Option<Arc<Job>>,
+}
+
+impl FollowUps {
+    pub fn start(
+        &mut self,
+        (session, reply): (&str, u64),
+        question: &str,
+        answer: &str,
+        state: &SharedState,
+        wake: Wake,
+    ) {
+        self.stop();
+        self.key = (session.to_string(), reply);
+        let job: Arc<Job> = Arc::default();
+        self.job = Some(job.clone());
+        let prompt = format!(
+            "I asked: {}\nYou answered: {}\n\nWrite {NEXT} short questions I could ask you next about this exact topic. \
+             Under 8 words each, each ending with a question mark. One per line and nothing else.",
+            clip(question),
+            clip(answer)
+        );
+        let state = state.clone();
+        let _ = std::thread::Builder::new()
+            .name("orryn-follow".into())
+            .spawn(move || generate(&job, &state, prompt, &wake));
+    }
+
+    pub fn stop(&self) {
+        if let Some(job) = &self.job {
+            job.stop.store(true, Ordering::Relaxed);
+        }
+    }
+
+    pub fn questions(&self, session: &str, reply: u64) -> Vec<String> {
+        let mut found = match &self.job {
+            Some(job) if self.key.1 == reply && self.key.0 == session => {
+                job.questions.lock().clone()
+            }
+            _ => Vec::new(),
+        };
+        found.truncate(NEXT);
+        found
+    }
+
+    pub fn changed(&self) -> bool {
+        self.job
+            .as_ref()
+            .is_some_and(|job| job.changed.swap(false, Ordering::AcqRel))
+    }
+}
+
+fn clip(text: &str) -> String {
+    text.chars().take(CONTEXT_CHARS).collect()
 }
 
 fn publish(job: &Job, text: &str, wake: &Wake) {
@@ -110,9 +224,12 @@ fn prompt(state: &OrrynState) -> String {
         _ => "night",
     };
     let mut prompt = format!(
-        "Write {WANTED} short, different questions that I, the user, might type to you now. \
-         Under 9 words each, each ending with a question mark. One per line and nothing else.\n\
-         It is {} {part}.",
+        "List {WANTED} requests a person could send to an AI assistant for help. \
+         The person is asking the assistant, so never ask about the person's own day, plans or habits. \
+         Good: How do I fall asleep faster? Can you plan a cheap dinner? \
+         Bad: What did you read today? Did you finish your project?\n\
+         Under 9 words each, each ending with a question mark. Different topics from the examples. \
+         One per line and nothing else.\nIt is {} {part}.",
         now.weekday()
     );
     if state.settings.use_memory && !state.memories.is_empty() {
@@ -147,6 +264,7 @@ fn questions(text: &str) -> Vec<String> {
         if line.ends_with('?')
             && (8..=90).contains(&line.chars().count())
             && !line.contains('<')
+            && !about_the_user(&line)
             && !found.contains(&line)
         {
             found.push(line);
@@ -154,6 +272,14 @@ fn questions(text: &str) -> Vec<String> {
     }
     found.truncate(WANTED);
     found
+}
+
+fn about_the_user(line: &str) -> bool {
+    const SIGNS: [&str; 6] = [
+        "did you", "have you", "are you", "was your", "were you", "your day",
+    ];
+    let line = line.to_ascii_lowercase();
+    SIGNS.iter().any(|sign| line.contains(sign))
 }
 
 #[cfg(test)]

@@ -2,7 +2,7 @@ use chrono::Datelike;
 use std::io::Read;
 use std::sync::Arc;
 
-use serde::Deserialize;
+use serde_json::Value;
 
 use crate::net::Failure;
 
@@ -15,6 +15,36 @@ const FILLER: &[&str] = &[
     "his", "i", "is", "it", "look", "me", "need", "no", "of", "on", "please", "pls", "search",
     "see", "send", "she", "show", "some", "that", "the", "their", "them", "this", "up", "want",
     "was", "web", "who", "what", "with", "you", "yes",
+];
+
+const NOT_SUBJECT: &[&str] = &[
+    "link",
+    "links",
+    "source",
+    "sources",
+    "about",
+    "account",
+    "again",
+    "also",
+    "another",
+    "any",
+    "based",
+    "facebook",
+    "from",
+    "insta",
+    "instagram",
+    "more",
+    "now",
+    "posts",
+    "profile",
+    "same",
+    "snapchat",
+    "then",
+    "there",
+    "these",
+    "those",
+    "tiktok",
+    "twitter",
 ];
 
 #[derive(Debug, Clone)]
@@ -36,47 +66,174 @@ pub fn wants_image(prompt: &str) -> bool {
         && !all.iter().any(|w| w == "my" || w == "gallery")
 }
 
+fn count_at(all: &[String], at: usize) -> Option<usize> {
+    const ASKING: [&str; 8] = ["find", "get", "give", "me", "need", "send", "show", "want"];
+    let number: usize = all[at].parse().ok().filter(|n| (1..=20).contains(n))?;
+    let counted = match at.checked_sub(1) {
+        Some(before) => ASKING.contains(&all[before].as_str()),
+        None => all
+            .get(1)
+            .is_some_and(|after| IMAGE_WORDS.contains(&after.as_str())),
+    };
+    counted.then_some(number)
+}
+
+pub fn image_count(prompt: &str) -> usize {
+    let all: Vec<String> = words(prompt).collect();
+    (0..all.len())
+        .find_map(|at| count_at(&all, at))
+        .map_or(4, |count| count.min(8))
+}
+
+fn topic(text: &str) -> Vec<String> {
+    let all: Vec<String> = words(text).collect();
+    (0..all.len())
+        .filter(|&at| count_at(&all, at).is_none())
+        .map(|at| all[at].as_str())
+        .filter(|w| {
+            ![IMAGE_WORDS, FILLER, NOT_SUBJECT]
+                .iter()
+                .any(|l| l.contains(w))
+        })
+        .map(str::to_string)
+        .collect()
+}
+
+pub fn subject_terms(text: &str) -> Vec<String> {
+    keywords(&topic(&normalize_query(text)).join(" "))
+}
+
 pub fn image_subject(prompt: &str) -> Option<String> {
-    let kept: Vec<String> = words(prompt)
-        .filter(|w| !IMAGE_WORDS.contains(&w.as_str()) && !FILLER.contains(&w.as_str()))
-        .collect();
+    let kept = topic(prompt);
     (!kept.is_empty()).then(|| kept.join(" "))
 }
 
-pub fn find_image(subject: &str) -> Option<WebImage> {
-    let agent = agent();
-    let url = format!(
-        "https://en.wikipedia.org/w/api.php?action=query&format=json&formatversion=2&generator=search&gsrsearch={}&gsrlimit=3&prop=pageimages|info&inprop=url&piprop=thumbnail&pithumbsize=640",
-        url_encode(subject)
-    );
-    let body = agent.get(&url).call().ok()?.into_string().ok()?;
-    let json: serde_json::Value = serde_json::from_str(&body).ok()?;
-    let mut pages: Vec<&serde_json::Value> = json["query"]["pages"].as_array()?.iter().collect();
-    pages.sort_by_key(|p| p["index"].as_u64().unwrap_or(u64::MAX));
-    let page = pages
+const IMAGE_HOSTS: [&str; 3] = [
+    "https://upload.wikimedia.org/",
+    "https://thumb.wikimedia.org/",
+    "https://api.openverse.org/",
+];
+
+struct Candidate {
+    title: String,
+    page_url: String,
+    source: String,
+}
+
+fn json(agent: &ureq::Agent, url: &str) -> Option<Value> {
+    serde_json::from_str(&agent.get(url).call().ok()?.into_string().ok()?).ok()
+}
+
+fn wiki_pictures(agent: &ureq::Agent, url: &str, thumb: fn(&Value) -> &Value) -> Vec<Candidate> {
+    let Some(body) = json(agent, url) else {
+        return Vec::new();
+    };
+    let mut pages: Vec<&Value> = body["query"]["pages"]
+        .as_array()
         .into_iter()
-        .find(|p| p["thumbnail"]["source"].is_string())?;
-    let source = page["thumbnail"]["source"].as_str()?;
-    if !source.starts_with("https://upload.wikimedia.org/") {
-        return None;
+        .flatten()
+        .collect();
+    pages.sort_by_key(|p| p["index"].as_u64().unwrap_or(u64::MAX));
+    pages
+        .into_iter()
+        .filter_map(|page| {
+            let title = page["title"].as_str()?.trim_start_matches("File:");
+            let title =
+                title.rsplit_once('.').map_or(
+                    title,
+                    |(name, ext)| {
+                        if ext.len() <= 4 { name } else { title }
+                    },
+                );
+            let info = &page["imageinfo"][0];
+            Some(Candidate {
+                title: title.to_string(),
+                page_url: page["fullurl"]
+                    .as_str()
+                    .or_else(|| info["descriptionurl"].as_str())
+                    .unwrap_or_default()
+                    .to_string(),
+                source: thumb(page).as_str()?.to_string(),
+            })
+        })
+        .collect()
+}
+
+fn picture_candidates(agent: &ureq::Agent, subject: &str) -> Vec<Candidate> {
+    let query = url_encode(subject);
+    let mut found = wiki_pictures(
+        agent,
+        &format!(
+            "https://en.wikipedia.org/w/api.php?action=query&format=json&formatversion=2&generator=search&gsrsearch={query}&gsrlimit=1&prop=pageimages|info&inprop=url&piprop=thumbnail&pithumbsize=1280"
+        ),
+        |page| &page["thumbnail"]["source"],
+    );
+    found.extend(wiki_pictures(
+        agent,
+        &format!(
+            "https://commons.wikimedia.org/w/api.php?action=query&format=json&formatversion=2&generator=search&gsrnamespace=6&gsrlimit=8&gsrsearch={query}+filetype:bitmap&prop=imageinfo&iiprop=url&iiurlwidth=1280"
+        ),
+        |page| &page["imageinfo"][0]["thumburl"],
+    ));
+    if found.len() < 8
+        && let Some(body) = json(
+            agent,
+            &format!("https://api.openverse.org/v1/images/?q={query}&page_size=8"),
+        )
+    {
+        found.extend(
+            body["results"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|item| {
+                    Some(Candidate {
+                        title: item["title"].as_str().unwrap_or(subject).to_string(),
+                        page_url: item["foreign_landing_url"].as_str()?.to_string(),
+                        source: item["thumbnail"].as_str()?.to_string(),
+                    })
+                }),
+        );
     }
+    found.retain(|c| IMAGE_HOSTS.iter().any(|host| c.source.starts_with(host)));
+    found
+}
+
+fn download_picture(agent: &ureq::Agent, candidate: Candidate) -> Option<WebImage> {
     let mut bytes = Vec::new();
     agent
-        .get(source)
+        .get(&candidate.source)
         .call()
         .ok()?
         .into_reader()
         .take(MAX_IMAGE_BYTES + 1)
         .read_to_end(&mut bytes)
         .ok()?;
-    if bytes.len() as u64 > MAX_IMAGE_BYTES {
-        return None;
-    }
-    Some(WebImage {
-        title: page["title"].as_str().unwrap_or(subject).to_string(),
-        page_url: page["fullurl"].as_str().unwrap_or_default().to_string(),
+    (!bytes.is_empty() && bytes.len() as u64 <= MAX_IMAGE_BYTES).then(|| WebImage {
+        title: candidate.title,
+        page_url: candidate.page_url,
         bytes: bytes.into(),
     })
+}
+
+pub fn find_images(subject: &str, limit: usize) -> Vec<WebImage> {
+    let agent = agent();
+    let mut candidates = picture_candidates(&agent, subject);
+    candidates.truncate(limit + 2);
+    let mut images: Vec<WebImage> = std::thread::scope(|scope| {
+        candidates
+            .into_iter()
+            .map(|candidate| {
+                let agent = &agent;
+                scope.spawn(move || download_picture(agent, candidate))
+            })
+            .collect::<Vec<_>>()
+            .into_iter()
+            .filter_map(|handle| handle.join().ok().flatten())
+            .collect()
+    });
+    images.truncate(limit);
+    images
 }
 
 fn agent() -> ureq::Agent {
@@ -89,40 +246,6 @@ pub struct WebResult {
     pub domain: String,
     pub url: String,
     pub snippet: String,
-}
-
-#[derive(Deserialize)]
-struct DdgInstant {
-    #[serde(rename = "Heading", default)]
-    heading: String,
-    #[serde(rename = "AbstractText", default)]
-    abstract_text: String,
-    #[serde(rename = "AbstractURL", default)]
-    abstract_url: String,
-    #[serde(rename = "RelatedTopics", default)]
-    related_topics: Vec<serde_json::Value>,
-}
-
-#[derive(Deserialize)]
-struct WikiSummary {
-    #[serde(default)]
-    title: String,
-    #[serde(default)]
-    extract: String,
-    #[serde(default)]
-    content_urls: Option<WikiUrls>,
-}
-
-#[derive(Deserialize)]
-struct WikiUrls {
-    #[serde(default)]
-    desktop: Option<WikiPage>,
-}
-
-#[derive(Deserialize)]
-struct WikiPage {
-    #[serde(default)]
-    page: String,
 }
 
 fn mentions(words: &[&str], cue: &str) -> bool {
@@ -147,44 +270,54 @@ pub fn should_auto_search(prompt: &str) -> bool {
         .split(|c: char| !c.is_alphanumeric())
         .filter(|w| !w.is_empty())
         .collect();
+    let any = |cues: &[&str]| cues.iter().any(|c| mentions(&words, c));
+    if words.len() < 2 {
+        return false;
+    }
 
+    const CHAT: &[&str] = &[
+        "hi", "hello", "hey", "thanks", "thank", "ok", "okay", "yes", "no", "bye", "good", "again",
+        "continue", "great", "nice", "cool",
+    ];
+    if words.len() <= 4 && CHAT.contains(&words[0]) {
+        return false;
+    }
+    if words.len() <= 5 && any(&["you", "your"]) {
+        return false;
+    }
+    if ["remind", "remember", "set a", "set an"]
+        .iter()
+        .any(|start| p.starts_with(start))
+    {
+        return false;
+    }
     const LOCAL: &[&str] = &[
-        "my",
         "permission",
         "contact",
         "calendar",
         "schedule",
         "sms",
         "message",
-        "otp",
         "photo",
         "gallery",
         "bluetooth",
         "sensor",
         "location",
-        "gps",
         "battery",
         "storage",
         "phone",
-        "sim",
-        "carrier",
-        "camera",
-        "mic",
-        "microphone",
         "clipboard",
-        "remind",
         "reminder",
-        "remember",
         "vault",
-        "tool",
+        "memory",
     ];
-    if LOCAL.iter().any(|c| mentions(&words, c)) {
+    if words.contains(&"my") && any(LOCAL) {
         return false;
     }
     if p.starts_with("search ") || p.starts_with("look up ") {
         return true;
     }
-    const WEB: &[&str] = &[
+    const CURRENT: &[&str] = &[
         "latest",
         "news",
         "today",
@@ -202,15 +335,16 @@ pub fn should_auto_search(prompt: &str) -> bool {
         "on the internet",
         "online",
         "web search",
+        "scrape",
     ];
     let year = chrono::Local::now().year();
     let dated = [year - 1, year, year + 1]
         .iter()
         .any(|y| words.contains(&y.to_string().as_str()));
-    if dated || WEB.iter().any(|c| mentions(&words, c)) {
+    if dated || any(CURRENT) {
         return true;
     }
-    const MAKE: &[&str] = &[
+    if any(&[
         "write",
         "rewrite",
         "draft",
@@ -218,22 +352,59 @@ pub fn should_auto_search(prompt: &str) -> bool {
         "summarise",
         "summarize",
         "fix",
-        "code",
         "poem",
         "story",
-        "email",
         "brainstorm",
         "calculate",
         "solve",
-    ];
-    if MAKE.iter().any(|c| mentions(&words, c)) {
+    ]) {
         return false;
     }
-    const ASK: &[&str] = &[
-        "who", "what", "when", "where", "why", "how", "which", "is", "are", "does", "did", "can",
-        "tell", "explain", "compare", "find",
+    if words.len() <= 9 && any(&["that", "those", "it"]) {
+        return false;
+    }
+    !words.iter().all(|w| w.chars().all(|c| c.is_ascii_digit()))
+}
+
+pub fn keywords(text: &str) -> Vec<String> {
+    const COMMON: &[&str] = &[
+        "about", "does", "did", "do", "how", "why", "when", "where", "which", "tell", "explain",
+        "in", "to", "at", "by", "from", "be", "has", "have", "will", "would", "any",
     ];
-    words.len() >= 3 && (p.ends_with('?') || words.first().is_some_and(|w| ASK.contains(w)))
+    words(text)
+        .filter(|w| !FILLER.contains(&w.as_str()) && !COMMON.contains(&w.as_str()))
+        .collect()
+}
+
+pub fn contextual_query(prompt: &str, previous: Option<&str>) -> String {
+    const REFERS: &[&str] = &[
+        "he", "she", "they", "it", "his", "her", "their", "its", "him", "them", "that", "this",
+        "there", "those", "these",
+    ];
+    let query = normalize_query(prompt);
+    if query.is_empty() {
+        let terms = previous.map(subject_terms).unwrap_or_default();
+        return if terms.is_empty() {
+            prompt.trim().to_string()
+        } else {
+            terms.join(" ")
+        };
+    }
+    let refers = words(&query).any(|w| REFERS.contains(&w.as_str()));
+    let Some(previous) = previous.filter(|_| refers) else {
+        return query;
+    };
+    let mut terms = subject_terms(previous);
+    if terms.is_empty() {
+        return query;
+    }
+    terms.extend(
+        keywords(&query)
+            .into_iter()
+            .filter(|w| !REFERS.contains(&w.as_str())),
+    );
+    terms.dedup();
+    terms.join(" ")
 }
 
 pub fn normalize_query(prompt: &str) -> String {
@@ -251,7 +422,99 @@ pub fn normalize_query(prompt: &str) -> String {
             return trimmed[prefix.len()..].trim().to_string();
         }
     }
-    trimmed.chars().take(140).collect()
+    let words: Vec<&str> = trimmed.split_whitespace().collect();
+    let plain = |word: &str, list: &[&str]| {
+        let word = word.trim_matches(|c: char| !c.is_alphanumeric());
+        list.iter().any(|entry| word.eq_ignore_ascii_case(entry))
+    };
+    let start = words
+        .iter()
+        .position(|w| {
+            !plain(
+                w,
+                &[
+                    "a", "and", "can", "do", "fetch", "find", "for", "me", "please", "scrape",
+                    "search", "tell", "the", "web", "you",
+                ],
+            )
+        })
+        .unwrap_or(words.len());
+    let end = words
+        .iter()
+        .rposition(|w| !plain(w, &["and", "for", "me", "please", "tell"]))
+        .map_or(0, |at| at + 1);
+    let kept = words[start..end.max(start)].join(" ");
+    kept.chars().take(140).collect()
+}
+
+fn is_news(query: &str) -> bool {
+    let has = |cues: &[&str]| words(query).any(|w| cues.contains(&w.as_str()));
+    has(&["news", "headlines", "headline", "breaking", "latest"])
+        && !has(&["blog", "docs", "documentation", "release", "version"])
+}
+
+fn tag_text(block: &str, tag: &str) -> Option<String> {
+    let start = block.find(&format!("<{tag}"))?;
+    let open = start + block[start..].find('>')? + 1;
+    let close = open + block[open..].find(&format!("</{tag}>"))?;
+    Some(clean_html(&decode_entities(&block[open..close])))
+}
+
+fn parse_news(xml: &str, max: usize) -> Vec<WebResult> {
+    xml.split("<item>")
+        .skip(1)
+        .filter_map(|item| {
+            let headline = tag_text(item, "title")?;
+            let source = tag_text(item, "source").unwrap_or_else(|| "News".into());
+            let date = tag_text(item, "pubDate")
+                .map(|d| d.split_whitespace().take(4).collect::<Vec<_>>().join(" "))
+                .unwrap_or_default();
+            let title = headline
+                .strip_suffix(&format!(" - {source}"))
+                .unwrap_or(&headline)
+                .to_string();
+            Some(WebResult {
+                snippet: format!("Published {date} by {source}: {title}"),
+                title,
+                domain: source,
+                url: tag_text(item, "link")?,
+            })
+        })
+        .take(max)
+        .collect()
+}
+
+fn search_news(agent: &ureq::Agent, query: &str, max: usize) -> Vec<WebResult> {
+    const REGION: &str = "hl=en-US&gl=US&ceid=US:en";
+    let topic: Vec<String> = keywords(query)
+        .into_iter()
+        .filter(|w| {
+            ![
+                "news",
+                "headlines",
+                "headline",
+                "breaking",
+                "latest",
+                "today",
+            ]
+            .contains(&w.as_str())
+        })
+        .collect();
+    let url = if topic.is_empty() {
+        format!("https://news.google.com/rss?{REGION}")
+    } else {
+        format!(
+            "https://news.google.com/rss/search?q={}&{REGION}",
+            url_encode(&topic.join(" "))
+        )
+    };
+    agent
+        .get(&url)
+        .call()
+        .ok()
+        .and_then(|r| r.into_string().ok())
+        .map(|xml| parse_news(&xml, max))
+        .unwrap_or_default()
 }
 
 pub fn search_web(query: &str, max_results: usize) -> Result<Vec<WebResult>, Failure> {
@@ -266,7 +529,7 @@ pub fn search_web(query: &str, max_results: usize) -> Result<Vec<WebResult>, Fai
         .build();
 
     let mut problem = None;
-    let mut out = match search_ddg_html(&agent, &clean, max_results) {
+    let mut found = match search_ddg_html(&agent, &clean, max_results) {
         Ok(found) => found,
         Err(Failure::Offline) => return Err(Failure::Offline),
         Err(failure) => {
@@ -274,45 +537,49 @@ pub fn search_web(query: &str, max_results: usize) -> Result<Vec<WebResult>, Fai
             Vec::new()
         }
     };
-    if out.len() < 2 {
-        for item in search_ddg_instant(&agent, &clean) {
-            if !out.iter().any(|r| r.url == item.url) {
-                out.push(item);
-            }
-            if out.len() >= max_results {
-                break;
+    if is_news(&clean) {
+        let mut news = search_news(&agent, &clean, max_results);
+        news.extend(found.into_iter().take(2));
+        found = news;
+    }
+    if found.len() < 2 {
+        for item in search_wikipedia(&agent, &clean, max_results) {
+            if !found.iter().any(|r| r.url == item.url) {
+                found.push(item);
             }
         }
     }
-    if out.is_empty()
-        && let Some(wiki) = search_wikipedia(&agent, &clean)
-    {
-        out.push(wiki);
-    }
-    out.truncate(max_results);
+    found.truncate(max_results);
     match problem {
-        Some(failure) if out.is_empty() => Err(failure),
-        _ => Ok(out),
+        Some(failure) if found.is_empty() => Err(failure),
+        _ => Ok(found),
     }
 }
 
-pub fn format_web_context(results: &[WebResult]) -> String {
+pub fn readable(result: &WebResult) -> bool {
+    !result.url.contains("news.google.com") && crate::reader::is_public(&result.url)
+}
+
+pub fn format_web_context(results: &[WebResult], pages: &[Option<String>]) -> String {
     if results.is_empty() {
         return String::new();
     }
-    let mut out = String::from("Live web search results:\n");
-    for (idx, r) in results.iter().enumerate() {
+    let today = chrono::Local::now().format("%A %e %B %Y");
+    let mut out = format!("Web search results, fetched on {today}:\n\n");
+    for (index, r) in results.iter().enumerate() {
+        let body = pages
+            .get(index)
+            .and_then(Option::as_deref)
+            .unwrap_or(&r.snippet);
         out.push_str(&format!(
-            "[{}] {} ({})\n{}\nURL: {}\n\n",
-            idx + 1,
+            "[{}] {} ({})\n{body}\n\n",
+            index + 1,
             r.title,
-            r.domain,
-            r.snippet,
             r.url
         ));
     }
     out.push_str(
-        "Use these fresh web results when answering. Cite sources briefly by title or domain.",
+        "Answer the question below using these results. State the facts directly, cite them like [1], and present them the way that suits the question: text, or a ```ui block using only the addresses above, such as one section per finding with its link. If they do not answer it, say so.",
     );
     out
 }
@@ -367,74 +634,31 @@ fn search_ddg_html(
     Ok(out)
 }
 
-fn search_ddg_instant(agent: &ureq::Agent, query: &str) -> Vec<WebResult> {
-    let encoded = url_encode(query);
-    let url =
-        format!("https://api.duckduckgo.com/?q={encoded}&format=json&no_html=1&skip_disambig=1");
-    let Ok(resp) = agent.get(&url).call() else {
+fn search_wikipedia(agent: &ureq::Agent, query: &str, max: usize) -> Vec<WebResult> {
+    let url = format!(
+        "https://en.wikipedia.org/w/api.php?action=query&list=search&format=json&srlimit={max}&srsearch={}",
+        url_encode(query)
+    );
+    let Some(body) = json(agent, &url) else {
         return Vec::new();
     };
-    let Ok(body) = resp.into_string() else {
-        return Vec::new();
-    };
-    let Ok(parsed) = serde_json::from_str::<DdgInstant>(&body) else {
-        return Vec::new();
-    };
-
-    let mut out = Vec::new();
-    if !parsed.abstract_text.is_empty() && !parsed.abstract_url.is_empty() {
-        out.push(WebResult {
-            title: if parsed.heading.is_empty() {
-                query.to_string()
-            } else {
-                parsed.heading
-            },
-            domain: extract_domain(&parsed.abstract_url),
-            url: parsed.abstract_url,
-            snippet: truncate_chars(&parsed.abstract_text, 220),
-        });
-    }
-    for topic in parsed.related_topics.into_iter().take(4) {
-        let text = topic.get("Text").and_then(|v| v.as_str()).unwrap_or("");
-        let first_url = topic.get("FirstURL").and_then(|v| v.as_str()).unwrap_or("");
-        if !text.is_empty() && !first_url.is_empty() {
-            let title = text.split(" - ").next().unwrap_or(text);
-            out.push(WebResult {
-                title: truncate_chars(title, 80),
-                domain: extract_domain(first_url),
-                url: first_url.to_string(),
-                snippet: truncate_chars(text, 200),
-            });
-        }
-    }
-    out
-}
-
-fn search_wikipedia(agent: &ureq::Agent, query: &str) -> Option<WebResult> {
-    let slug = url_encode(&query.replace(' ', "_"));
-    let url = format!("https://en.wikipedia.org/api/rest_v1/page/summary/{slug}");
-    let resp = agent.get(&url).call().ok()?;
-    let body = resp.into_string().ok()?;
-    let wiki: WikiSummary = serde_json::from_str(&body).ok()?;
-    if wiki.extract.trim().is_empty() {
-        return None;
-    }
-    let page_url = wiki
-        .content_urls
-        .and_then(|u| u.desktop)
-        .map(|d| d.page)
-        .filter(|p| !p.is_empty())
-        .unwrap_or_else(|| format!("https://en.wikipedia.org/wiki/{slug}"));
-    Some(WebResult {
-        title: if wiki.title.is_empty() {
-            query.to_string()
-        } else {
-            wiki.title
-        },
-        domain: "en.wikipedia.org".into(),
-        url: page_url,
-        snippet: truncate_chars(&wiki.extract, 220),
-    })
+    body["query"]["search"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|item| {
+            let title = item["title"].as_str()?;
+            Some(WebResult {
+                title: title.to_string(),
+                domain: "en.wikipedia.org".into(),
+                url: format!(
+                    "https://en.wikipedia.org/wiki/{}",
+                    url_encode(&title.replace(' ', "_")).replace('+', "_")
+                ),
+                snippet: clean_html(item["snippet"].as_str().unwrap_or_default()),
+            })
+        })
+        .collect()
 }
 
 fn extract_attr(tag: &str, attr: &str) -> Option<String> {
@@ -493,14 +717,56 @@ fn clean_html(raw: &str) -> String {
     decoded.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-fn decode_entities(s: &str) -> String {
-    s.replace("&amp;", "&")
-        .replace("&quot;", "\"")
-        .replace("&#39;", "'")
-        .replace("&apos;", "'")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&nbsp;", " ")
+pub fn decode_entities(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(at) = rest.find('&') {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        let named = rest
+            .char_indices()
+            .take(12)
+            .find(|(_, c)| *c == ';')
+            .and_then(|(end, _)| entity(&rest[1..end]).map(|c| (c, end + 1)));
+        match named {
+            Some((c, used)) => {
+                out.push(c);
+                rest = &rest[used..];
+            }
+            None => {
+                out.push('&');
+                rest = &rest[1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+fn entity(name: &str) -> Option<char> {
+    if let Some(number) = name.strip_prefix('#') {
+        let code = match number.strip_prefix(['x', 'X']) {
+            Some(hex) => u32::from_str_radix(hex, 16).ok()?,
+            None => number.parse().ok()?,
+        };
+        return char::from_u32(code);
+    }
+    Some(match name {
+        "amp" => '&',
+        "lt" => '<',
+        "gt" => '>',
+        "quot" => '"',
+        "apos" => '\'',
+        "nbsp" => ' ',
+        "mdash" => '—',
+        "ndash" => '–',
+        "hellip" => '…',
+        "rsquo" => '’',
+        "lsquo" => '‘',
+        "rdquo" => '”',
+        "ldquo" => '“',
+        _ => return None,
+    })
 }
 
 fn url_encode(input: &str) -> String {
@@ -552,7 +818,31 @@ fn truncate_chars(s: &str, max: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{image_subject, should_auto_search, wants_image};
+    use super::{
+        contextual_query, decode_entities, image_subject, parse_news, should_auto_search,
+        wants_image,
+    };
+
+    #[test]
+    fn follow_ups_carry_the_subject() {
+        assert_eq!(
+            contextual_query("what is his age", Some("who is cristiano ronaldo")),
+            "cristiano ronaldo age"
+        );
+        assert_eq!(
+            contextual_query("rust release date", Some("hi")),
+            "rust release date"
+        );
+    }
+
+    #[test]
+    fn news_items_and_entities_are_read() {
+        let xml = "<rss><item><title>Rain &amp; wind - Daily</title><link>https://n.example/a</link><pubDate>Wed, 09 Dec 2026 10:18:43 GMT</pubDate><source url=\"x\">Daily</source></item></rss>";
+        let items = parse_news(xml, 3);
+        assert_eq!(items[0].title, "Rain & wind");
+        assert_eq!(items[0].domain, "Daily");
+        assert_eq!(decode_entities("a &#39;b&#x27; & c"), "a 'b' & c");
+    }
 
     #[test]
     fn picture_requests_name_their_subject() {
@@ -574,5 +864,9 @@ mod tests {
         assert!(should_auto_search("explain inversion of control"));
         assert!(!should_auto_search("write a poem about rain"));
         assert!(!should_auto_search("again check"));
+        assert!(should_auto_search("which phone has the best camera"));
+        assert!(should_auto_search("cristiano ronaldo age"));
+        assert!(!should_auto_search("explain that more simply"));
+        assert!(!should_auto_search("how are you"));
     }
 }

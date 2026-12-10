@@ -7,10 +7,17 @@ cd "$ROOT"
 VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)"
 APP="$ROOT/dist/Orryn.app"
 
+TARGET="${CARGO_TARGET_DIR:-$ROOT/target}"
 cargo build --release
+if [[ -z "${ORRYN_SKIP_BROWSER:-}" ]]; then
+  cargo build --release --locked --manifest-path browser/Cargo.toml --target-dir "$TARGET"
+fi
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-cp "${CARGO_TARGET_DIR:-$ROOT/target}/release/orryn" "$APP/Contents/MacOS/orryn"
+cp "$TARGET/release/orryn" "$APP/Contents/MacOS/orryn"
+if [[ -z "${ORRYN_SKIP_BROWSER:-}" ]]; then
+  cp "$TARGET/release/orryn-browser" "$APP/Contents/MacOS/orryn-browser"
+fi
 cp packaging/macos/Orryn.icns "$APP/Contents/Resources/Orryn.icns"
 
 cat >"$APP/Contents/Info.plist" <<PLIST

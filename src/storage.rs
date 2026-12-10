@@ -8,6 +8,8 @@ use crate::crypto::VaultKey;
 
 pub const MEMORIES_ENC: &str = "memories.enc";
 pub const SESSIONS_ENC: &str = "sessions.enc";
+pub const STARTERS_ENC: &str = "starters.enc";
+pub const STARTERS_PLAIN: &str = "starters.json";
 pub const MEMORIES_PLAIN: &str = "memories.json";
 pub const SESSIONS_PLAIN: &str = "sessions.json";
 
@@ -39,6 +41,36 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         let _ = std::fs::remove_file(&tmp);
     }
     result
+}
+
+pub fn picture_path(dir: &Path, id: &str) -> PathBuf {
+    let name: String = id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
+        .collect();
+    dir.join("pictures").join(format!("{name}.enc"))
+}
+
+pub fn save_picture(dir: &Path, id: &str, bytes: &[u8], key: &VaultKey) -> Result<(), String> {
+    let path = picture_path(dir, id);
+    std::fs::create_dir_all(dir.join("pictures")).map_err(|e| e.to_string())?;
+    write_atomic(&path, &key.encrypt(bytes)?).map_err(|e| e.to_string())
+}
+
+pub fn prune_pictures(dir: &Path, kept: &std::collections::HashSet<&str>) {
+    let Ok(files) = std::fs::read_dir(dir.join("pictures")) else {
+        return;
+    };
+    for file in files.flatten() {
+        let path = file.path();
+        let wanted = path
+            .file_stem()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| kept.contains(name));
+        if !wanted {
+            let _ = std::fs::remove_file(path);
+        }
+    }
 }
 
 pub struct Loaded<T> {

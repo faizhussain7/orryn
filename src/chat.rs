@@ -1,7 +1,9 @@
 use crate::agent::{AgentStep, Progress, Request, StepKind, StepStatus, Turn, Wake};
+use crate::background;
 use crate::genui::UiBlock;
 use crate::llm::ChatMsg;
-use crate::state::{ChatSession, OrrynState, SavedMessage, SharedState};
+use crate::reader;
+use crate::state::{ChatSession, OrrynState, SavedMessage, SharedState, read_picture};
 use crate::tools;
 use crate::web;
 
@@ -17,6 +19,8 @@ pub struct Message {
     pub steps: Vec<AgentStep>,
     pub steps_open: bool,
     pub blocks: Vec<UiBlock>,
+    pub interrupted: bool,
+    pub resumes: u8,
 }
 
 pub const INTERRUPTED: &str =
@@ -57,17 +61,24 @@ impl Chat {
         self.messages = session
             .messages
             .into_iter()
-            .zip(1..)
-            .map(|(m, id)| Message {
-                id,
+            .map(|m| Message {
+                id: m.id,
                 user: m.user,
-                body: m.body,
+                interrupted: m.unfinished.is_some(),
+                resumes: m.unfinished.unwrap_or(0),
+                body: if m.unfinished.is_some() && m.body.is_empty() {
+                    INTERRUPTED.into()
+                } else {
+                    m.body
+                },
                 time: m.time,
                 model_tag: m.model_tag,
                 speed_tag: m.speed_tag,
+                blocks: restore_pictures(m.blocks),
                 ..Message::default()
             })
             .collect();
+        let last_id = self.messages.iter().map(|m| m.id).max().unwrap_or(0);
         if let Some(time) = self
             .messages
             .last()
@@ -75,13 +86,70 @@ impl Chat {
             .map(|m| m.time.clone())
         {
             self.messages.push(Message {
-                id: self.messages.len() as u64 + 1,
+                id: last_id + 1,
                 body: INTERRUPTED.into(),
                 time,
                 ..Message::default()
             });
         }
-        self.next_id = self.messages.len() as u64 + 1;
+        self.next_id = self.messages.iter().map(|m| m.id).max().unwrap_or(0) + 1;
+        self.reconnect();
+    }
+
+    fn reconnect(&mut self) {
+        let Some((reply_id, turn)) = background::find(&self.session_id) else {
+            return;
+        };
+        if let Some(message) = self.messages.iter_mut().find(|m| m.id == reply_id) {
+            message.streaming = true;
+            message.interrupted = false;
+            self.turn = Some((reply_id, turn));
+        }
+    }
+
+    pub fn resumable(&self) -> bool {
+        self.turn.is_none()
+            && self
+                .messages
+                .last()
+                .is_some_and(|m| m.interrupted && m.resumes == 0)
+    }
+
+    pub fn resume(&mut self, state: &SharedState, wake: Wake) -> bool {
+        if self.pending() || !self.messages.last().is_some_and(|m| m.interrupted) {
+            return false;
+        }
+        let Some(at) = self.messages.iter().rposition(|m| m.user) else {
+            return false;
+        };
+        let prompt = self.messages[at].body.clone();
+        if tools::parse_slash_tool(&prompt).is_some() {
+            return false;
+        }
+        let Some(mut reply) = self.messages.pop() else {
+            return false;
+        };
+        let history = self.history();
+        if reply.body == INTERRUPTED {
+            reply.body.clear();
+        }
+        let mut request = self.request(prompt, history, state);
+        request.device_tools = false;
+        request.partial = reply.body.clone();
+        request.reply = reply.id;
+        reply.streaming = true;
+        reply.interrupted = false;
+        reply.resumes = reply.resumes.saturating_add(1);
+        reply.steps = vec![AgentStep::running(
+            StepKind::Model,
+            "Continuing the reply…",
+            reply.model_tag.clone(),
+        )];
+        let reply_id = reply.id;
+        self.messages.push(reply);
+        self.persist(state);
+        self.turn = Some((reply_id, Turn::start(request, state.clone(), wake)));
+        true
     }
 
     pub fn new_session(&mut self, state: &SharedState) {
@@ -128,7 +196,6 @@ impl Chat {
         let messages = self
             .messages
             .iter()
-            .filter(|m| !m.streaming || !m.body.is_empty())
             .map(|m| SavedMessage {
                 id: m.id,
                 user: m.user,
@@ -136,6 +203,8 @@ impl Chat {
                 time: m.time.clone(),
                 model_tag: m.model_tag.clone(),
                 speed_tag: m.speed_tag.clone(),
+                blocks: m.blocks.clone(),
+                unfinished: (m.streaming || m.interrupted).then_some(m.resumes),
             })
             .collect();
         state.write().upsert_session(ChatSession {
@@ -162,43 +231,16 @@ impl Chat {
             ..Message::default()
         });
         let history = self.history();
+        let mut request = self.request(prompt.clone(), history, state);
+        if request.slash_tool.is_none() {
+            request.attachment = self.attachment.take();
+        }
+        let model_name = active_model_name(&state.read());
 
-        let (model_name, web_on, device_tools, cards, memory_context, memory_count) = {
-            let g = state.read();
-            let facts: Vec<&str> = if g.settings.use_memory {
-                g.memories.iter().map(|m| m.text.as_str()).collect()
-            } else {
-                Vec::new()
-            };
-            (
-                active_model_name(&g),
-                g.settings.web_search,
-                g.settings.use_tools,
-                g.settings.show_cards,
-                facts.join("\n"),
-                facts.len(),
-            )
-        };
-        let slash_tool = tools::parse_slash_tool(&prompt);
-        let wants_image = web_on && slash_tool.is_none() && web::wants_image(&prompt);
-        let image = wants_image.then(|| self.image_subject()).flatten();
-        let do_web =
-            (web_on && web::should_auto_search(&prompt) && slash_tool.is_none() && image.is_none())
-                || prompt.to_ascii_lowercase().starts_with("/web ");
-        let attachment = if slash_tool.is_none() {
-            self.attachment.take()
-        } else {
-            None
-        };
-
-        let first_step = if let Some(tool) = &slash_tool {
+        let first_step = if let Some(tool) = &request.slash_tool {
             AgentStep::running(StepKind::Tool, tool.step_label(), None)
-        } else if do_web {
-            AgentStep::running(
-                StepKind::Web,
-                "Searching web…",
-                Some(web::normalize_query(&prompt)),
-            )
+        } else if request.web.is_some() {
+            AgentStep::running(StepKind::Web, "Searching web…", request.web.clone())
         } else {
             AgentStep::running(
                 StepKind::Model,
@@ -214,25 +256,76 @@ impl Chat {
             time,
             model_tag: model_name,
             streaming: true,
+            resumes: u8::from(request.attachment.is_some()),
             steps: vec![first_step],
             ..Message::default()
         });
         self.persist(state);
 
-        let request = Request {
+        request.reply = reply_id;
+        self.turn = Some((reply_id, Turn::start(request, state.clone(), wake)));
+        true
+    }
+
+    fn request(&self, prompt: String, history: Vec<ChatMsg>, state: &SharedState) -> Request {
+        let (web_on, device_tools, cards, memory_context, memory_count) = {
+            let g = state.read();
+            let facts: Vec<&str> = if g.settings.use_memory {
+                g.memories.iter().map(|m| m.text.as_str()).collect()
+            } else {
+                Vec::new()
+            };
+            (
+                g.settings.web_search,
+                g.settings.use_tools,
+                g.settings.show_cards,
+                facts.join("\n"),
+                facts.len(),
+            )
+        };
+        let slash_tool = tools::parse_slash_tool(&prompt);
+        let wants_image = web_on && slash_tool.is_none() && web::wants_image(&prompt);
+        let image = wants_image.then(|| self.image_subject()).flatten();
+        let links = if web_on && slash_tool.is_none() {
+            reader::urls_in(&prompt)
+        } else {
+            Vec::new()
+        };
+        let do_web = (web_on
+            && web::should_auto_search(&prompt)
+            && slash_tool.is_none()
+            && image.is_none()
+            && links.is_empty())
+            || prompt.to_ascii_lowercase().starts_with("/web ");
+        let search_query = do_web.then(|| web::contextual_query(&prompt, self.previous_question()));
+        Request {
             prompt,
             history,
             memory_context,
             memory_count,
             slash_tool,
-            web: do_web,
+            web: search_query,
+            web_enabled: web_on,
+            links,
             device_tools,
             cards,
             image,
-            attachment,
-        };
-        self.turn = Some((reply_id, Turn::start(request, state.clone(), wake)));
-        true
+            attachment: None,
+            session: self.session_id.clone(),
+            reply: 0,
+            partial: String::new(),
+        }
+    }
+
+    fn previous_question(&self) -> Option<&str> {
+        self.messages
+            .iter()
+            .rev()
+            .filter(|m| m.user)
+            .skip(1)
+            .take(4)
+            .map(|m| m.body.as_str())
+            .find(|body| !web::subject_terms(body).is_empty())
     }
 
     fn image_subject(&self) -> Option<String> {
@@ -262,6 +355,7 @@ impl Chat {
     fn history(&self) -> Vec<ChatMsg> {
         self.messages
             .iter()
+            .filter(|m| m.user || (!m.body.trim().is_empty() && m.body != INTERRUPTED))
             .map(|m| {
                 if m.user {
                     ChatMsg::User(m.body.clone())
@@ -329,6 +423,21 @@ impl Chat {
     }
 }
 
+fn restore_pictures(mut blocks: Vec<UiBlock>) -> Vec<UiBlock> {
+    blocks.retain_mut(|block| {
+        let UiBlock::Gallery { items, .. } = block else {
+            return true;
+        };
+        items.retain_mut(|picture| {
+            read_picture(&picture.id)
+                .map(|bytes| picture.bytes = bytes)
+                .is_some()
+        });
+        !items.is_empty()
+    });
+    blocks
+}
+
 fn apply(message: &mut Message, progress: Progress, stream: bool) {
     if !progress.steps.is_empty() {
         message.steps = progress.steps;
@@ -367,6 +476,30 @@ fn apply(message: &mut Message, progress: Progress, stream: bool) {
             }
         }
     }
+}
+
+pub fn checkpoint(state: &SharedState, session: &str, id: u64, progress: Progress) {
+    state.write().amend_reply(session, id, |saved| {
+        let mut message = Message {
+            body: saved.body.clone(),
+            blocks: saved.blocks.clone(),
+            model_tag: saved.model_tag.clone(),
+            speed_tag: saved.speed_tag.clone(),
+            ..Message::default()
+        };
+        let done = progress.finished.is_some();
+        apply(&mut message, progress, true);
+        if done {
+            saved.unfinished = None;
+            if message.body.is_empty() && message.blocks.is_empty() {
+                message.body = "Generation stopped.".into();
+            }
+        }
+        saved.body = message.body;
+        saved.blocks = message.blocks;
+        saved.model_tag = message.model_tag;
+        saved.speed_tag = message.speed_tag;
+    });
 }
 
 fn short_model_name(label: &str) -> String {
@@ -439,17 +572,22 @@ mod tests {
     }
 
     #[test]
-    fn a_reply_lost_when_the_app_closed_can_be_retried() {
+    fn a_reply_lost_when_the_app_closed_can_be_continued() {
         let state = state();
         let mut chat = Chat::restore(&state);
         chat.send("still waiting", &state, Arc::new(|| {}));
+        finish(&mut chat, &state);
+        let reply = chat.messages[1].id;
+        state.write().amend_reply(&chat.session_id, reply, |saved| {
+            saved.body = "half".into();
+            saved.unfinished = Some(0);
+        });
 
         let mut reopened = Chat::restore(&state);
-        assert_eq!(reopened.messages.len(), 2);
-        assert_eq!(reopened.messages[1].body, INTERRUPTED);
-        assert!(reopened.regenerate(&state, Arc::new(|| {})));
+        assert!(reopened.resumable());
+        assert!(reopened.resume(&state, Arc::new(|| {})));
         finish(&mut reopened, &state);
         assert_eq!(reopened.messages.len(), 2);
-        assert_ne!(reopened.messages[1].body, INTERRUPTED);
+        assert!(!reopened.resumable());
     }
 }

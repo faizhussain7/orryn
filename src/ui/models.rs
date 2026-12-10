@@ -1,5 +1,5 @@
 use rune::{El, ScrollSpec, Tx, col, el, icon, row};
-use rune_kit::{Kit, Skeleton, Spinner, TextInput};
+use rune_kit::{Kit, Markdown, Skeleton, Spinner, TextInput};
 
 use super::theme::{
     Kind, Pal, button, chip, display, divider, icon_button, label, panel, pill, section_title,
@@ -248,80 +248,88 @@ fn card(app: &App, pal: &Pal, model: &ModelInfo, width: f32) -> El {
     let mut specs = vec![model.size_label.clone(), model.quant.clone()];
     specs.extend(facts.and_then(|f| f.context_length).map(context_name));
     if facts.and_then(|f| f.tool_calling) == Some(true) {
-        specs.push("tool calling".into());
+        specs.push("tools".into());
     }
+    let mut popularity = Vec::new();
     let downloads = facts.map_or(model.downloads, |f| f.downloads);
     if downloads > 0 {
-        specs.push(format!("{} downloads", compact_count(downloads)));
+        popularity.push(format!("{} downloads", compact_count(downloads)));
     }
     let likes = facts.map_or(model.likes, |f| f.likes);
     if likes > 0 {
-        specs.push(format!("{} likes", compact_count(likes)));
+        popularity.push(format!("{} likes", compact_count(likes)));
     }
-    let mut chips = row().w_full().gap(10.0).flex_wrap();
+    let mut chips = row().w_full().gap(6.0).flex_wrap();
     for spec in specs.into_iter().filter(|s| !s.is_empty()) {
-        chips = chips.child(label(spec, 11.5, pal.muted).shrink());
+        chips = chips.child(chip(spec, pal.secondary, pal.raised).shrink());
     }
+
+    let status = status_of(app, model);
+    let mut head = row()
+        .key(format!("{key}-open"))
+        .role("button")
+        .label(format!("Details for {}", model.name))
+        .focusable(true)
+        .w_full()
+        .gap(12.0)
+        .center_y()
+        .on_press(move |app: &mut App, tx: &mut Tx| {
+            if !app.frozen {
+                let wake = app.wake();
+                app.library.load_variants(&inspect, &app.state, wake);
+            }
+            app.sheet = Some(Sheet::Model(Box::new(inspect.clone())));
+            tx.request_poll();
+        })
+        .child(maker_logo(app, pal, &model.repo, 42.0))
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(3.0)
+                .child(
+                    strong(
+                        model.name.split(" · ").next().unwrap_or(&model.name),
+                        15.0,
+                        pal.text,
+                    )
+                    .w_full()
+                    .truncate(),
+                )
+                .child(
+                    label(credit.join(" · "), 12.0, pal.muted)
+                        .w_full()
+                        .truncate(),
+                ),
+        );
+    if status != ModelStatus::Downloaded {
+        head = head.child(state_chip(app, pal, model));
+    }
+
+    let action = actions(app, pal, model, width - 36.0, &key);
+    let foot = if status == ModelStatus::Downloading {
+        action
+    } else {
+        row()
+            .w_full()
+            .gap(10.0)
+            .center_y()
+            .child(
+                label(popularity.join(" · "), 11.5, pal.muted)
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .truncate(),
+            )
+            .child(action.shrink())
+    };
 
     panel(pal)
         .key(key.clone())
         .shrink()
-        .child(
-            row()
-                .key(format!("{key}-open"))
-                .role("button")
-                .label(format!("Details for {}", model.name))
-                .focusable(true)
-                .w_full()
-                .gap(12.0)
-                .items_start()
-                .on_press(move |app: &mut App| {
-                    if !app.frozen {
-                        let wake = app.wake();
-                        app.library.load_variants(&inspect, &app.state, wake);
-                    }
-                    app.sheet = Some(Sheet::Model(Box::new(inspect.clone())));
-                })
-                .child(maker_logo(app, pal, &model.repo, 44.0))
-                .child(
-                    col()
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .gap(4.0)
-                        .child(
-                            strong(
-                                model.name.split(" · ").next().unwrap_or(&model.name),
-                                14.0,
-                                pal.text,
-                            )
-                            .w_full()
-                            .truncate(),
-                        )
-                        .child(
-                            label(credit.join(" · "), 12.0, pal.secondary)
-                                .w_full()
-                                .truncate(),
-                        )
-                        .child(chips),
-                ),
-        )
-        .child(
-            row()
-                .w_full()
-                .gap(8.0)
-                .center_y()
-                .child(col().grow(1.0).min_w(0.0).child(actions(
-                    app,
-                    pal,
-                    model,
-                    width - 36.0,
-                    &key,
-                )))
-                .children(
-                    (status_of(app, model) != ModelStatus::Downloaded)
-                        .then(|| state_chip(app, pal, model)),
-                ),
-        )
+        .gap(12.0)
+        .child(head)
+        .child(chips)
+        .child(foot)
 }
 
 fn device_hero(pal: &Pal, device: &crate::device::DeviceProfile) -> El {
@@ -375,7 +383,12 @@ pub fn view(app: &App, pal: &Pal, kit: &Kit, layout: Layout) -> El {
         )
     };
 
-    let mut page = col().w(width).gap(10.0).py(14.0).shrink();
+    let mut page = col()
+        .w(width)
+        .gap(10.0)
+        .pt(14.0 + layout.under_bar)
+        .pb(14.0 + layout.over_dock)
+        .shrink();
     if layout.wide {
         page = page.child(display("Models", 28.0, pal.text));
     }
@@ -695,25 +708,33 @@ fn fact_rows(pal: &Pal, repo: &str, facts: &RepoFacts) -> El {
     table
 }
 
-pub fn detail(app: &App, pal: &Pal, model: &ModelInfo) -> El {
-    let params = model
-        .params_b
-        .map_or_else(|| "—".into(), |p| format!("{p:.1}B"));
+pub fn detail(app: &App, pal: &Pal, kit: &Kit, model: &ModelInfo) -> El {
+    let repo_card = app.hub.card(&model.repo);
+    let facts = repo_card.as_ref().map(|c| &c.facts);
+    let params = facts
+        .and_then(|f| f.parameters)
+        .map(|p| format!("{:.1}B", p as f64 / 1e9))
+        .or_else(|| model.params_b.map(|p| format!("{p:.1}B")))
+        .unwrap_or_else(|| "—".into());
+    let context = facts
+        .and_then(|f| f.context_length)
+        .map_or_else(|| "—".into(), |c| format!("{}k", c / 1024));
     let tile = |name: &str, value: String| {
         col()
             .grow(1.0)
             .min_w(0.0)
-            .padding(10.0)
+            .px(12.0)
+            .py(10.0)
             .gap(3.0)
-            .radius(10.0)
-            .fill(pal.raised)
+            .radius(14.0)
+            .fill(pal.card)
             .child(label(name, 11.0, pal.muted))
-            .child(strong(value, 14.0, pal.text).truncate())
+            .child(strong(value, 15.0, pal.text).truncate())
     };
 
     let mut body = col()
         .w_full()
-        .gap(10.0)
+        .gap(12.0)
         .child(
             row()
                 .w_full()
@@ -721,45 +742,106 @@ pub fn detail(app: &App, pal: &Pal, model: &ModelInfo) -> El {
                 .center_y()
                 .child(maker_logo(app, pal, &model.repo, 52.0))
                 .child(
-                    label(model.repo.clone(), 11.5, pal.muted)
+                    col()
                         .grow(1.0)
                         .min_w(0.0)
-                        .wrap()
-                        .selectable(true),
+                        .gap(6.0)
+                        .child(
+                            label(model.repo.clone(), 12.0, pal.secondary)
+                                .w_full()
+                                .wrap()
+                                .selectable(true),
+                        )
+                        .child(row().child(state_chip(app, pal, model))),
                 ),
         )
-        .child(row().child(state_chip(app, pal, model)))
-        .child(
-            label(model.description.clone(), 12.5, pal.secondary)
-                .w_full()
-                .wrap(),
-        )
-        .child(
-            row()
-                .w_full()
-                .gap(8.0)
-                .child(tile("Size", model.size_label.clone()))
-                .child(tile("Params", params))
-                .child(tile("Quant", model.quant.clone())),
-        )
-        .child(
-            label(format!("File: {}", model.filename), 11.5, pal.muted)
-                .w_full()
-                .wrap(),
-        )
-        .child(actions(app, pal, model, 400.0, "detail"));
-    if let Some(repo_card) = app.hub.card(&model.repo) {
-        body = body
-            .child(divider(pal))
-            .child(fact_rows(pal, &model.repo, &repo_card.facts));
+        .child(actions(app, pal, model, 360.0, "detail"));
+
+    let popularity = [
+        ("Downloads", facts.map_or(model.downloads, |f| f.downloads)),
+        ("Likes", facts.map_or(model.likes, |f| f.likes)),
+    ];
+    let mut stats = row().w_full().gap(8.0);
+    for (name, count) in popularity {
+        stats = stats.child(tile(name, compact_count(count)));
     }
-    let page = format!("https://huggingface.co/{}", model.repo);
+    if let Some(updated) = facts.and_then(|f| f.updated.as_deref()) {
+        stats = stats.child(tile("Updated", month(updated)));
+    }
+    body = body.child(stats).child(
+        row()
+            .w_full()
+            .gap(8.0)
+            .child(tile("Size", model.size_label.clone()))
+            .child(tile("Params", params))
+            .child(tile("Context", context))
+            .child(tile("Quant", model.quant.clone())),
+    );
+
+    if let Some(facts) = facts.filter(|f| !f.tags.is_empty()) {
+        let mut tags = row().w_full().gap(6.0).flex_wrap();
+        for tag in &facts.tags {
+            tags = tags.child(chip(tag.clone(), pal.secondary, pal.raised).shrink());
+        }
+        body = body.child(tags);
+    }
+    if !model.description.is_empty() {
+        body = body.child(
+            label(model.description.clone(), 13.0, pal.secondary)
+                .w_full()
+                .wrap(),
+        );
+    }
+
+    match app.hub.readme(&model.repo) {
+        Some(readme) if !readme.is_empty() => {
+            let id = format!("readme-{}", model.repo);
+            let open = app.checked.contains(&id);
+            let long = readme.chars().count() > 900;
+            let mut shown: String = if open || !long {
+                readme.to_string()
+            } else {
+                readme.chars().take(900).collect::<String>() + "…"
+            };
+            if shown.matches("```").count() % 2 == 1 {
+                shown.push_str("\n```");
+            }
+            body = body.child(section_title(pal, "Model card")).child(
+                col().key("readme").w_full().child(
+                    Markdown::new(shown)
+                        .on_link_tx(|app: &mut App, url, tx| {
+                            app.card_action(crate::genui::GenUiAction::OpenUrl(url.to_string()), tx)
+                        })
+                        .build(kit),
+                ),
+            );
+            if long {
+                let title = if open { "Show less" } else { "Read more" };
+                body = body.child(
+                    button(pal, "readme-more", title, Kind::Secondary)
+                        .w_full()
+                        .on_press(move |app: &mut App| {
+                            if !app.checked.remove(&id) {
+                                app.checked.insert(id.clone());
+                            }
+                        }),
+                );
+            }
+        }
+        Some(_) => {}
+        None => body = body.child(label("Loading the model card…", 12.0, pal.muted)),
+    }
+
+    if let Some(facts) = facts {
+        body = body
+            .child(section_title(pal, "Details"))
+            .child(fact_rows(pal, &model.repo, facts));
+    }
     body = body.child(
-        button(pal, "detail-page", "Open on Hugging Face", Kind::Ghost).on_press(
-            move |app: &mut App, tx: &mut Tx| {
-                app.card_action(crate::genui::GenUiAction::OpenUrl(page.clone()), tx)
-            },
-        ),
+        label(format!("File: {}", model.filename), 11.5, pal.muted)
+            .w_full()
+            .wrap()
+            .selectable(true),
     );
 
     if app.library.variants_repo.as_deref() == Some(model.repo.as_str()) {
@@ -781,14 +863,17 @@ pub fn detail(app: &App, pal: &Pal, model: &ModelInfo) -> El {
                     .focusable(true)
                     .w_full()
                     .shrink()
-                    .padding(9.0)
+                    .min_h(48.0)
+                    .px(14.0)
                     .gap(8.0)
-                    .radius(9.0)
+                    .radius(14.0)
                     .center_y()
-                    .border(1.0, if on { pal.accent } else { pal.border })
+                    .fill(if on { pal.accent_soft } else { pal.card })
                     .hover(pal.raised)
-                    .child(label(info.quant.clone(), 12.5, pal.text).grow(1.0))
-                    .child(label(info.size_label.clone(), 11.5, pal.muted))
+                    .press_fill(pal.raised)
+                    .press_scale(0.98)
+                    .child(label(info.quant.clone(), 13.0, pal.text).grow(1.0))
+                    .child(label(info.size_label.clone(), 12.0, pal.muted))
                     .child(state_chip(app, pal, &info))
                     .on_press(move |app: &mut App| {
                         app.sheet = Some(Sheet::Model(Box::new(info.clone())))
@@ -796,7 +881,15 @@ pub fn detail(app: &App, pal: &Pal, model: &ModelInfo) -> El {
             );
         }
     }
-    body
+
+    let page = format!("https://huggingface.co/{}", model.repo);
+    body.child(
+        button(pal, "detail-page", "Open on Hugging Face", Kind::Ghost)
+            .w_full()
+            .on_press(move |app: &mut App, tx: &mut Tx| {
+                app.card_action(crate::genui::GenUiAction::OpenUrl(page.clone()), tx)
+            }),
+    )
 }
 
 pub fn confirm_delete(pal: &Pal, model: &ModelInfo) -> El {

@@ -5,7 +5,7 @@ use crate::device::human_bytes;
 use crate::genui::{MetricItem, NativeAction, ProgressItem, UiBlock};
 use crate::state::SharedState;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum DevicePerm {
     Notifications,
     Contacts,
@@ -150,6 +150,9 @@ pub fn open_url(url: &str) -> Result<String, String> {
     }
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
+        if crate::browser::spawn(trimmed) {
+            return Ok("Opened link".into());
+        }
         open::that_detached(trimmed)
             .map(|()| "Opened link".into())
             .map_err(|e| e.to_string())
@@ -375,6 +378,58 @@ pub const TOOL_REGISTRY: &[ToolSpec] = &[
         description: "Read saved facts from the encrypted Memory Vault",
     },
 ];
+
+pub fn wants_device(prompt: &str) -> bool {
+    const CUES: &[&str] = &[
+        "permission",
+        "contact",
+        "calendar",
+        "event",
+        "meeting",
+        "schedule",
+        "location",
+        "where am",
+        "map",
+        "direction",
+        "navigate",
+        "photo",
+        "gallery",
+        "bluetooth",
+        "sensor",
+        "battery",
+        "storage",
+        "device",
+        "my phone",
+        "sim",
+        "carrier",
+        "network",
+        "hardware",
+        "ram",
+        "remind",
+        "reminder",
+        "notify",
+        "clipboard",
+        "paste",
+        "copied",
+        "remember",
+        "memory",
+        "memories",
+    ];
+    let lower = prompt.to_ascii_lowercase();
+    let words: Vec<&str> = lower
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect();
+    CUES.iter().any(|cue| {
+        let cue: Vec<&str> = cue.split(' ').collect();
+        words.windows(cue.len()).any(|window| {
+            window
+                .iter()
+                .zip(&cue)
+                .all(|(w, c)| w == c || w.strip_suffix('s') == Some(*c))
+        })
+    })
+}
 
 pub fn openai_tool_schemas() -> Vec<Value> {
     let perms = check_all_permissions();

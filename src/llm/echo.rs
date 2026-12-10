@@ -17,7 +17,7 @@ impl EchoEngine {
                 "{name} is still downloading. As soon as it finishes, Orryn will activate it automatically so you can chat offline."
             )
         } else {
-            "No local model is downloaded yet. Tap the model pill at the top or open Models to download a compact GGUF (such as Qwen2.5-1.5B or Qwen2.5-3B).".into()
+            "No local model is downloaded yet. Tap the model pill at the top or open Models and download one marked Runs well.".into()
         };
         Self {
             label: "No model loaded".into(),

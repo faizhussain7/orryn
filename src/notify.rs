@@ -68,6 +68,13 @@ fn outcome(title: String, body: String) {
     }
 }
 
+#[cfg(not(target_os = "android"))]
+pub fn reply_ready() {
+    if !MOBILE && !rune_notify::app_focused() {
+        post(&alert_id(), "Reply ready", "Open Orryn to read it.");
+    }
+}
+
 pub fn model_ready(model_name: &str, detail: &str) {
     outcome(format!("{model_name} ready"), detail.to_string());
 }
