@@ -280,7 +280,7 @@ impl Chat {
             (
                 g.settings.web_search,
                 g.settings.use_tools,
-                g.settings.show_cards,
+                g.settings.show_cards && g.settings.interactive_cards,
                 facts.join("\n"),
                 facts.len(),
             )
@@ -307,7 +307,6 @@ impl Chat {
             memory_count,
             slash_tool,
             web: search_query,
-            web_enabled: web_on,
             links,
             device_tools,
             cards,

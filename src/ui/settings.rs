@@ -100,6 +100,14 @@ fn assistant(app: &App, pal: &Pal, kit: &Kit, settings: &AppSettings) -> El {
         .child(switch_line(
             pal,
             kit,
+            "Interactive cards",
+            "Sends card instructions so the model can build live cards",
+            settings.interactive_cards,
+            |s| s.interactive_cards = !s.interactive_cards,
+        ))
+        .child(switch_line(
+            pal,
+            kit,
             "Thinking",
             "Reasoning models think before answering. Slower",
             settings.think,
