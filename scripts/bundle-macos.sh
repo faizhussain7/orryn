@@ -41,4 +41,15 @@ cat >"$APP/Contents/Info.plist" <<PLIST
 PLIST
 
 codesign --force --deep --sign - "$APP"
+
+STAGE="$ROOT/dist/dmg"
+DMG="$ROOT/dist/Orryn-$VERSION-macos-$(uname -m).dmg"
+rm -rf "$STAGE" "$DMG"
+mkdir -p "$STAGE"
+ditto "$APP" "$STAGE/Orryn.app"
+cp LICENSE NOTICE THIRD_PARTY_NOTICES.md "$STAGE/"
+ln -s /Applications "$STAGE/Applications"
+hdiutil create -quiet -volname Orryn -srcfolder "$STAGE" -format UDZO "$DMG"
+rm -rf "$STAGE"
 echo "Built $APP"
+echo "Built $DMG"
