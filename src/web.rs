@@ -1,7 +1,10 @@
+use chrono::Datelike;
 use std::io::Read;
 use std::sync::Arc;
 
 use serde::Deserialize;
+
+use crate::net::Failure;
 
 const MAX_IMAGE_BYTES: u64 = 4 << 20;
 const IMAGE_WORDS: &[&str] = &[
@@ -77,15 +80,7 @@ pub fn find_image(subject: &str) -> Option<WebImage> {
 }
 
 fn agent() -> ureq::Agent {
-    ureq::AgentBuilder::new()
-        .timeout_connect(std::time::Duration::from_secs(6))
-        .timeout_read(std::time::Duration::from_secs(10))
-        .user_agent(concat!(
-            "Orryn/",
-            env!("CARGO_PKG_VERSION"),
-            " (offline assistant app)"
-        ))
-        .build()
+    crate::net::builder(6, 10).build()
 }
 
 #[derive(Debug, Clone)]
@@ -145,6 +140,9 @@ pub fn should_auto_search(prompt: &str) -> bool {
     if p.starts_with("/web ") {
         return true;
     }
+    if p.starts_with('/') {
+        return false;
+    }
     let words: Vec<&str> = p
         .split(|c: char| !c.is_alphanumeric())
         .filter(|w| !w.is_empty())
@@ -189,14 +187,13 @@ pub fn should_auto_search(prompt: &str) -> bool {
     const WEB: &[&str] = &[
         "latest",
         "news",
+        "today",
         "price",
         "weather",
         "score",
         "who won",
         "release date",
         "version",
-        "2026",
-        "2025",
         "stock",
         "bitcoin",
         "exchange rate",
@@ -206,7 +203,37 @@ pub fn should_auto_search(prompt: &str) -> bool {
         "online",
         "web search",
     ];
-    WEB.iter().any(|c| mentions(&words, c))
+    let year = chrono::Local::now().year();
+    let dated = [year - 1, year, year + 1]
+        .iter()
+        .any(|y| words.contains(&y.to_string().as_str()));
+    if dated || WEB.iter().any(|c| mentions(&words, c)) {
+        return true;
+    }
+    const MAKE: &[&str] = &[
+        "write",
+        "rewrite",
+        "draft",
+        "translate",
+        "summarise",
+        "summarize",
+        "fix",
+        "code",
+        "poem",
+        "story",
+        "email",
+        "brainstorm",
+        "calculate",
+        "solve",
+    ];
+    if MAKE.iter().any(|c| mentions(&words, c)) {
+        return false;
+    }
+    const ASK: &[&str] = &[
+        "who", "what", "when", "where", "why", "how", "which", "is", "are", "does", "did", "can",
+        "tell", "explain", "compare", "find",
+    ];
+    words.len() >= 3 && (p.ends_with('?') || words.first().is_some_and(|w| ASK.contains(w)))
 }
 
 pub fn normalize_query(prompt: &str) -> String {
@@ -227,19 +254,26 @@ pub fn normalize_query(prompt: &str) -> String {
     trimmed.chars().take(140).collect()
 }
 
-pub fn search_web(query: &str, max_results: usize) -> Vec<WebResult> {
+pub fn search_web(query: &str, max_results: usize) -> Result<Vec<WebResult>, Failure> {
     let clean = normalize_query(query);
     if clean.is_empty() {
-        return Vec::new();
+        return Ok(Vec::new());
     }
 
-    let agent = ureq::AgentBuilder::new()
-        .timeout_connect(std::time::Duration::from_secs(6))
-        .timeout_read(std::time::Duration::from_secs(10))
+    let agent = crate::net::builder(6, 10)
+        .timeout(std::time::Duration::from_secs(12))
         .user_agent("Mozilla/5.0 (Linux; Android 15) Orryn/0.5")
         .build();
 
-    let mut out = search_ddg_html(&agent, &clean, max_results);
+    let mut problem = None;
+    let mut out = match search_ddg_html(&agent, &clean, max_results) {
+        Ok(found) => found,
+        Err(Failure::Offline) => return Err(Failure::Offline),
+        Err(failure) => {
+            problem = Some(failure);
+            Vec::new()
+        }
+    };
     if out.len() < 2 {
         for item in search_ddg_instant(&agent, &clean) {
             if !out.iter().any(|r| r.url == item.url) {
@@ -256,7 +290,10 @@ pub fn search_web(query: &str, max_results: usize) -> Vec<WebResult> {
         out.push(wiki);
     }
     out.truncate(max_results);
-    out
+    match problem {
+        Some(failure) if out.is_empty() => Err(failure),
+        _ => Ok(out),
+    }
 }
 
 pub fn format_web_context(results: &[WebResult]) -> String {
@@ -280,15 +317,15 @@ pub fn format_web_context(results: &[WebResult]) -> String {
     out
 }
 
-fn search_ddg_html(agent: &ureq::Agent, query: &str, max_results: usize) -> Vec<WebResult> {
+fn search_ddg_html(
+    agent: &ureq::Agent,
+    query: &str,
+    max_results: usize,
+) -> Result<Vec<WebResult>, Failure> {
     let encoded = url_encode(query);
     let url = format!("https://html.duckduckgo.com/html/?q={encoded}");
-    let Ok(resp) = agent.get(&url).call() else {
-        return Vec::new();
-    };
-    let Ok(html) = resp.into_string() else {
-        return Vec::new();
-    };
+    let resp = agent.get(&url).call().map_err(Failure::from)?;
+    let html = resp.into_string().map_err(|_| Failure::Timeout)?;
 
     let mut out = Vec::new();
     let mut cursor = 0usize;
@@ -327,7 +364,7 @@ fn search_ddg_html(agent: &ureq::Agent, query: &str, max_results: usize) -> Vec<
         }
         cursor = body_start + close_rel + 4;
     }
-    out
+    Ok(out)
 }
 
 fn search_ddg_instant(agent: &ureq::Agent, query: &str) -> Vec<WebResult> {
@@ -534,6 +571,8 @@ mod tests {
         assert!(should_auto_search("exchange rates today"));
         assert!(!should_auto_search("show my latest messages"));
         assert!(!should_auto_search("set a reminder about the news"));
-        assert!(!should_auto_search("explain inversion of control"));
+        assert!(should_auto_search("explain inversion of control"));
+        assert!(!should_auto_search("write a poem about rain"));
+        assert!(!should_auto_search("again check"));
     }
 }

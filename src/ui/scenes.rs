@@ -91,6 +91,7 @@ fn sample_facts(app: &mut App) {
             updated: Some("2024-11-01".into()),
             languages: vec!["en".into()],
             task: Some("text-generation".into()),
+            tool_calling: Some(false),
         },
     );
 }

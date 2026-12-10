@@ -6,12 +6,13 @@ use std::time::{Duration, Instant};
 use parking_lot::Mutex;
 
 use crate::genui::UiBlock;
-use crate::llm::{self, ChatMsg, GenerationStats, ResponseFormat};
+use crate::llm::{self, ChatMsg, GenerationStats};
 use crate::state::SharedState;
 use crate::tools::{self, ToolCall};
 use crate::web;
 
 const MAX_TOOL_ROUNDS: usize = 5;
+const FORMAT_HINT: &str = "When it helps, compare with a Markdown table, give steps as a numbered list and to-dos as '- [ ]' lines.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StepKind {
@@ -75,7 +76,7 @@ pub struct Request {
     pub slash_tool: Option<ToolCall>,
     pub web: bool,
     pub device_tools: bool,
-    pub structured_cards: bool,
+    pub cards: bool,
     pub image: Option<String>,
     pub attachment: Option<(String, String)>,
 }
@@ -145,7 +146,7 @@ impl Worker {
             slash_tool,
             web: do_web,
             device_tools,
-            structured_cards,
+            cards,
             image,
             attachment,
         } = request;
@@ -207,6 +208,9 @@ impl Worker {
         if self.cancelled() {
             return None;
         }
+        if cards {
+            append(&mut context, FORMAT_HINT);
+        }
 
         let load_start = Instant::now();
         self.publish(|p| {
@@ -221,7 +225,7 @@ impl Worker {
         let engine = llm::build_engine(&self.state);
         let load_ms = load_start.elapsed().as_millis() as u64;
         let label = engine.label().to_string();
-        let schemas = if device_tools && engine.ready() && !untrusted {
+        let schemas = if device_tools && engine.supports_tools() && !untrusted {
             tools::openai_tool_schemas()
         } else {
             Vec::new()
@@ -255,11 +259,6 @@ impl Worker {
             }
             let last_round = force_synthesis || round + 1 == MAX_TOOL_ROUNDS;
             let allow_tools = !schemas.is_empty() && !last_round;
-            let format = if structured_cards && !allow_tools {
-                ResponseFormat::StructuredA2ui
-            } else {
-                ResponseFormat::Markdown
-            };
 
             self.publish(|p| {
                 p.text.clear();
@@ -282,7 +281,6 @@ impl Worker {
                 &messages,
                 if allow_tools { &schemas } else { &[] },
                 &context,
-                format,
                 &self.turn.cancel,
                 &mut |chunk| {
                     chunks += 1;
@@ -485,14 +483,18 @@ impl Worker {
                 Some(query.clone()),
             ));
         });
-        let results = web::search_web(&query, 4);
+        let found = web::search_web(&query, 4);
         let elapsed = start.elapsed().as_millis() as u64;
+        let problem = found.as_ref().err().copied();
+        let results = found.unwrap_or_default();
         self.publish(|p| {
             p.step(StepKind::Web, |s| {
                 s.elapsed_ms = Some(elapsed);
-                if results.is_empty() {
+                s.status = StepStatus::Failed;
+                if let Some(problem) = problem {
+                    s.label = format!("Web search failed: {problem}");
+                } else if results.is_empty() {
                     s.label = "Web search returned no sources".into();
-                    s.status = StepStatus::Failed;
                 } else {
                     s.label = format!("Found {} web sources", results.len());
                     s.status = StepStatus::Done;
@@ -502,6 +504,14 @@ impl Worker {
                 p.blocks.push(UiBlock::from_web_results(&query, &results));
             }
         });
+        if let Some(problem) = problem {
+            append(
+                context,
+                &format!(
+                    "A web search failed ({problem}). Answer from what you know and say it may be out of date."
+                ),
+            );
+        }
         if results.is_empty() {
             return false;
         }

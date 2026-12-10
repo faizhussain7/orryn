@@ -23,18 +23,18 @@ impl DeviceProfile {
         let (free_disk_bytes, total_disk_bytes) = disk_space_best().unwrap_or((8 * GB, 64 * GB));
         let arch = std::env::consts::ARCH.to_string();
 
-        let max_model_bytes = (ram_bytes / 3)
+        let max_model_bytes = (limit_of(ram_bytes).saturating_sub(600 * MB) / 11 * 10)
             .min(free_disk_bytes.saturating_mul(7) / 10)
             .max(120 * MB);
 
-        let max_params_b = if ram_tier_gb >= 12 {
-            9.0
-        } else if ram_tier_gb >= 8 {
-            3.5
-        } else if ram_tier_gb >= 6 {
-            1.8
-        } else {
-            0.8
+        let max_params_b = match ram_tier_gb {
+            32.. if !PHONE => 16.0,
+            16.. if !PHONE => 9.0,
+            12.. => 3.5,
+            8.. if PHONE => 2.0,
+            8.. => 4.0,
+            6.. => 1.5,
+            _ => 0.8,
         };
 
         Self {
@@ -64,6 +64,14 @@ impl DeviceProfile {
         }
     }
 
+    pub fn memory_limit(&self) -> u64 {
+        limit_of(self.ram_bytes)
+    }
+
+    pub fn memory_comfort(&self) -> u64 {
+        self.ram_bytes / 100 * if PHONE { 38 } else { 55 }
+    }
+
     pub fn summary(&self) -> String {
         format!(
             "{} · {} GB RAM · {} free · ≤{}",
@@ -88,6 +96,11 @@ impl DeviceProfile {
 
 const MB: u64 = 1024 * 1024;
 const GB: u64 = 1024 * MB;
+const PHONE: bool = cfg!(any(target_os = "android", target_os = "ios"));
+
+fn limit_of(ram_bytes: u64) -> u64 {
+    ram_bytes / 100 * if PHONE { 50 } else { 75 }
+}
 
 fn snap_ram_tier_gb(bytes: u64) -> u64 {
     let gib = bytes as f64 / (GB as f64);

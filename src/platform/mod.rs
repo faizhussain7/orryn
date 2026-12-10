@@ -54,6 +54,16 @@ pub mod intents {
         call::<bool>("shareText", json!({ "text": text, "subject": subject })).map(|_| ())
     }
 
+    #[cfg(target_os = "android")]
+    pub fn open_system(screen: &str) -> bool {
+        call("openSystem", json!({ "screen": screen })).unwrap_or(false)
+    }
+
+    #[cfg(target_os = "android")]
+    pub fn system_bars(dark: bool) {
+        let _ = call::<bool>("systemBars", json!({ "dark": dark }));
+    }
+
     pub fn open_maps(query: &str) -> Result<bool, String> {
         call("openMaps", json!({ "query": query }))
     }
@@ -195,5 +205,18 @@ pub mod keystore {
 
     pub fn unwrap(wrapped_hex: &str) -> Result<String, String> {
         call("keystoreUnwrap", json!({ "value": wrapped_hex }))
+    }
+}
+
+#[cfg(target_os = "android")]
+pub mod notices {
+    use super::*;
+
+    pub fn post(args: Value) {
+        let _ = call::<bool>("notify", args);
+    }
+
+    pub fn cancel(id: &str) {
+        let _ = call::<bool>("notifyCancel", json!({ "id": id }));
     }
 }

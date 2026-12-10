@@ -94,6 +94,8 @@ public final class OrrynBridge {
                 return start(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
                         Uri.fromParts("package", app.getPackageName(), null)));
             case "openUrl": return openUrl(args.getString("url"));
+            case "openSystem": return openSystem(args.getString("screen"));
+            case "systemBars": return OrrynBars.set(activity.get(), args.getBoolean("dark"));
             case "openMaps":
                 return start(new Intent(Intent.ACTION_VIEW,
                         Uri.parse("geo:0,0?q=" + Uri.encode(args.getString("query")))));
@@ -112,6 +114,8 @@ public final class OrrynBridge {
                         .put("model", Build.MODEL);
             case "filesDir": return app.getFilesDir().getAbsolutePath();
             case "clipboardText": return clipboardText();
+            case "notify": return OrrynNotices.post(app, args);
+            case "notifyCancel": return OrrynNotices.cancel(app, args.getString("id"));
             case "listPhotos": return OrrynReports.listPhotos(app, args.getInt("limit"));
             case "bluetoothInfo": return OrrynReports.bluetoothInfo(app);
             case "phoneInfo": return OrrynReports.phoneInfo(app);
@@ -198,6 +202,26 @@ public final class OrrynBridge {
             return true;
         } catch (android.content.ActivityNotFoundException e) {
             return false;
+        }
+    }
+
+    private static boolean openSystem(String screen) {
+        switch (screen) {
+            case "notifications":
+                return start(new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                        .putExtra(Settings.EXTRA_APP_PACKAGE, app.getPackageName()));
+            case "battery":
+                return start(new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));
+            case "internet":
+                return start(new Intent(Build.VERSION.SDK_INT >= 29
+                        ? Settings.Panel.ACTION_INTERNET_CONNECTIVITY
+                        : Settings.ACTION_WIRELESS_SETTINGS));
+            case "storage":
+                return start(new Intent(Settings.ACTION_INTERNAL_STORAGE_SETTINGS));
+            case "display":
+                return start(new Intent(Settings.ACTION_DISPLAY_SETTINGS));
+            default:
+                return false;
         }
     }
 

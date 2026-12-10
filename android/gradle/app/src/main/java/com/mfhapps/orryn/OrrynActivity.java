@@ -18,6 +18,14 @@ public final class OrrynActivity extends RuneActivity {
     }
 
     @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus) {
+            OrrynBars.apply(this);
+        }
+    }
+
+    @Override
     protected void onDestroy() {
         OrrynBridge.clearActivity(this);
         super.onDestroy();

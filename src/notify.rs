@@ -1,12 +1,27 @@
 use std::sync::atomic::{AtomicU32, Ordering};
 
+#[cfg(not(target_os = "android"))]
 use rune_notify::Notification;
 
 const DOWNLOAD_ID: &str = "orryn-download";
 const MOBILE: bool = cfg!(any(target_os = "android", target_os = "ios"));
 
-fn post(id: &str, title: impl Into<String>, body: impl Into<String>) {
+#[cfg(target_os = "android")]
+fn send(id: &str, title: String, body: String, progress: Option<i32>) {
+    let mut args = serde_json::json!({ "id": id, "title": title, "body": body });
+    if let Some(percent) = progress {
+        args["progress"] = percent.into();
+    }
+    crate::platform::notices::post(args);
+}
+
+#[cfg(not(target_os = "android"))]
+fn send(id: &str, title: String, body: String, _progress: Option<i32>) {
     rune_notify::post(&Notification::new(id, title).body(body));
+}
+
+fn post(id: &str, title: impl Into<String>, body: impl Into<String>) {
+    send(id, title.into(), body.into(), None);
 }
 
 fn alert_id() -> String {
@@ -24,15 +39,25 @@ pub fn download_progress(model_name: &str, pct: u32, indeterminate: bool, detail
     if !MOBILE || LAST.swap(step, Ordering::Relaxed) == step {
         return;
     }
-    let progress = if indeterminate {
-        detail.to_string()
+    let percent = if indeterminate {
+        -1
     } else {
-        format!("{}% · {detail}", pct.min(100))
+        pct.min(100) as i32
     };
-    post(DOWNLOAD_ID, format!("Downloading {model_name}"), progress);
+    send(
+        DOWNLOAD_ID,
+        format!("Downloading {model_name}"),
+        detail.to_string(),
+        Some(percent),
+    );
 }
 
 pub fn clear_progress() {
+    #[cfg(target_os = "android")]
+    {
+        crate::platform::notices::cancel(DOWNLOAD_ID);
+    }
+    #[cfg(not(target_os = "android"))]
     rune_notify::remove(&[DOWNLOAD_ID]);
 }
 

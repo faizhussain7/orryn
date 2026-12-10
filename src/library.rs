@@ -34,6 +34,7 @@ struct Download {
     downloaded: Arc<AtomicU64>,
     total: Arc<AtomicU64>,
     cancel: Arc<AtomicBool>,
+    waiting: Arc<AtomicBool>,
     started: Instant,
     last_report: Instant,
 }
@@ -49,6 +50,7 @@ pub struct Library {
     pub variants_repo: Option<String>,
     pub variants: Vec<ModelVariant>,
     pub variants_loading: bool,
+    pub variants_error: Option<String>,
     pub status: String,
     pub synced_once: bool,
     download: Option<Download>,
@@ -70,6 +72,7 @@ impl Default for Library {
             variants_repo: None,
             variants: Vec::new(),
             variants_loading: false,
+            variants_error: None,
             status: String::new(),
             synced_once: false,
             download: None,
@@ -166,6 +169,7 @@ impl Library {
         self.variants_repo = Some(repo.clone());
         self.variants.clear();
         self.variants_loading = true;
+        self.variants_error = None;
         let tx = self.tx.clone();
         spawn("orryn-variants", move || {
             let result = fetch_repo_variants(&repo, &base, &device);
@@ -188,6 +192,7 @@ impl Library {
             downloaded: Arc::default(),
             total: Arc::default(),
             cancel: Arc::default(),
+            waiting: Arc::default(),
             started: Instant::now(),
             last_report: Instant::now(),
         };
@@ -216,8 +221,9 @@ impl Library {
             download.cancel.clone(),
         );
         let tx = self.tx.clone();
+        let waiting = download.waiting.clone();
         spawn("orryn-dl", move || {
-            let result = download_model(&info, downloaded, total, cancel).map(|_| ());
+            let result = download_model(&info, downloaded, total, cancel, &waiting).map(|_| ());
             let _ = tx.send(Event::Downloaded {
                 id: info.id,
                 result,
@@ -315,16 +321,20 @@ impl Library {
                     Err(err) if replace => {
                         let mut guard = state.write();
                         guard.catalog_loading = false;
-                        guard.catalog_error = Some(err.clone());
-                        self.status = format!("Offline · {err}");
+                        guard.catalog_error = Some(err);
+                        self.synced_once = false;
+                        self.status = "Showing saved list".into();
                     }
-                    Err(_) => {}
+                    Err(err) => self.status = format!("Couldn't load more · {err}"),
                 }
             }
             Event::Variants { repo, result } => {
                 if self.variants_repo.as_ref() == Some(&repo) {
                     self.variants_loading = false;
-                    self.variants = result.unwrap_or_default();
+                    match result {
+                        Ok(variants) => self.variants = variants,
+                        Err(err) => self.variants_error = Some(err),
+                    }
                 }
             }
             Event::Downloaded { id, result } => self.finish_download(id, result, state),
@@ -391,10 +401,13 @@ impl Library {
         let done = download.downloaded.load(Ordering::Relaxed);
         let total = download.total.load(Ordering::Relaxed);
         let speed = (done as f64 / download.started.elapsed().as_secs_f64().max(0.2)) as u64;
-        state.write().downloads.insert(
-            download.info.id.clone(),
-            progress(&download.info.id, done, total, speed),
-        );
+        let waiting = download.waiting.load(Ordering::Relaxed);
+        let mut current = progress(&download.info.id, done, total, speed);
+        current.waiting = waiting;
+        state
+            .write()
+            .downloads
+            .insert(download.info.id.clone(), current);
 
         if download.last_report.elapsed() >= Duration::from_millis(450) {
             download.last_report = Instant::now();
@@ -404,7 +417,9 @@ impl Library {
             } else {
                 String::new()
             };
-            let detail = if total == 0 {
+            let detail = if waiting {
+                "Waiting for connection".to_string()
+            } else if total == 0 {
                 format!("{}{rate}", human_bytes(done))
             } else {
                 format!("{} / {}{rate}", human_bytes(done), human_bytes(total))
@@ -424,5 +439,6 @@ fn progress(id: &ModelId, downloaded: u64, total: u64, speed_bps: u64) -> Downlo
         error: None,
         speed_bps,
         cancelled: false,
+        waiting: false,
     }
 }

@@ -31,6 +31,8 @@ pub struct RepoFacts {
     pub updated: Option<String>,
     pub languages: Vec<String>,
     pub task: Option<String>,
+    #[serde(default)]
+    pub tool_calling: Option<bool>,
 }
 
 #[derive(Debug, Clone)]
@@ -104,11 +106,7 @@ fn start(shared: Arc<Shared>, wake: Wake) -> Sender<String> {
 }
 
 fn work(shared: &Shared, receiver: &Mutex<Receiver<String>>, wake: &Wake) {
-    let agent = ureq::AgentBuilder::new()
-        .timeout_connect(Duration::from_secs(6))
-        .timeout_read(Duration::from_secs(12))
-        .user_agent(concat!("Orryn/", env!("CARGO_PKG_VERSION")))
-        .build();
+    let agent = crate::net::builder(6, 12).build();
     let dir = crate::paths::app_root().join("hub");
     let _ = std::fs::create_dir_all(&dir);
     loop {
@@ -264,6 +262,9 @@ fn parse_facts(repo: &str, json: &Value) -> RepoFacts {
         updated: text(&json["lastModified"]).map(|at| at.chars().take(10).collect()),
         languages: list(&card["language"]),
         task: text(&json["pipeline_tag"]),
+        tool_calling: json["gguf"]["chat_template"]
+            .as_str()
+            .map(super::template_calls_tools),
     }
 }
 

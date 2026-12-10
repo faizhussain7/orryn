@@ -1,9 +1,10 @@
 use rune::{El, ScrollSpec, Tx, col, row};
 use rune_kit::{Kit, SwipeAction, SwipeRow, TextInput};
 
-use super::logo::logo;
+use super::logo::mark;
 use super::theme::{Kind, Pal, button, display, icon_button, label, pill};
 use super::{App, COLUMN, Layout, icons};
+use crate::state::OrrynState;
 
 const QUICK_FACTS: [&str; 4] = [
     "Keep answers concise and structured",
@@ -30,6 +31,39 @@ fn add(app: &mut App, fact: &str, tx: &mut Tx) {
         }
         Err(err) => app.say(format!("Not saved: {err}"), tx),
     }
+}
+
+fn suggestions(state: &OrrynState) -> Vec<String> {
+    const OPENERS: [&str; 9] = [
+        "i am ",
+        "i'm ",
+        "i like ",
+        "i love ",
+        "i prefer ",
+        "i work ",
+        "i use ",
+        "my ",
+        "call me ",
+    ];
+    let saved = |fact: &str| state.memories.iter().any(|m| m.text == fact);
+    let said = state
+        .sessions
+        .iter()
+        .flat_map(|session| session.messages.iter().rev())
+        .filter(|message| message.user)
+        .flat_map(|message| message.body.split(['.', '\n', '!', '?']))
+        .map(str::trim)
+        .filter(|line| {
+            let lower = line.to_ascii_lowercase();
+            (8..=90).contains(&line.len()) && OPENERS.iter().any(|o| lower.starts_with(o))
+        });
+    let mut list: Vec<String> = Vec::new();
+    for fact in said.chain(QUICK_FACTS) {
+        if list.len() < 4 && !saved(fact) && !list.iter().any(|f| f == fact) {
+            list.push(fact.to_string());
+        }
+    }
+    list
 }
 
 fn rounded(child: El) -> El {
@@ -69,7 +103,7 @@ pub fn view(app: &App, pal: &Pal, kit: &Kit, layout: Layout) -> El {
             .w_full()
             .items_center()
             .gap(8.0)
-            .child(logo(pal, "memory-logo", 56.0, false))
+            .child(mark(pal, "memory-mark", 48.0, false))
             .child(display(title, 22.0, pal.text))
             .child(label(
                 "Used in replies while Memory is on.",
@@ -108,13 +142,10 @@ pub fn view(app: &App, pal: &Pal, kit: &Kit, layout: Layout) -> El {
 
     let state = app.state.read();
     let mut quick = row().w_full().gap(6.0).flex_wrap();
-    let unsaved = QUICK_FACTS
-        .into_iter()
-        .filter(|f| !state.memories.iter().any(|m| m.text == *f));
-    for (index, fact) in unsaved.enumerate() {
+    for (index, fact) in suggestions(&state).into_iter().enumerate() {
         quick = quick.child(
-            pill(pal, format!("quick-{index}"), fact, false)
-                .on_press(move |app: &mut App, tx: &mut Tx| add(app, fact, tx)),
+            pill(pal, format!("quick-{index}"), fact.clone(), false)
+                .on_press(move |app: &mut App, tx: &mut Tx| add(app, &fact, tx)),
         );
     }
     page = page.child(quick);

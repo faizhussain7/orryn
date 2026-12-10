@@ -46,16 +46,34 @@ static INK: Icon = Icon {
 </svg>"#,
 };
 
+static MARK: Icon = Icon {
+    name: "o-mark",
+    view: 24.0,
+    body: r#"<g fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+<path d="M4.5 15.8V5.5a1.5 1.5 0 0 1 1.5-1.5h13a.8.8 0 0 1 .55 1.35L5.4 19.5a.8.8 0 0 0 .55 1.35H18a1.5 1.5 0 0 0 1.5-1.5v-8.8"/>
+<path d="M8.5 12.2V8.8a1 1 0 0 1 1-1h6"/>
+<path d="M9.5 17h5a1 1 0 0 0 1-1v-4.2"/>
+</g>"#,
+};
+
+fn framed(key: &str, size: f32, glyph: El, busy: bool) -> El {
+    let frame = el().key(key).size(size, size).shrink().child(glyph);
+    if busy {
+        frame.looping(LoopSpec::opacity(1.1, 0.0, 0.3, 1.0))
+    } else {
+        frame
+    }
+}
+
+pub fn mark(pal: &Pal, key: &str, size: f32, busy: bool) -> El {
+    framed(key, size, icon(&MARK, size).color(pal.accent), busy)
+}
+
 pub fn logo(pal: &Pal, key: &str, size: f32, busy: bool) -> El {
     let glyph = if pal.dark {
         icon(&FULL, size)
     } else {
         icon(&INK, size).color(pal.accent)
     };
-    let mark = el().key(key).size(size, size).shrink().child(glyph);
-    if busy {
-        mark.looping(LoopSpec::opacity(1.1, 0.0, 0.3, 1.0))
-    } else {
-        mark
-    }
+    framed(key, size, glyph, busy)
 }

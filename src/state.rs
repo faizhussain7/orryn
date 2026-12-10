@@ -15,6 +15,8 @@ use crate::storage;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppSettings {
     pub dark_mode: bool,
+    #[serde(default)]
+    pub follow_system: bool,
     pub haptics: bool,
     pub stream_replies: bool,
     pub notify_on_model_ready: bool,
@@ -23,22 +25,36 @@ pub struct AppSettings {
     pub catalog_filter: String,
     #[serde(default)]
     pub web_search: bool,
+    #[serde(default = "enabled")]
+    pub use_memory: bool,
+    #[serde(default = "enabled")]
+    pub use_tools: bool,
+    #[serde(default = "enabled")]
+    pub show_cards: bool,
+}
+
+fn enabled() -> bool {
+    true
 }
 
 fn default_filter() -> String {
-    "phone".into()
+    "compatible".into()
 }
 
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
             dark_mode: true,
+            follow_system: false,
             haptics: true,
             stream_replies: true,
             notify_on_model_ready: true,
             active_model: None,
             catalog_filter: default_filter(),
             web_search: false,
+            use_memory: true,
+            use_tools: true,
+            show_cards: true,
         }
     }
 }
@@ -47,8 +63,8 @@ impl AppSettings {
     pub fn filter(&self) -> CatalogFilter {
         match self.catalog_filter.as_str() {
             "all" => CatalogFilter::All,
-            "compatible" => CatalogFilter::Compatible,
-            _ => CatalogFilter::PhoneFriendly,
+            "smooth" => CatalogFilter::PhoneFriendly,
+            _ => CatalogFilter::Compatible,
         }
     }
 
@@ -56,7 +72,7 @@ impl AppSettings {
         self.catalog_filter = match filter {
             CatalogFilter::All => "all",
             CatalogFilter::Compatible => "compatible",
-            CatalogFilter::PhoneFriendly => "phone",
+            CatalogFilter::PhoneFriendly => "smooth",
         }
         .into();
     }
@@ -123,7 +139,8 @@ impl OrrynState {
             crate::models::sanitize_model(m, &device);
         }
         cached.retain(|m| {
-            is_runnable_gguf(&m.filename) && (m.recommended || m.compatible || m.downloads == 0)
+            crate::models::local_path(m).exists()
+                || is_runnable_gguf(&m.filename) && (m.compatible || m.downloads == 0)
         });
 
         let key = VaultKey::load_or_create();

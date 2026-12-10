@@ -33,12 +33,6 @@ pub enum ChatMsg {
     },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ResponseFormat {
-    Markdown,
-    StructuredA2ui,
-}
-
 #[derive(Debug, Clone)]
 pub struct GenerationStats {
     pub model_name: String,
@@ -49,12 +43,14 @@ pub struct GenerationStats {
 pub trait InferenceEngine: Send + Sync {
     fn label(&self) -> &str;
     fn ready(&self) -> bool;
+    fn supports_tools(&self) -> bool {
+        false
+    }
     fn generate_stream(
         &self,
         messages: &[ChatMsg],
         tools: &[Value],
         memory_context: &str,
-        format: ResponseFormat,
         cancel: &AtomicBool,
         on_chunk: &mut dyn FnMut(&str),
     ) -> Result<GenerationStats, String>;
