@@ -101,7 +101,9 @@ Details and limits are in [SECURITY.md](SECURITY.md).
 
 ## Get started
 
-**[Download Orryn](https://github.com/faizhussain7/orryn/releases)** for Android 12 or later (64-bit ARM) or 64-bit Windows. These are early builds, and the desktop one is not code signed.
+**[Download Orryn](https://github.com/faizhussain7/orryn/releases)** for Android 12 or later (64-bit ARM), Apple silicon Macs or 64-bit Windows. These are early builds, and the desktop ones are not signed with a developer certificate.
+
+The Mac app is not notarized yet, so macOS blocks it the first time. Drag Orryn to Applications, open it once and choose **Done**, then go to **System Settings > Privacy & Security** and click **Open Anyway**.
 
 To build from source instead, you need [rustup](https://rustup.rs) (the toolchain is pinned in [rust-toolchain.toml](rust-toolchain.toml)) and CMake for llama.cpp.
 
@@ -148,7 +150,7 @@ Only `arm64-v8a` is built.
 <details>
 <summary><b>The built-in browser</b></summary>
 
-It lives in [browser/](browser/) and is built on the [Servo](https://servo.org) engine. It is a separate crate with a long first build. `scripts/bundle-macos.sh` and `scripts/package-android-libs.sh` include it unless `ORRYN_SKIP_BROWSER=1` is set. For `cargo run`, build it once into the same folder:
+It uses the web engine already on your system: Android WebView, WKWebView on macOS and WebView2 on Windows. The Android version is part of the app. The desktop version is a small crate in [browser/](browser/), which `scripts/bundle-macos.sh` includes unless `ORRYN_SKIP_BROWSER=1` is set. For `cargo run`, build it once into the same folder:
 
 ```bash
 cargo build --release --manifest-path browser/Cargo.toml --target-dir target
@@ -172,7 +174,7 @@ cargo test --no-default-features
 
 - Reply speed and quality depend on the model you pick and the device it runs on.
 - Android needs version 12 or later, and running a model needs a processor with dot-product instructions.
-- Servo does not handle every site yet. Videos on sites such as YouTube do not play, and file uploads and downloads are not supported.
+- In the macOS browser, pages cannot show their own pop-up messages.
 - The Windows build compiles but has not been tried on a Windows PC yet.
 
 ## Contributing and license

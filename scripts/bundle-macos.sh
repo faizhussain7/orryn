@@ -8,6 +8,10 @@ VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)"
 APP="$ROOT/dist/Orryn.app"
 
 TARGET="${CARGO_TARGET_DIR:-$ROOT/target}"
+export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-13.0}"
+export CFLAGS="${CFLAGS:-} -ffile-prefix-map=$HOME=/build"
+export CXXFLAGS="${CXXFLAGS:-} -ffile-prefix-map=$HOME=/build"
+export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$HOME=/build -C link-arg=$(xcrun clang --print-file-name=libclang_rt.osx.a)"
 cargo build --release --locked
 if [[ -z "${ORRYN_SKIP_BROWSER:-}" ]]; then
   cargo build --release --locked --manifest-path browser/Cargo.toml --target-dir "$TARGET"
@@ -35,6 +39,8 @@ cat >"$APP/Contents/Info.plist" <<PLIST
   <key>CFBundleVersion</key><string>$VERSION</string>
   <key>LSApplicationCategoryType</key><string>public.app-category.productivity</string>
   <key>NSHighResolutionCapable</key><true/>
+  <key>LSMinimumSystemVersion</key><string>$MACOSX_DEPLOYMENT_TARGET</string>
+  <key>NSAppTransportSecurity</key><dict><key>NSAllowsArbitraryLoadsInWebContent</key><true/></dict>
   <key>NSHumanReadableCopyright</key><string>Copyright 2026 Mohammed Faiz Hussain (MFH Apps)</string>
 </dict>
 </plist>
