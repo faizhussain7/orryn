@@ -18,7 +18,7 @@
     <img src="docs/media/preview.webp" alt="Preview of the Orryn launch film: a question typed on a phone, a reply building into a timeline, tables and charts, and the app on phone and desktop." width="860">
   </a>
   <br>
-  <a href="docs/media/orryn-launch.mp4"><b>Watch the 45 second film</b></a>
+  <a href="docs/media/orryn-launch.mp4"><b>Watch the 52 second film</b></a>
 </p>
 
 ## Replies that take shape
