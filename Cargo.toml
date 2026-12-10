@@ -27,7 +27,7 @@ rune-notify = { git = "https://github.com/anomalyco/rune", rev = "befa88921d40e1
 rune-kit = { git = "https://github.com/anomalyco/rune", rev = "befa88921d40e1b4d28537675538d8006b97ad93", features = ["markdown", "mermaid", "math"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-parking_lot = "0.12"
+parking_lot = "0.13"
 ureq = { version = "2.12", default-features = false, features = ["tls"] }
 sha2 = "0.10"
 chacha20poly1305 = "0.10"
