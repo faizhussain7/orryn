@@ -91,8 +91,9 @@ One interface adapts to portrait, landscape and desktop windows, in dark or ligh
 - **A download engine** written in Rust that adds connections while they help, with a queue, pause and resume, and an optional speed limit.
 - **Replies that keep going** on Android when you leave the app.
 - **Web lookups, page reading and image search**, off until you switch Web on.
-- **Your own files**: ask Orryn to find, list or read plain text files on your phone or computer. It never changes them, and Android and macOS ask for your permission first.
-- **Device tools** on Android: status, calendar, contacts and sharing.
+- **Your device**: ask in your own words and the model picks a tool by itself. It can read battery, storage, network, location, photos, Bluetooth, clipboard, contacts and calendar, add events, show notifications and open apps. Each private source needs your permission first. Windows has no contacts or calendar access.
+- **Your files**: find and open them, read text, PDF, Word, Excel and PowerPoint files, and save new text files after you approve.
+- **The terminal**: for anything else, the model can use zsh on macOS, PowerShell on Windows or the Android shell, one step at a time. A short list of commands that only look runs straight away. Everything else waits until you read it and press **Run**.
 
 ## Privacy
 
