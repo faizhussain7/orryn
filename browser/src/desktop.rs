@@ -23,10 +23,12 @@ const WIDE_BAR: f64 = 92.0;
 const COMPACT_BAR: f64 = 64.0;
 const ICONS_KEPT: usize = 40;
 const POLL: Duration = Duration::from_millis(250);
+const GRACE: Duration = Duration::from_millis(600);
 
 pub enum Signal {
     Command(String),
     Loading(u64, bool),
+    Ready(u64, String),
     Title(u64, String),
     Popup(String),
     External(String),
@@ -45,6 +47,8 @@ struct Tab {
     url: String,
     title: String,
     loading: bool,
+    committed: bool,
+    since: Instant,
 }
 
 impl Tab {
@@ -225,6 +229,8 @@ impl Browser {
             url: url.to_string(),
             title: String::new(),
             loading: url != BLANK,
+            committed: false,
+            since: Instant::now(),
         });
         self.apply_theme();
         self.select(self.tabs.len() - 1);
@@ -325,6 +331,8 @@ impl Browser {
             tab.url = url.to_string();
             tab.title.clear();
             tab.loading = url != BLANK;
+            tab.committed = false;
+            tab.since = Instant::now();
             let _ = tab.view.load_url(url);
         }
         self.set_panel("");
@@ -599,6 +607,36 @@ impl Browser {
         self.set_panel(next);
     }
 
+    fn settle(&mut self, id: u64) {
+        let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id) else {
+            return;
+        };
+        let visited = tab.loading && !tab.blank();
+        tab.loading = false;
+        if visited {
+            let title = if tab.title.is_empty() {
+                tab.url.clone()
+            } else {
+                tab.title.clone()
+            };
+            let page = Page {
+                title,
+                url: tab.url.clone(),
+            };
+            if let Some(host) = host_name(&tab.url) {
+                let icons = self.proxy.clone();
+                let _ = tab
+                    .view
+                    .evaluate_script_with_callback(FAVICON, move |result| {
+                        let _ = icons.send_event(Signal::Icon(host.clone(), result));
+                    });
+            }
+            self.store.visit(page);
+        }
+        self.layout();
+        self.update();
+    }
+
     fn signal(&mut self, signal: Signal) {
         match signal {
             Signal::Command(message) => self.command(&message),
@@ -606,34 +644,31 @@ impl Browser {
                 let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id) else {
                     return;
                 };
-                tab.loading = started;
                 if let Ok(url) = tab.view.url()
                     && !url.is_empty()
                 {
                     tab.url = url;
                 }
-                if !started && !tab.blank() {
-                    let title = if tab.title.is_empty() {
-                        tab.url.clone()
-                    } else {
-                        tab.title.clone()
-                    };
-                    let page = Page {
-                        title,
-                        url: tab.url.clone(),
-                    };
-                    if let Some(host) = host_name(&tab.url) {
-                        let icons = self.proxy.clone();
-                        let _ = tab
-                            .view
-                            .evaluate_script_with_callback(FAVICON, move |result| {
-                                let _ = icons.send_event(Signal::Icon(host.clone(), result));
-                            });
-                    }
-                    self.store.visit(page);
+                if started {
+                    tab.loading = true;
+                    tab.committed = true;
+                    tab.since = Instant::now();
+                    self.layout();
+                    self.update();
+                } else {
+                    self.settle(id);
                 }
-                self.layout();
-                self.update();
+            }
+            Signal::Ready(id, state) => {
+                let parsed = state.contains("interactive") || state.contains("complete");
+                if parsed
+                    && self
+                        .tabs
+                        .iter()
+                        .any(|tab| tab.id == id && tab.loading && tab.committed)
+                {
+                    self.settle(id);
+                }
             }
             Signal::Title(id, title) => {
                 if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id) {
@@ -691,6 +726,22 @@ impl Browser {
         if moved {
             self.layout();
             self.update();
+        }
+        let mut stopped = Vec::new();
+        for tab in self.tabs.iter().filter(|tab| tab.loading) {
+            if tab.since.elapsed() >= GRACE && !self.native.busy(&tab.view) {
+                stopped.push(tab.id);
+            } else if tab.committed {
+                let (id, states) = (tab.id, self.proxy.clone());
+                let _ =
+                    tab.view
+                        .evaluate_script_with_callback("document.readyState", move |state| {
+                            let _ = states.send_event(Signal::Ready(id, state));
+                        });
+            }
+        }
+        for id in stopped {
+            self.settle(id);
         }
     }
 }

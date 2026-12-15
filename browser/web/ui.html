@@ -18,8 +18,8 @@ img { display: block; }
 
 #bar { flex: none; position: relative; background: var(--bg); border-bottom: 1px solid var(--line); }
 #progress { position: absolute; left: 0; top: 0; height: 2px; width: 0; background: var(--accent); }
-body.loading #progress { animation: load 2.4s ease-out infinite; }
-@keyframes load { from { width: 4%; } to { width: 96%; } }
+body.loading #progress { animation: load 8s cubic-bezier(.1,.7,.2,1) forwards; }
+@keyframes load { from { width: 4%; } to { width: 90%; } }
 #strip { height: 36px; display: flex; align-items: flex-end; padding: 0 8px; }
 .tab { flex: 1; max-width: 220px; min-width: 0; height: 32px; display: flex; align-items: center; border-radius: 10px 10px 0 0; margin-right: 3px; }
 .tab.on { background: var(--card); }

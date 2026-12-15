@@ -143,6 +143,10 @@ impl Native {
         }
     }
 
+    pub fn busy(&self, _: &WebView) -> bool {
+        true
+    }
+
     pub fn block(&self, _: &WebView, on: bool) {
         self.blocking.store(on, Ordering::Relaxed);
     }
