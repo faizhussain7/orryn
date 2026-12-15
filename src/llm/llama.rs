@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -344,10 +345,18 @@ pub struct LlamaEngine {
     path: PathBuf,
     tools: bool,
     think: bool,
+    page: bool,
+    budget: usize,
 }
 
 impl LlamaEngine {
-    pub fn load(path: &Path, name: &str, think: bool) -> Result<Self, String> {
+    pub fn load(
+        path: &Path,
+        name: &str,
+        think: bool,
+        page: bool,
+        budget: usize,
+    ) -> Result<Self, String> {
         if !path.exists() {
             return Err(format!("Missing model file: {}", path.display()));
         }
@@ -362,6 +371,8 @@ impl LlamaEngine {
             path: path.to_path_buf(),
             tools,
             think,
+            page,
+            budget,
         })
     }
 
@@ -697,6 +708,10 @@ impl InferenceEngine for LlamaEngine {
             on_chunk("<think>\n");
             emitted_any = true;
         }
+        let mut thinking = thought_opened && !opening.contains("</think>");
+        let mut thought = 0usize;
+        let mut thought_tail = String::new();
+        let mut closing: VecDeque<LlamaToken> = VecDeque::new();
         let started = Instant::now();
 
         loop {
@@ -706,7 +721,11 @@ impl InferenceEngine for LlamaEngine {
                 break;
             }
             let last_idx = batch.n_tokens() - 1;
-            let token = sampler.sample(ctx, last_idx);
+            let ctx = rt.ctx.as_mut().ok_or("Inference context missing")?;
+            let token = match closing.pop_front() {
+                Some(token) => token,
+                None => sampler.sample(ctx, last_idx),
+            };
 
             if vocab.is_eog(token) {
                 finished = true;
@@ -719,6 +738,23 @@ impl InferenceEngine for LlamaEngine {
                 if THOUGHT_TOKENS.iter().any(|m| m.as_bytes() == &marker[..]) {
                     piece = marker;
                 }
+            }
+            if thinking {
+                thought += 1;
+                thought_tail.push_str(&String::from_utf8_lossy(&piece));
+                if thought_tail.contains("</think>") {
+                    thinking = false;
+                } else if self.budget > 0 && thought == self.budget {
+                    closing = vocab.tokenize(b"\n</think>\n\n", false, true).into();
+                }
+                let keep = thought_tail.len().saturating_sub(16);
+                if let Some(cut) =
+                    (keep..thought_tail.len()).find(|at| thought_tail.is_char_boundary(*at))
+                {
+                    thought_tail.drain(..cut);
+                }
+            } else if thought == 0 && piece == b"<think>" {
+                thinking = true;
             }
             pending_bytes.extend_from_slice(&piece);
 

@@ -23,6 +23,7 @@ pub struct Message {
     pub steps_open: bool,
     pub thought_open: bool,
     pub blocks: Vec<UiBlock>,
+    pub context: Option<(u32, u32)>,
     pub interrupted: bool,
     pub resumes: u8,
 }
@@ -50,6 +51,19 @@ impl Chat {
             chat.load(session);
         }
         chat
+    }
+
+    pub fn context(&self) -> Option<(u32, u32)> {
+        let used = self
+            .messages
+            .iter()
+            .rev()
+            .find_map(|m| m.context)
+            .map(|(used, _)| used)
+            .unwrap_or(0);
+        crate::llm::context()
+            .map(|(_, size)| (used.min(size), size))
+            .or_else(|| self.messages.iter().rev().find_map(|m| m.context))
     }
 
     pub fn pending(&self) -> bool {
@@ -81,6 +95,7 @@ impl Chat {
                 model_tag: m.model_tag,
                 speed_tag: m.speed_tag,
                 blocks: restore_pictures(m.blocks),
+                context: m.context,
                 ..Message::default()
             })
             .collect();
@@ -210,6 +225,7 @@ impl Chat {
                 model_tag: m.model_tag.clone(),
                 speed_tag: m.speed_tag.clone(),
                 blocks: m.blocks.clone(),
+                context: m.context,
                 unfinished: (m.streaming || m.interrupted).then_some(m.resumes),
             })
             .collect();
@@ -501,6 +517,9 @@ fn apply(message: &mut Message, progress: Progress, stream: bool) {
     if !progress.blocks.is_empty() {
         message.blocks = progress.blocks;
     }
+    if progress.context.is_some() {
+        message.context = progress.context;
+    }
     let Some(result) = progress.finished else {
         if stream {
             message.body = progress.text;
@@ -539,6 +558,7 @@ pub fn checkpoint(state: &SharedState, session: &str, id: u64, progress: Progres
         let mut message = Message {
             body: saved.body.clone(),
             blocks: saved.blocks.clone(),
+            context: saved.context,
             model_tag: saved.model_tag.clone(),
             speed_tag: saved.speed_tag.clone(),
             ..Message::default()
@@ -553,6 +573,7 @@ pub fn checkpoint(state: &SharedState, session: &str, id: u64, progress: Progres
         }
         saved.body = message.body;
         saved.blocks = message.blocks;
+        saved.context = message.context;
         saved.model_tag = message.model_tag;
         saved.speed_tag = message.speed_tag;
     });

@@ -8,6 +8,7 @@ pub mod device;
 pub mod genui;
 pub mod library;
 pub mod llm;
+pub mod meter;
 pub mod models;
 pub mod net;
 pub mod notify;
@@ -22,6 +23,7 @@ pub mod suggest;
 pub mod surface;
 #[cfg(test)]
 mod testutil;
+pub mod thinking;
 pub mod tools;
 pub mod ui;
 pub mod update;

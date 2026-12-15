@@ -1,4 +1,5 @@
 use crate::genui::{Picture, UiBlock};
+use crate::thinking::Thinking;
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -34,9 +35,11 @@ pub struct AppSettings {
     #[serde(default = "enabled")]
     pub show_cards: bool,
     #[serde(default)]
-    pub interactive_cards: bool,
+    pub thinking: Thinking,
     #[serde(default)]
-    pub think: bool,
+    pub thinking_limit: usize,
+    #[serde(default = "enabled")]
+    pub show_usage: bool,
     #[serde(default)]
     pub follow_ups: bool,
     #[serde(default = "enabled")]
@@ -77,8 +80,9 @@ impl Default for AppSettings {
             use_memory: true,
             use_tools: true,
             show_cards: true,
-            interactive_cards: false,
-            think: false,
+            thinking: Thinking::Auto,
+            thinking_limit: 0,
+            show_usage: true,
             follow_ups: false,
             check_updates: true,
             download_connections: 0,
@@ -134,6 +138,8 @@ pub struct SavedMessage {
     pub speed_tag: Option<String>,
     #[serde(default)]
     pub blocks: Vec<UiBlock>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<(u32, u32)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unfinished: Option<u8>,
 }

@@ -225,7 +225,7 @@ impl App {
             let _ = std::thread::Builder::new()
                 .name("orryn-warmup".into())
                 .spawn(move || {
-                    let _ = crate::llm::build_engine(&state);
+                    let _ = crate::llm::build_engine(&state, false, false);
                 });
         }
         app

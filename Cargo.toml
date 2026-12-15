@@ -59,6 +59,7 @@ keyring = { version = "3", features = ["apple-native"] }
 llama-cpp-2 = { version = "0.1.161", optional = true, default-features = false, features = ["metal"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_System_Performance"] }
 keyring = { version = "3", features = ["windows-native"] }
 
 [target.'cfg(any(target_os = "windows", target_os = "linux"))'.dependencies]

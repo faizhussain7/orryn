@@ -64,6 +64,7 @@ pub struct Progress {
     pub text: String,
     pub steps: Vec<AgentStep>,
     pub blocks: Vec<UiBlock>,
+    pub context: Option<(u32, u32)>,
     pub finished: Option<Option<Result<GenerationStats, String>>>,
 }
 
@@ -184,6 +185,11 @@ impl Worker {
             ..
         } = request;
         let context = system_prompt(&memory_context);
+        let think = self.state.read().settings.thinking.wanted(
+            &prompt,
+            page && crate::page::wanted(&prompt),
+            attachment.is_some(),
+        );
         let mut material = String::new();
 
         if memory_count > 0 {
@@ -274,7 +280,7 @@ impl Worker {
                 None,
             ));
         });
-        let engine = llm::build_engine(&self.state);
+        let engine = llm::build_engine(&self.state, think, page);
         let load_ms = load_start.elapsed().as_millis() as u64;
         let label = engine.label().to_string();
         let schemas = if device_tools
@@ -375,6 +381,7 @@ impl Worker {
                     {
                         let mut p = self.turn.progress.lock();
                         p.text.push_str(chunk);
+                        p.context = llm::context();
                         if chunks % 6 == 1 {
                             let secs = gen_start.elapsed().as_secs_f32().max(0.05);
                             p.step(StepKind::Generate, |s| {

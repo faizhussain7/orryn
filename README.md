@@ -85,6 +85,10 @@ One interface adapts to portrait, landscape and desktop windows, in dark or ligh
 ## Also in the box
 
 - **Offline chat** through llama.cpp once a model is downloaded.
+- **Context that follows the model**, growing with the chat up to what the model supports and the device's memory can hold.
+- **Thinking on Auto**, so reasoning models think about hard questions and answer simple ones straight away. It can also be always on, off or limited in length.
+- **Live usage in the message box**: how full the context is, with CPU and, where the system reports it, GPU.
+- **A download engine** written in Rust that adds connections while they help, with a queue, pause and resume, and an optional speed limit.
 - **Replies that keep going** on Android when you leave the app.
 - **Web lookups, page reading and image search**, off until you switch Web on.
 - **Device tools** on Android: status, calendar, contacts and sharing.
