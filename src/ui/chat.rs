@@ -635,112 +635,139 @@ fn composer(app: &App, pal: &Pal, kit: &Kit, width: f32) -> El {
             .child(icon(&icons::SEND, 18.0).color(if ready { pal.accent_fg } else { pal.muted }))
     };
 
-    let attach = (!super::MOBILE).then(|| {
-        icon_button(pal, "attach", &icons::PLUS, "Attach a file")
-            .on_press(|app: &mut App, tx: &mut Tx| app.pick_attachment(tx))
+    let attach = icon_button(pal, "attach", &icons::PLUS, "Attach a text file")
+        .on_press(|app: &mut App, tx: &mut Tx| app.pick_attachment(tx));
+
+    let create = toggle(
+        pal,
+        "create",
+        &icons::SPARK,
+        (width >= COMPACT).then(|| "Create".to_string()),
+        app.chat.create,
+    )
+    .label("Create a page, tool or game")
+    .help("Create a page, tool or game")
+    .on_press(|app: &mut App, tx: &mut Tx| {
+        app.chat.create = !app.chat.create;
+        app.tap(tx);
+        tx.focus("composer", false);
     });
 
-    let on = app.chat.create;
-    let create = icon_button(pal, "create", &icons::SPARK, "Create a page, tool or game")
-        .a11y_selected(on)
-        .fill(if on {
-            pal.accent_soft
-        } else {
-            rune::Color::TRANSPARENT
-        })
-        .on_press(|app: &mut App, tx: &mut Tx| {
-            app.chat.create = !app.chat.create;
-            app.tap(tx);
-            tx.focus("composer", false);
-        });
+    let thinking = app.state.read().settings.thinking;
+    let think = toggle(
+        pal,
+        "thinking-mode",
+        &icons::THINK,
+        Some(match thinking {
+            Thinking::Auto => "Auto".to_string(),
+            _ if width >= COMPACT => format!("Think {}", thinking.label().to_lowercase()),
+            _ => thinking.label().to_string(),
+        }),
+        thinking != Thinking::Off,
+    )
+    .label(format!("Thinking: {}", thinking.label()))
+    .help("Thinking. Auto thinks only for harder questions")
+    .on_press(|app: &mut App, tx: &mut Tx| app.flip(|s| s.thinking = s.thinking.next(), tx));
 
-    let line = row()
+    let tools = row()
         .w_full()
-        .gap(6.0)
-        .items_end()
-        .children(attach)
+        .gap(4.0)
+        .center_y()
+        .child(attach)
         .child(create)
-        .child(
-            col()
-                .grow(1.0)
-                .min_w(0.0)
-                .min_h(40.0)
-                .px(10.0)
-                .justify_center()
-                .child(field),
-        )
+        .child(think)
+        .child(el().grow(1.0))
+        .children(usage(app, pal, kit, width))
         .child(send);
 
     col()
         .w_full()
         .padding(8.0)
         .gap(4.0)
-        .radius(28.0)
+        .radius(26.0)
         .fill(pal.card.alpha(0.82))
         .backdrop_blur(22.0)
         .border(1.0, pal.border_strong.alpha(0.8))
         .shadow(10.0, 30.0, pal.shade())
-        .child(line)
-        .child(status(app, pal, kit, width))
+        .child(
+            col()
+                .w_full()
+                .min_h(38.0)
+                .px(10.0)
+                .pt(4.0)
+                .justify_center()
+                .child(field),
+        )
+        .child(tools)
 }
 
-fn status(app: &App, pal: &Pal, kit: &Kit, width: f32) -> El {
-    let (thinking, usage) = {
-        let settings = &app.state.read().settings;
-        (settings.thinking, settings.show_usage)
+const COMPACT: f32 = 460.0;
+
+fn toggle(
+    pal: &Pal,
+    key: &'static str,
+    glyph: &'static rune::Icon,
+    text: Option<String>,
+    on: bool,
+) -> El {
+    let tint = if on { pal.accent } else { pal.secondary };
+    let mut pill = row()
+        .key(key)
+        .role("button")
+        .a11y_selected(on)
+        .focusable(true)
+        .h(40.0)
+        .min_w(40.0)
+        .radius(20.0)
+        .gap(6.0)
+        .center()
+        .shrink()
+        .press_scale(0.94)
+        .child(icon(glyph, 18.0).color(tint));
+    pill = if on {
+        pill.fill(pal.accent_soft)
+    } else {
+        pill.hover(pal.raised)
     };
-    let lit = thinking != Thinking::Off;
-    let mut line = row()
-        .w_full()
-        .h(26.0)
-        .pl(6.0)
-        .pr(8.0)
-        .gap(if width < 460.0 { 10.0 } else { 14.0 })
-        .center_y()
-        .child(
-            row()
-                .key("thinking-mode")
-                .role("button")
-                .label(format!("Thinking: {}", thinking.label()))
-                .help("Auto thinks only for harder questions")
-                .focusable(true)
-                .h(26.0)
-                .px(10.0)
-                .radius(13.0)
-                .center_y()
-                .shrink()
-                .fill(if lit {
-                    pal.accent_soft
-                } else {
-                    pal.raised.alpha(0.55)
-                })
-                .hover_brightness(1.1)
-                .press_scale(0.95)
-                .on_press(|app: &mut App, tx: &mut Tx| {
-                    app.flip(|s| s.thinking = s.thinking.next(), tx)
-                })
-                .child(label(
-                    format!("Think {}", thinking.label().to_lowercase()),
-                    11.5,
-                    if lit { pal.accent } else { pal.muted },
-                )),
-        )
-        .child(el().grow(1.0));
-    if !usage {
-        return line;
+    match text {
+        Some(text) => pill.px(12.0).child(label(text, 12.5, tint)),
+        None => pill,
     }
+}
+
+fn usage(app: &App, pal: &Pal, kit: &Kit, width: f32) -> Option<El> {
+    if !app.state.read().settings.show_usage {
+        return None;
+    }
+    let compact = width < COMPACT;
     let reading = app.meter.reading();
-    for (name, history) in [("CPU", &reading.cpu), ("GPU", &reading.gpu)] {
-        if let Some(now) = history.back() {
-            line = line.child(meter(pal, name, history, *now, width));
+    let mut line = row()
+        .gap(if compact { 8.0 } else { 14.0 })
+        .px(if compact { 6.0 } else { 10.0 })
+        .center_y()
+        .shrink();
+    if !compact || app.chat.pending() {
+        for (name, history) in [("CPU", &reading.cpu), ("GPU", &reading.gpu)] {
+            if compact && name == "GPU" {
+                continue;
+            }
+            if let Some(now) = history.back() {
+                line = line.child(meter(pal, name, history, *now, width));
+            }
         }
     }
-    line.children(app.chat.context().map(|at| context_ring(pal, kit, at)))
+    Some(
+        line.children(
+            app.chat
+                .context()
+                .map(|at| context_ring(pal, kit, at, compact)),
+        ),
+    )
 }
 
 fn meter(pal: &Pal, name: &'static str, history: &VecDeque<u8>, now: u8, width: f32) -> El {
     const TALL: f32 = 13.0;
-    let narrow = width < 460.0;
+    let narrow = width < COMPACT;
     let skip = history
         .len()
         .saturating_sub(if narrow { 5 } else { HISTORY });
@@ -786,7 +813,7 @@ fn short_count(tokens: u32) -> String {
     }
 }
 
-fn context_ring(pal: &Pal, kit: &Kit, (used, size): (u32, u32)) -> El {
+fn context_ring(pal: &Pal, kit: &Kit, (used, size): (u32, u32), compact: bool) -> El {
     let share = used as f32 / size.max(1) as f32;
     let mut tint = kit.clone();
     tint.c.icon_muted = if share > 0.9 { pal.danger } else { pal.accent };
@@ -796,28 +823,36 @@ fn context_ring(pal: &Pal, kit: &Kit, (used, size): (u32, u32)) -> El {
         .label(format!("Context: {used} of {size} tokens used"))
         .help("How much of the chat the model can hold is in use")
         .focusable(true)
-        .h(26.0)
+        .h(40.0)
+        .min_w(if compact { 28.0 } else { 0.0 })
         .gap(6.0)
-        .center_y()
+        .center()
         .shrink()
         .on_press(move |app: &mut App, tx: &mut Tx| {
+            let reading = app.meter.reading();
+            let mut busy = String::new();
+            for (name, history) in [("CPU", &reading.cpu), ("GPU", &reading.gpu)] {
+                if let Some(now) = history.back() {
+                    busy.push_str(&format!(" {name} {now}%."));
+                }
+            }
             app.say(
                 format!(
-                    "This chat uses {used} of {size} tokens ({:.0}%). When it is full, the oldest messages are left out.",
+                    "Context: {used} of {size} tokens ({:.0}%).{busy}",
                     share * 100.0
                 ),
                 tx,
             )
         })
-        .child(ProgressCircle::new(share).size(15.0).build(&tint).shrink())
-        .child(
+        .child(ProgressCircle::new(share).size(18.0).build(&tint).shrink())
+        .children((!compact).then(|| {
             label(
                 format!("{} / {}", short_count(used), short_count(size)),
                 11.0,
                 pal.secondary,
             )
-            .shrink(),
-        )
+            .shrink()
+        }))
 }
 
 fn download_strip(app: &App, pal: &Pal) -> Option<El> {
@@ -1051,7 +1086,7 @@ pub fn session_menu(app: &App, kit: &Kit, shell: El, layer: &mut Vec<El>) -> El 
                     }),
             );
     }
-    menu.build(kit, layer)
+    menu.build(kit, layer).w_full().h_full()
 }
 
 pub fn message_menu(app: &App, kit: &Kit, shell: El, layer: &mut Vec<El>) -> El {
@@ -1108,7 +1143,7 @@ pub fn message_menu(app: &App, kit: &Kit, shell: El, layer: &mut Vec<El>) -> El 
             );
         }
     }
-    menu.build(kit, layer)
+    menu.build(kit, layer).w_full().h_full()
 }
 
 pub fn switcher(app: &App, pal: &Pal) -> El {

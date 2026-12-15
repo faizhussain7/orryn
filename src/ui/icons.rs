@@ -87,7 +87,7 @@ icon!(DOWN, "o-down", r#"<path d="M7 10l5 5 5-5"/>"#);
 icon!(
     WEB,
     "o-web",
-    r#"<circle cx="12" cy="12" r="8.500"/><path d="M3.500 12h17M12 3.500c3 3 3 14 0 17M12 3.500c-3 3-3 14 0 17"/>"#
+    r#"<circle cx="12" cy="12" r="8.500"/><path d="M3.5 12h17M12 3.500c3 3 3 14 0 17M12 3.500c-3 3-3 14 0 17"/>"#
 );
 icon!(
     TOOL,
@@ -113,3 +113,8 @@ icon!(
 );
 icon!(BACK, "o-back", r#"<path d="M15 5l-7 7 7 7"/>"#);
 icon!(NEXT, "o-next", r#"<path d="M9 5l7 7-7 7"/>"#);
+icon!(
+    THINK,
+    "o-think",
+    r#"<path d="M9 17c0-2-3-3.5-3-7a6 6 0 0 1 12 0c0 3.5-3 5-3 7zM10 20.5h4"/>"#
+);
