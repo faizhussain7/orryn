@@ -17,7 +17,7 @@ use crate::device::human_bytes;
 use crate::genui::{GenUiAction, Picture, SuggestionChip, UiBlock};
 use crate::meter::HISTORY;
 use crate::reasoning;
-use crate::surface::{Part, caption_pictures, places_pictures, split};
+use crate::surface::{Part, caption_pictures, live_links, places_pictures, split};
 use crate::thinking::Thinking;
 
 fn greeting(hour: u32) -> &'static str {
@@ -284,8 +284,24 @@ fn bubble(app: &App, pal: &Pal, kit: &Kit, message: &Message, width: f32, last: 
         head = head.child(label(model.clone(), 11.5, pal.muted).truncate().min_w(0.0));
     }
     reply = reply.child(head);
-    if !message.steps.is_empty() {
-        reply = reply.child(steps(pal, kit, message, &key));
+    let card = |index: usize, block: &UiBlock| {
+        cards::block(app, pal, kit, block, &format!("{key}-b{index}"), width)
+    };
+    let direct = message.model_tag.as_deref() == Some(DIRECT);
+    let hidden = |block: &UiBlock| !direct && block.is_evidence();
+    let evidence: Vec<(usize, &UiBlock)> = message
+        .blocks
+        .iter()
+        .enumerate()
+        .filter(|(_, block)| hidden(block))
+        .collect();
+    if !message.steps.is_empty() || !evidence.is_empty() {
+        reply = reply.child(steps(pal, kit, message, &key, || {
+            evidence
+                .iter()
+                .map(|(index, block)| card(*index, block))
+                .collect()
+        }));
     }
     let mut pictures: Vec<Picture> = message
         .blocks
@@ -303,11 +319,8 @@ fn bubble(app: &App, pal: &Pal, kit: &Kit, message: &Message, width: f32, last: 
         reply = reply.child(thought(pal, message, parts.thought, parts.thinking, &key));
     }
     caption_pictures(answer, &mut pictures);
-    let card = |index: usize, block: &UiBlock| {
-        cards::block(app, pal, kit, block, &format!("{key}-b{index}"), width)
-    };
     for (index, block) in message.blocks.iter().enumerate() {
-        if !matches!(block, UiBlock::Gallery { .. } | UiBlock::Sources { .. }) {
+        if !hidden(block) && !matches!(block, UiBlock::Gallery { .. } | UiBlock::Sources { .. }) {
             reply = reply.child(card(index, block));
         }
     }
@@ -349,6 +362,12 @@ fn bubble(app: &App, pal: &Pal, kit: &Kit, message: &Message, width: f32, last: 
             }
         } else {
             reply = reply.child(markdown(kit, answer.to_string(), &format!("{key}-md")));
+        }
+    }
+
+    if !message.streaming && app.state.read().settings.show_cards {
+        for (index, link) in live_links(answer).iter().enumerate() {
+            reply = reply.child(super::pages::link(app, pal, message, index, link, width));
         }
     }
 
@@ -442,6 +461,8 @@ fn bubble(app: &App, pal: &Pal, kit: &Kit, message: &Message, width: f32, last: 
     reply
 }
 
+const DIRECT: &str = "On-device tools";
+
 fn app_touch() -> bool {
     super::MOBILE
 }
@@ -533,7 +554,13 @@ fn thought(pal: &Pal, message: &Message, text: &str, thinking: bool, key: &str) 
     block
 }
 
-fn steps(pal: &Pal, kit: &Kit, message: &Message, key: &str) -> El {
+fn steps(
+    pal: &Pal,
+    kit: &Kit,
+    message: &Message,
+    key: &str,
+    evidence: impl FnOnce() -> Vec<El>,
+) -> El {
     let id = message.id;
     let open = message.steps_open;
     let mut block = col().w_full().gap(6.0);
@@ -563,6 +590,9 @@ fn steps(pal: &Pal, kit: &Kit, message: &Message, key: &str) -> El {
             "steps"
         }
     );
+    if message.steps.is_empty() {
+        summary = "Details".into();
+    }
     if failed > 0 {
         summary.push_str(&format!(" · {failed} failed"));
     }
@@ -586,6 +616,7 @@ fn steps(pal: &Pal, kit: &Kit, message: &Message, key: &str) -> El {
         for step in &message.steps {
             block = block.child(step_line(pal, kit, step));
         }
+        block = block.children(evidence());
     }
     block
 }
@@ -666,7 +697,7 @@ fn composer(app: &App, pal: &Pal, kit: &Kit, width: f32) -> El {
         thinking != Thinking::Off,
     )
     .label(format!("Thinking: {}", thinking.label()))
-    .help("Thinking. Auto thinks only for harder questions")
+    .help("Thinking. Auto thinks when a request needs more than a quick answer")
     .on_press(|app: &mut App, tx: &mut Tx| app.flip(|s| s.thinking = s.thinking.next(), tx));
 
     let tools = row()

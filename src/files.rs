@@ -91,7 +91,7 @@ fn allowed(root: &Path, path: &Path) -> bool {
     })
 }
 
-fn resolve(root: &Path, asked: &str) -> Result<PathBuf, String> {
+fn resolve(root: &Path, asked: &str, folder: Option<bool>) -> Result<PathBuf, String> {
     let asked = asked.trim().trim_matches('"');
     let asked = asked
         .strip_prefix('~')
@@ -105,12 +105,10 @@ fn resolve(root: &Path, asked: &str) -> Result<PathBuf, String> {
                 .join(asked[9..].trim_start_matches('/'));
         }
     }
-    let path = path
-        .canonicalize()
-        .or_else(|_| named(root, asked))
-        .map_err(|_| {
-            format!("\"{asked}\" was not found, or the system does not let Orryn open it")
-        })?;
+    let path = match path.canonicalize() {
+        Ok(path) => path,
+        Err(_) => named(root, asked, folder)?,
+    };
     if allowed(root, &path) {
         Ok(path)
     } else {
@@ -118,24 +116,71 @@ fn resolve(root: &Path, asked: &str) -> Result<PathBuf, String> {
     }
 }
 
-fn named(root: &Path, asked: &str) -> std::io::Result<PathBuf> {
+fn plain(text: &str) -> String {
+    text.chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+fn near(a: &str, b: &str) -> bool {
+    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    let slack = match a.len().min(b.len()) {
+        0..=3 => 0,
+        4..=6 => 1,
+        _ => 2,
+    };
+    if a.len().abs_diff(b.len()) > slack {
+        return false;
+    }
+    if slack == 0 {
+        return a == b;
+    }
+    let mut before: Vec<usize> = (0..=b.len()).collect();
+    for (row, left) in a.iter().enumerate() {
+        let mut now = vec![row + 1];
+        for (column, right) in b.iter().enumerate() {
+            let swap = before[column] + usize::from(left != right);
+            now.push(swap.min(before[column + 1] + 1).min(now[column] + 1));
+        }
+        before = now;
+    }
+    before[b.len()] <= slack
+}
+
+fn named(root: &Path, asked: &str, folder: Option<bool>) -> Result<PathBuf, String> {
+    let missing = || format!("\"{asked}\" was not found, or the system does not let Orryn open it");
     let name = asked.rsplit(['/', '\\']).next().unwrap_or(asked);
-    let missing = || std::io::Error::from(std::io::ErrorKind::NotFound);
     if name.trim().is_empty() {
         return Err(missing());
     }
-    let found = find(name).map_err(|_| missing())?;
+    let mut found = find(name)?;
+    if let Some(folder) = folder
+        && found.iter().any(|hit| hit.folder == folder)
+    {
+        found.retain(|hit| hit.folder == folder);
+    }
     let exact = found.iter().find(|hit| {
-        hit.path
-            .rsplit('/')
-            .next()
-            .is_some_and(|last| last.to_lowercase() == name.to_lowercase())
+        let last = hit.path.rsplit('/').next().unwrap_or(&hit.path);
+        let stem = last.rsplit_once('.').map_or(last, |(stem, _)| stem);
+        [last, stem].iter().any(|last| plain(last) == plain(name))
     });
     let hit = match (exact, &found[..]) {
         (Some(hit), _) | (None, [hit]) => hit,
-        _ => return Err(missing()),
+        (None, []) => return Err(missing()),
+        (None, several) => {
+            let paths: Vec<&str> = several
+                .iter()
+                .take(6)
+                .map(|hit| hit.path.as_str())
+                .collect();
+            return Err(format!(
+                "\"{asked}\" was not found. These are close, so use one of these paths: {}",
+                paths.join(", ")
+            ));
+        }
     };
-    root.join(&hit.path).canonicalize()
+    root.join(&hit.path).canonicalize().map_err(|_| missing())
 }
 
 fn entry(root: &Path, item: &std::fs::DirEntry) -> Option<Entry> {
@@ -154,7 +199,7 @@ fn entry(root: &Path, item: &std::fs::DirEntry) -> Option<Entry> {
 
 pub fn list(asked: &str) -> Result<(String, Vec<Entry>, usize), String> {
     let root = root()?;
-    let folder = resolve(&root, asked)?;
+    let folder = resolve(&root, asked, Some(true))?;
     let mut found: Vec<Entry> = std::fs::read_dir(&folder)
         .map_err(|e| format!("Could not open that folder: {e}"))?
         .flatten()
@@ -175,6 +220,11 @@ pub fn find(query: &str) -> Result<Vec<Entry>, String> {
     std::fs::read_dir(&root).map_err(|e| format!("Could not open your files: {e}"))?;
     let query = query.to_lowercase();
     let words: Vec<&str> = query.split_whitespace().collect();
+    let parts: Vec<&str> = query
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .collect();
+    let mut similar = Vec::new();
     let started = Instant::now();
     let mut folders = VecDeque::from([root.clone()]);
     let mut found = Vec::new();
@@ -203,10 +253,22 @@ pub fn find(query: &str) -> Result<Vec<Entry>, String> {
             } else {
                 words.iter().all(|word| name.contains(word))
             };
-            if fits && let Some(hit) = entry(&root, &item) {
-                found.push(hit);
+            if fits {
+                found.extend(entry(&root, &item));
+            } else if found.is_empty()
+                && similar.len() < MAX_FOUND
+                && !parts.is_empty()
+                && parts.iter().all(|part| {
+                    name.split(|c: char| !c.is_alphanumeric())
+                        .any(|word| near(part, word))
+                })
+            {
+                similar.extend(entry(&root, &item));
             }
         }
+    }
+    if found.is_empty() {
+        found = similar;
     }
     found.sort_by_key(|hit| std::cmp::Reverse(hit.changed));
     found.truncate(MAX_FOUND);
@@ -215,7 +277,7 @@ pub fn find(query: &str) -> Result<Vec<Entry>, String> {
 
 pub fn read(asked: &str) -> Result<Text, String> {
     let root = root()?;
-    let path = resolve(&root, asked)?;
+    let path = resolve(&root, asked, Some(false))?;
     let meta = std::fs::metadata(&path).map_err(|e| format!("Could not open that file: {e}"))?;
     if !meta.is_file() {
         return Err("That is a folder. List it instead".into());
@@ -251,7 +313,7 @@ fn writable(asked: &str) -> Result<(PathBuf, String), String> {
     let root = root()?;
     let asked = asked.trim().trim_matches('"').replace('\\', "/");
     let (folder, name) = asked.rsplit_once('/').unwrap_or(("", &asked));
-    let folder = resolve(&root, folder)?;
+    let folder = resolve(&root, folder, Some(true))?;
     let bad = |c: char| c.is_control() || ":*?\"<>|".contains(c);
     if name.is_empty() || name.contains(bad) || private(name) || !folder.is_dir() {
         return Err(format!("\"{asked}\" is not a place Orryn can save to"));
@@ -283,7 +345,7 @@ pub fn open(asked: &str) -> Result<String, String> {
         "heic", "bmp", "tif", "tiff", "mp3", "m4a", "wav", "flac", "aac", "ogg", "mp4", "mov",
         "m4v", "mkv", "avi", "webm",
     ];
-    let path = resolve(&root()?, asked)?;
+    let path = resolve(&root()?, asked, None)?;
     let kind = path
         .extension()
         .map(|end| end.to_string_lossy().to_lowercase());

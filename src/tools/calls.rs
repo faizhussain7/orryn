@@ -436,6 +436,14 @@ fn parse_tool_value(val: &Value, seq: usize) -> Option<(crate::llm::ToolCallReco
                 text: text.to_string(),
             })
         }
+        "web_search" | "search_web" => {
+            let query = arg_str("query");
+            (!query.is_empty()).then_some(ToolCall::WebSearch { query })
+        }
+        "read_page" | "open_page" | "fetch_page" => {
+            let url = arg_str("url");
+            (!url.is_empty()).then_some(ToolCall::ReadPage { url })
+        }
         "run_command" => {
             let command = arg_str("command");
             (!command.is_empty()).then_some(ToolCall::RunCommand { command })

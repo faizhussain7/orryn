@@ -75,15 +75,64 @@ pub(super) const TOOLS: &[ToolSpec] = &[
     tool("open_maps", None, "Show a place or address in Maps"),
     tool("run_command", None, COMMANDS),
     tool("save_memory", None, "Remember a fact about the user"),
+    tool(
+        "web_search",
+        None,
+        "Search the public web. Only for recent facts, or public facts you are not sure about. Never for the user's own files, folders, apps or device",
+    ),
+    tool(
+        "read_page",
+        None,
+        "Read a web page from a link the user gave or web_search returned",
+    ),
 ];
 
-pub const GUIDE: &str = if cfg!(target_os = "android") {
-    "You run in Orryn on the user's Android phone, and your tools reach their files, apps and device. When a request needs them, call a tool instead of saying you cannot. For bigger tasks, take one step, look at the result, then take the next."
+pub(super) const ONLINE: &[&str] = &["web_search", "read_page"];
+
+const DEVICE: &str = if cfg!(target_os = "android") {
+    "Android phone"
 } else if cfg!(target_os = "windows") {
-    "You run in Orryn on the user's Windows PC, and your tools reach their files, apps and device. When a request needs them, call a tool instead of saying you cannot. For bigger tasks, take one step, look at the result, then take the next."
+    "Windows PC"
 } else {
-    "You run in Orryn on the user's Mac, and your tools reach their files, apps and device. When a request needs them, call a tool instead of saying you cannot. For bigger tasks, take one step, look at the result, then take the next."
+    "Mac"
 };
+
+const SHAPES: &str = r#"
+
+Shape each reply to fit the request. Give short questions a short plain answer. When a layout makes the answer clearer, use a Markdown table, a ```mermaid diagram or a ```ui block. A ui block has one element per line, with children indented two spaces:
+```ui
+card "Title"
+  row
+    stat "Label" "Value"
+    progress "Label" 60
+  chart "Title"
+    Name: 40
+  step "Title" "Detail"
+  check "Task"
+  link "Name" https://address
+  button "Label" > message to send next
+```
+Pick only the elements that suit the answer, and fill them with real values."#;
+
+pub fn guide(device: bool, web: bool, shapes: bool) -> String {
+    let mut guide = format!("You run in Orryn on the user's {DEVICE}.");
+    if device {
+        guide.push_str(" Your tools reach their files, apps and device. When a request needs them, call a tool instead of saying you cannot, even if an earlier reply said so. For bigger tasks, take one step, look at the result, then take the next.");
+    }
+    if web {
+        guide.push_str(" Answer from what you know when you can, and search the web only when the question needs it.");
+    }
+    if device || web {
+        guide.push_str(" The user does not see tool results, so answer from them in your own words and keep to what was asked. Never invent results.");
+    }
+    if web && shapes {
+        guide.push_str(" To show something from the web live inside the chat, such as a map, a video or a page, write its link alone on its own line. Use links you were given or know are real. For example, a map is https://www.google.com/maps/search/?api=1&query= followed by the place.");
+    }
+    if shapes {
+        guide.push_str(SHAPES);
+    }
+    guide
+}
 
 const COMMANDS: &str = if cfg!(target_os = "android") {
     "Use the phone's terminal for anything the other tools cannot do. Takes one sh command, starts in /storage/emulated/0, has no root, and returns the output. The user approves commands that change things"
@@ -192,10 +241,17 @@ pub fn about_device(prompt: &str) -> bool {
     file || crate::files::wanted(prompt) || (mine && named) || request
 }
 
-pub fn openai_tool_schemas() -> Vec<Value> {
+pub fn openai_tool_schemas(device: bool, web: bool) -> Vec<Value> {
     TOOLS
         .iter()
         .filter(|spec| offered_here(spec.name))
+        .filter(|spec| {
+            if ONLINE.contains(&spec.name) {
+                web
+            } else {
+                device
+            }
+        })
         .map(|spec| {
             serde_json::json!({
                 "type": "function",
@@ -268,6 +324,14 @@ fn tool_parameters_schema(name: &str) -> Value {
         "open_maps" => (
             serde_json::json!({ "query": text("Place or address") }),
             vec!["query"],
+        ),
+        "web_search" => (
+            serde_json::json!({ "query": text("A short search phrase, without private details") }),
+            vec!["query"],
+        ),
+        "read_page" => (
+            serde_json::json!({ "url": text("The whole link") }),
+            vec!["url"],
         ),
         "run_command" => (
             serde_json::json!({ "command": text("The whole command") }),

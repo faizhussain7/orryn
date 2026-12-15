@@ -22,9 +22,15 @@ Only the latest release on `main` receives security fixes.
   Credential Manager.
 - Inference runs on the device. Network access is used to browse and download
   models from Hugging Face, to show their details and maker logos (cached on the
-  device), and for web lookups and Wikipedia pictures that you switch on.
-- Replies that include web results or an attached file run without device tools,
-  so text from outside cannot trigger actions.
+  device), and for web lookups, Wikipedia pictures and live links that you
+  switch on with Web search. A live link is loaded from its own site, which sees
+  the address, such as the place in a map link. Links in a reply that read
+  private content load only when you press **Show here** or open them.
+- Once a reply has read web pages, a file or an attachment, tools that act
+  outside your files are blocked for the rest of that reply. Once it has read
+  private content, such as a file, contacts or the clipboard, the model can no
+  longer search the web in that reply.
+- The model can only read web pages that you linked or that a search returned.
 - Downloaded model files are checked against their published SHA-256.
 
 Encryption at rest does not protect data from malware running as your user, or

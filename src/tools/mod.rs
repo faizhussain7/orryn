@@ -8,8 +8,8 @@ mod calls;
 mod registry;
 
 pub use calls::{contains_tool_start, extract_llm_tool_calls, strip_tool_blocks};
-pub use registry::{GUIDE, about_device, openai_tool_schemas};
-use registry::{ON_PHONE, TOOLS, offered_here, works_here};
+use registry::{ON_PHONE, ONLINE, TOOLS, offered_here, works_here};
+pub use registry::{about_device, guide, openai_tool_schemas};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum DevicePerm {
@@ -388,6 +388,12 @@ pub enum ToolCall {
         perm: DevicePerm,
     },
     ListTools,
+    WebSearch {
+        query: String,
+    },
+    ReadPage {
+        url: String,
+    },
 }
 
 impl ToolCall {
@@ -405,6 +411,23 @@ impl ToolCall {
                 | Self::RunCommand { .. }
                 | Self::WriteFile { .. }
         )
+    }
+
+    pub fn online(&self) -> bool {
+        matches!(self, Self::WebSearch { .. } | Self::ReadPage { .. })
+    }
+
+    pub fn private(&self) -> bool {
+        self.reads_contents()
+            || matches!(
+                self,
+                Self::SearchContacts { .. }
+                    | Self::ListCalendar { .. }
+                    | Self::ListPhotos { .. }
+                    | Self::ReadClipboard
+                    | Self::ListMemories
+                    | Self::RunCommand { .. }
+            )
     }
 
     pub fn step_label(&self) -> String {
@@ -442,6 +465,8 @@ impl ToolCall {
             Self::ListPermissions => "Checking permissions…".into(),
             Self::RequestPermission { perm } => format!("Preparing {} permission…", perm.label()),
             Self::ListTools => "Listing on-device tools…".into(),
+            Self::WebSearch { .. } => "Searching web…".into(),
+            Self::ReadPage { .. } => "Reading the page…".into(),
         }
     }
 }
@@ -618,6 +643,14 @@ pub fn run_tool(call: &ToolCall, state: &SharedState) -> ToolOutput {
         ToolCall::ListPermissions => run_list_permissions(),
         ToolCall::RequestPermission { perm } => run_request_permission(*perm),
         ToolCall::ListTools => run_list_tools(),
+        ToolCall::WebSearch { .. } | ToolCall::ReadPage { .. } => ToolOutput {
+            summary_label: "Web is off".into(),
+            detail: "Turn on Web search in Settings".into(),
+            ok: false,
+            llm_context: "Web search is off. The user can turn it on in Settings.".into(),
+            fallback_reply: "Turn on **Web search** in Settings to look this up.".into(),
+            ui_blocks: Vec::new(),
+        },
     }
 }
 
@@ -958,7 +991,7 @@ fn run_list_tools() -> ToolOutput {
 
     let rows: Vec<(String, String)> = TOOLS
         .iter()
-        .filter(|spec| offered_here(spec.name))
+        .filter(|spec| offered_here(spec.name) && !ONLINE.contains(&spec.name))
         .map(|spec| {
             let tag = match spec.permission {
                 None => "Ready",

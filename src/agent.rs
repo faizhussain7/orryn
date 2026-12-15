@@ -65,6 +65,8 @@ pub struct Progress {
     pub steps: Vec<AgentStep>,
     pub blocks: Vec<UiBlock>,
     pub context: Option<(u32, u32)>,
+    pub bare: bool,
+    pub guarded: bool,
     pub finished: Option<Option<Result<GenerationStats, String>>>,
 }
 
@@ -85,6 +87,7 @@ pub struct Request {
     pub web: Option<String>,
     pub links: Vec<String>,
     pub device_tools: bool,
+    pub web_tools: bool,
     pub page: bool,
     pub ran: bool,
     pub image: Option<String>,
@@ -98,12 +101,10 @@ const CHECKPOINT: Duration = Duration::from_secs(2);
 
 pub fn opening(state: &SharedState) -> (Vec<serde_json::Value>, String) {
     let state = state.read();
-    let tools = if state.settings.use_tools {
-        tools::openai_tool_schemas()
-    } else {
-        Vec::new()
-    };
-    let context = system_prompt(&chat::remembered(&state).0, !tools.is_empty());
+    let (device, web) = (state.settings.use_tools, state.settings.web_search);
+    let tools = tools::openai_tool_schemas(device, web);
+    let shapes = state.settings.show_cards;
+    let context = system_prompt(&chat::remembered(&state).0, device, web, shapes);
     (tools, context)
 }
 
@@ -190,6 +191,7 @@ impl Worker {
             web: search_query,
             links,
             device_tools,
+            web_tools,
             page,
             ran,
             image,
@@ -197,11 +199,15 @@ impl Worker {
             partial,
             ..
         } = request;
-        let think = self.state.read().settings.thinking.wanted(
-            &prompt,
-            page && crate::page::wanted(&prompt),
-            attachment.is_some(),
-        );
+        let think = {
+            let state = self.state.read();
+            state.settings.thinking.effort(
+                &prompt,
+                page && crate::page::wanted(&prompt),
+                attachment.is_some(),
+                state.settings.thinking_limit,
+            )
+        };
         let mut material = String::new();
 
         if memory_count > 0 {
@@ -245,24 +251,25 @@ impl Worker {
             return self.picture_reply(&prompt, subject);
         }
 
-        let mut untrusted = false;
+        let mut web_read = false;
+        let mut contents = ran;
         let mut cited = Vec::new();
         if let Some(query) = search_query.filter(|_| !self.cancelled()) {
-            cited = self.search(&query, &mut material);
-            untrusted |= !cited.is_empty();
+            self.search(&query, &mut cited, &mut material);
+            web_read |= !cited.is_empty();
         }
         for link in links {
             if !self.cancelled() {
-                untrusted |= self.read_link(&link, &prompt, &mut material);
+                web_read |= self.read_link(&link, &prompt, &mut material);
             }
         }
         if let Some(subject) = image.filter(|_| !self.cancelled()) {
-            untrusted |= !self
+            web_read |= !self
                 .pictures(&subject, web::image_count(&prompt), &mut material)
                 .is_empty();
         }
         if let Some((name, text)) = attachment {
-            untrusted = true;
+            contents = true;
             self.publish(|p| {
                 p.steps.push(AgentStep {
                     kind: StepKind::File,
@@ -295,12 +302,11 @@ impl Worker {
         let engine = llm::build_engine(&self.state, think, page);
         let load_ms = load_start.elapsed().as_millis() as u64;
         let label = engine.label().to_string();
-        let schemas = if device_tools && engine.supports_tools() && !untrusted {
-            tools::openai_tool_schemas()
-        } else {
-            Vec::new()
-        };
-        let context = system_prompt(&memory_context, !schemas.is_empty());
+        let usable = engine.supports_tools();
+        let (device_tools, web_tools) = (device_tools && usable, web_tools && usable);
+        let schemas = tools::openai_tool_schemas(device_tools, web_tools);
+        let shapes = !page && self.state.read().settings.show_cards;
+        let context = system_prompt(&memory_context, device_tools, web_tools, shapes);
         self.publish(|p| {
             p.step(StepKind::Model, |s| {
                 s.label = "Model ready".into();
@@ -331,7 +337,16 @@ impl Worker {
         let mut fallbacks: Vec<String> = Vec::new();
         let mut seen_calls: HashSet<String> = HashSet::new();
         let mut force_synthesis = false;
-        let mut read_contents = ran;
+        let mut private = contents;
+        let mut nudged = false;
+        let links: Vec<String> = messages
+            .iter()
+            .filter_map(|m| match m {
+                ChatMsg::User(text) => Some(reader::urls_in(text)),
+                _ => None,
+            })
+            .flatten()
+            .collect();
         let shown = messages
             .iter()
             .any(|m| matches!(m, ChatMsg::User(text) if text.starts_with(tools::RAN)));
@@ -431,6 +446,7 @@ impl Worker {
             let use_fallbacks = |p: &mut Progress, fallbacks: &[String]| {
                 if !fallbacks.is_empty() {
                     p.text = fallbacks.join("\n\n");
+                    p.bare = true;
                 }
             };
 
@@ -449,13 +465,24 @@ impl Worker {
             let had_calls = !requested.is_empty();
             let calls: Vec<_> = requested
                 .into_iter()
-                .filter(|(_, call)| !read_contents || call.safe_after_contents())
-                .filter(|(_, call)| !shown || !matches!(call, ToolCall::OpenMaps { .. }))
                 .filter(|(_, call)| seen_calls.insert(format!("{call:?}")))
                 .collect();
 
             if calls.is_empty() {
-                if !reasoning::answer(&cleaned).is_empty() {
+                let answer = reasoning::answer(&cleaned);
+                let push = (device_tools && !had_calls && !nudged)
+                    .then(|| stalled(answer, seen_calls.is_empty()))
+                    .flatten();
+                if let Some(push) = push {
+                    nudged = true;
+                    messages.push(ChatMsg::Assistant {
+                        content: answer.to_string(),
+                        tool_calls: Vec::new(),
+                    });
+                    messages.push(ChatMsg::User(push.into()));
+                    continue;
+                }
+                if !answer.is_empty() {
                     self.publish(|p| p.text = cleaned.clone());
                     break;
                 }
@@ -473,8 +500,62 @@ impl Worker {
                 if self.cancelled() {
                     break;
                 }
-                let out = self.run_tool_step(&call, Some("On-device tool"), false);
-                read_contents |= call.reads_contents();
+                let known = match &call {
+                    ToolCall::ReadPage { url } => links.contains(url) || cited.contains(url),
+                    _ => true,
+                };
+                let opens_map = matches!(call, ToolCall::OpenMaps { .. });
+                let refused = if call.online() && private {
+                    Some(
+                        "The web cannot be used after private content was read in the same reply. Answer from what you have.",
+                    )
+                } else if !known {
+                    Some("Only a link the user gave or web_search returned can be read.")
+                } else if !call.online()
+                    && (shown && opens_map
+                        || contents && !call.safe_after_contents()
+                        || web_read
+                            && !call.safe_after_contents()
+                            && !matches!(call, ToolCall::DraftCalendarEvent { .. }))
+                {
+                    Some(
+                        "That tool cannot be used after outside text was read in the same reply. Tell the user to ask for it in a new message.",
+                    )
+                } else {
+                    None
+                };
+                if let Some(reason) = refused {
+                    results.push(ChatMsg::Tool {
+                        call_id: record.id.clone(),
+                        name: record.name.clone(),
+                        content: reason.into(),
+                    });
+                    records.push(record);
+                    continue;
+                }
+                if call.online() {
+                    let mut found = String::new();
+                    match &call {
+                        ToolCall::WebSearch { query } => {
+                            self.search(query, &mut cited, &mut found);
+                        }
+                        ToolCall::ReadPage { url } => {
+                            self.read_link(url, &prompt, &mut found);
+                        }
+                        _ => {}
+                    }
+                    web_read = true;
+                    results.push(ChatMsg::Tool {
+                        call_id: record.id.clone(),
+                        name: record.name.clone(),
+                        content: found,
+                    });
+                    records.push(record);
+                    continue;
+                }
+                let out = self.run_tool_step(&call, None, false);
+                contents |= call.reads_contents();
+                private |= call.private() || web_read;
                 let payload = if !out.llm_context.is_empty() {
                     out.llm_context
                 } else if !out.fallback_reply.is_empty() {
@@ -504,7 +585,9 @@ impl Worker {
         self.publish(|p| {
             if reasoning::answer(&p.text).trim().is_empty() && !fallbacks.is_empty() {
                 p.text = fallbacks.join("\n\n");
+                p.bare = true;
             }
+            p.guarded = private || contents || shown;
             reasoning::close(&mut p.text);
             p.text = with_sources(&p.text, &cited);
             if truncated {
@@ -582,7 +665,7 @@ impl Worker {
         out
     }
 
-    fn search(&self, query: &str, material: &mut String) -> Vec<String> {
+    fn search(&self, query: &str, cited: &mut Vec<String>, material: &mut String) {
         let start = Instant::now();
         let note = |label: String, status: StepStatus| {
             self.publish(|p| {
@@ -594,7 +677,8 @@ impl Worker {
             });
         };
         self.publish(|p| {
-            p.steps.retain(|s| s.kind != StepKind::Web);
+            p.steps
+                .retain(|s| !(s.kind == StepKind::Web && s.status == StepStatus::Running));
             p.steps.push(AgentStep::running(
                 StepKind::Web,
                 "Searching web…",
@@ -611,7 +695,7 @@ impl Worker {
                         "A web search failed ({problem}). Answer from what you know and say it may be out of date."
                     ),
                 );
-                return Vec::new();
+                return;
             }
         };
         if results.is_empty() {
@@ -620,7 +704,7 @@ impl Worker {
                 material,
                 "A web search found nothing. Say so if you are unsure.",
             );
-            return Vec::new();
+            return;
         }
         note(
             format!("Reading {} sources…", results.len()),
@@ -637,8 +721,11 @@ impl Worker {
             format!("Read {read} of {} sources", results.len()),
             StepStatus::Done,
         );
-        append(material, &web::format_web_context(&results, &pages));
-        results.into_iter().map(|r| r.url).collect()
+        append(
+            material,
+            &web::format_web_context(&results, &pages, cited.len()),
+        );
+        cited.extend(results.into_iter().map(|r| r.url));
     }
 
     fn read_link(&self, url: &str, prompt: &str, material: &mut String) -> bool {
@@ -846,10 +933,57 @@ fn social_network(prompt: &str) -> Option<&'static str> {
     .find_map(|(name, cues)| mentions_any(prompt, &cues).then_some(name))
 }
 
-fn system_prompt(memories: &str, tools: bool) -> String {
+fn stalled(answer: &str, untried: bool) -> Option<&'static str> {
+    const REFUSALS: &[&str] = &[
+        "can't access",
+        "cannot access",
+        "can't browse",
+        "cannot browse",
+        "cannot directly",
+        "can't directly",
+        "don't have access",
+        "do not have access",
+        "do not have the ability",
+        "don't have the ability",
+        "unable to access",
+    ];
+    const PROMISES: &[&str] = &[
+        "let me check",
+        "let me find",
+        "let me list",
+        "let me look",
+        "let me open",
+        "let me read",
+        "let me search",
+        "let me try",
+        "i'll check",
+        "i'll look",
+        "i'll open",
+        "i'll read",
+        "i'll search",
+        "i will check",
+        "i will look",
+        "i will open",
+        "i will read",
+        "i will search",
+    ];
+    let lower = answer.to_lowercase().replace('\u{2019}', "'");
+    let ending: String = lower
+        .chars()
+        .skip(lower.chars().count().saturating_sub(160))
+        .collect();
+    if lower.len() < 600 && PROMISES.iter().any(|words| ending.contains(words)) {
+        return Some("Do it now with a tool, then answer.");
+    }
+    (untried && REFUSALS.iter().any(|words| lower.contains(words))).then_some(
+        "Your tools can reach this device. If my request needs that, use one now, then answer.",
+    )
+}
+
+fn system_prompt(memories: &str, device: bool, web: bool, shapes: bool) -> String {
     let mut context = String::new();
-    if tools {
-        context.push_str(tools::GUIDE);
+    if device || web || shapes {
+        context.push_str(&tools::guide(device, web, shapes));
     }
     if !memories.trim().is_empty() {
         append(

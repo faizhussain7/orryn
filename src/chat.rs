@@ -25,6 +25,7 @@ pub struct Message {
     pub blocks: Vec<UiBlock>,
     pub context: Option<(u32, u32)>,
     pub interrupted: bool,
+    pub guarded: bool,
     pub resumes: u8,
 }
 
@@ -127,6 +128,7 @@ impl Chat {
                 speed_tag: m.speed_tag,
                 blocks: restore_pictures(m.blocks),
                 context: m.context,
+                guarded: m.guarded,
                 ..Message::default()
             })
             .collect();
@@ -187,6 +189,7 @@ impl Chat {
         }
         let mut request = self.request(prompt, history, state);
         request.device_tools = false;
+        request.web_tools = false;
         request.partial = reply.body.clone();
         request.reply = reply.id;
         reply.streaming = true;
@@ -257,6 +260,7 @@ impl Chat {
                 speed_tag: m.speed_tag.clone(),
                 blocks: m.blocks.clone(),
                 context: m.context,
+                guarded: m.guarded,
                 unfinished: (m.streaming || m.interrupted).then_some(m.resumes),
             })
             .collect();
@@ -328,9 +332,10 @@ impl Chat {
             (g.settings.web_search, g.settings.use_tools, facts, count)
         };
         let ran = prompt.starts_with(tools::RAN);
-        let web_on = web_on && !ran;
+        let web_on = web_on && !ran && !web::declined(&prompt);
+        let local = tools::about_device(&prompt);
         let slash_tool = tools::parse_slash_tool(&prompt);
-        let wants_image = web_on && slash_tool.is_none() && web::wants_image(&prompt);
+        let wants_image = web_on && slash_tool.is_none() && !local && web::wants_image(&prompt);
         let image = wants_image.then(|| self.image_subject()).flatten();
         let links = if web_on && slash_tool.is_none() {
             reader::urls_in(&prompt)
@@ -339,7 +344,7 @@ impl Chat {
         };
         let do_web = (web_on
             && web::should_auto_search(&prompt)
-            && !(device_tools && tools::about_device(&prompt))
+            && !(device_tools && local)
             && slash_tool.is_none()
             && image.is_none()
             && links.is_empty())
@@ -358,6 +363,7 @@ impl Chat {
             web: search_query,
             links,
             device_tools: device_tools && !page,
+            web_tools: web_on && !page,
             page,
             ran,
             image,
@@ -397,6 +403,7 @@ impl Chat {
         request.image = None;
         request.links.clear();
         request.device_tools = false;
+        request.web_tools = false;
         request.page = true;
         let Some(reply) = self.messages.last_mut() else {
             return false;
@@ -554,6 +561,8 @@ fn apply(message: &mut Message, progress: Progress, stream: bool) {
         return;
     };
     message.streaming = false;
+    message.steps_open |= progress.bare;
+    message.guarded |= progress.guarded;
     let text = progress.text;
     match result {
         Some(Ok(stats)) => {
@@ -586,6 +595,7 @@ pub fn checkpoint(state: &SharedState, session: &str, id: u64, progress: Progres
             body: saved.body.clone(),
             blocks: saved.blocks.clone(),
             context: saved.context,
+            guarded: saved.guarded,
             model_tag: saved.model_tag.clone(),
             speed_tag: saved.speed_tag.clone(),
             ..Message::default()
@@ -601,6 +611,7 @@ pub fn checkpoint(state: &SharedState, session: &str, id: u64, progress: Progres
         saved.body = message.body;
         saved.blocks = message.blocks;
         saved.context = message.context;
+        saved.guarded = message.guarded;
         saved.model_tag = message.model_tag;
         saved.speed_tag = message.speed_tag;
     });
