@@ -44,6 +44,7 @@ jni = "0.21"
 llama-cpp-2 = { version = "0.1.161", optional = true, default-features = false, features = ["android-shared-stdcxx"] }
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+rune = { git = "https://github.com/anomalyco/rune", rev = "befa88921d40e1b4d28537675538d8006b97ad93", features = ["native-file-dialog"] }
 dirs = "6"
 fs4 = "1.1"
 sysinfo = { version = "0.36", default-features = false, features = ["system"] }

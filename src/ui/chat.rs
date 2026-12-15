@@ -613,7 +613,26 @@ fn composer(app: &App, pal: &Pal, kit: &Kit) -> El {
             .child(icon(&icons::SEND, 18.0).color(if ready { pal.accent_fg } else { pal.muted }))
     };
 
-    row()
+    let attach = (!super::MOBILE).then(|| {
+        icon_button(pal, "attach", &icons::PLUS, "Attach a file")
+            .on_press(|app: &mut App, tx: &mut Tx| app.pick_attachment(tx))
+    });
+
+    let on = app.chat.create;
+    let create = icon_button(pal, "create", &icons::SPARK, "Create a page, tool or game")
+        .a11y_selected(on)
+        .fill(if on {
+            pal.accent_soft
+        } else {
+            rune::Color::TRANSPARENT
+        })
+        .on_press(|app: &mut App, tx: &mut Tx| {
+            app.chat.create = !app.chat.create;
+            app.tap(tx);
+            tx.focus("composer", false);
+        });
+
+    let line = row()
         .w_full()
         .padding(8.0)
         .gap(6.0)
@@ -827,9 +846,46 @@ pub fn history(app: &App, pal: &Pal, kit: &Kit) -> El {
     list
 }
 
-fn delete_chat(app: &mut App, id: &str, tx: &mut Tx) {
+pub fn delete_chat(app: &mut App, id: &str, tx: &mut Tx) {
     app.chat.delete_session(id, &app.state);
     app.say("Chat deleted", tx);
+}
+
+pub fn session_menu(app: &App, kit: &Kit, shell: El, layer: &mut Vec<El>) -> El {
+    let target = app.chat_menu.clone();
+    let point = target
+        .as_ref()
+        .map(|(_, x, y)| rune::PointerPress { x: *x, y: *y });
+    let mut menu =
+        context_menu("session-menu", shell, point).on_close(|app: &mut App| app.chat_menu = None);
+    if let Some((id, _, _)) = target {
+        let (open, export) = (id.clone(), id.clone());
+        menu = menu
+            .item(MenuItem::new("Open").icon(&icons::CHAT).on_select_tx(
+                move |app: &mut App, tx: &mut Tx| {
+                    app.chat_menu = None;
+                    app.open_session(&open, tx);
+                },
+            ))
+            .item(
+                MenuItem::new("Export as Markdown")
+                    .icon(&icons::SHARE)
+                    .on_select_tx(move |app: &mut App, tx: &mut Tx| {
+                        app.chat_menu = None;
+                        app.export_chat(&export, tx);
+                    }),
+            )
+            .item(
+                MenuItem::new("Delete chat")
+                    .icon(&icons::TRASH)
+                    .danger(true)
+                    .on_select_tx(move |app: &mut App, tx: &mut Tx| {
+                        app.chat_menu = None;
+                        delete_chat(app, &id, tx);
+                    }),
+            );
+    }
+    menu.build(kit, layer)
 }
 
 pub fn message_menu(app: &App, kit: &Kit, shell: El, layer: &mut Vec<El>) -> El {

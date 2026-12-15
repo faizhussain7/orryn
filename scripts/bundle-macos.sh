@@ -41,6 +41,32 @@ cat >"$APP/Contents/Info.plist" <<PLIST
   <key>NSHighResolutionCapable</key><true/>
   <key>LSMinimumSystemVersion</key><string>$MACOSX_DEPLOYMENT_TARGET</string>
   <key>NSAppTransportSecurity</key><dict><key>NSAllowsArbitraryLoadsInWebContent</key><true/></dict>
+  <key>NSDesktopFolderUsageDescription</key><string>Orryn opens files on your Desktop that you attach to a chat or add as a model.</string>
+  <key>NSDocumentsFolderUsageDescription</key><string>Orryn opens files in Documents that you attach to a chat or add as a model.</string>
+  <key>NSDownloadsFolderUsageDescription</key><string>Orryn opens files in Downloads that you attach to a chat or add as a model.</string>
+  <key>NSRemovableVolumesUsageDescription</key><string>Orryn opens files on external drives that you attach to a chat or add as a model.</string>
+  <key>UTImportedTypeDeclarations</key>
+  <array><dict>
+    <key>UTTypeIdentifier</key><string>org.ggml.gguf</string>
+    <key>UTTypeDescription</key><string>GGUF model</string>
+    <key>UTTypeConformsTo</key><array><string>public.data</string></array>
+    <key>UTTypeTagSpecification</key><dict><key>public.filename-extension</key><array><string>gguf</string></array></dict>
+  </dict></array>
+  <key>CFBundleDocumentTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleTypeName</key><string>GGUF model</string>
+      <key>CFBundleTypeRole</key><string>Viewer</string>
+      <key>LSHandlerRank</key><string>Alternate</string>
+      <key>LSItemContentTypes</key><array><string>org.ggml.gguf</string></array>
+    </dict>
+    <dict>
+      <key>CFBundleTypeName</key><string>Text file</string>
+      <key>CFBundleTypeRole</key><string>Viewer</string>
+      <key>LSHandlerRank</key><string>Alternate</string>
+      <key>LSItemContentTypes</key><array><string>public.plain-text</string><string>public.source-code</string></array>
+    </dict>
+  </array>
   <key>NSHumanReadableCopyright</key><string>Copyright 2026 Mohammed Faiz Hussain (MFH Apps)</string>
 </dict>
 </plist>

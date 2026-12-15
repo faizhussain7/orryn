@@ -37,6 +37,7 @@ use crate::tools::{self, DevicePerm};
 use crate::update::Updater;
 use theme::{Kind, Pal, button, display, label, strong};
 
+pub use desktop::saved_frame;
 pub use scenes::SCENES;
 
 pub const TITLE_BAR: f32 = 40.0;
@@ -126,6 +127,7 @@ pub struct App {
     pub palette: TextEdit,
     pub palette_at: usize,
     pub menu: Option<(u64, f32, f32)>,
+    pub chat_menu: Option<(String, f32, f32)>,
     pub history_swipe: SwipeState<String>,
     pub history_search: rune::TextEdit,
     pub drawer: SheetState,
@@ -158,6 +160,7 @@ pub struct App {
     pub update: Updater,
     pub login: Arc<AtomicBool>,
     splash: Option<Instant>,
+    placed: Option<(desktop::Frame, Instant)>,
 }
 
 impl App {
@@ -175,6 +178,7 @@ impl App {
             palette: TextEdit::new(""),
             palette_at: 0,
             menu: None,
+            chat_menu: None,
             history_swipe: SwipeState::new(),
             history_search: rune::TextEdit::default(),
             drawer: open_drawer(),
@@ -207,6 +211,7 @@ impl App {
             update: Updater::default(),
             login: Arc::default(),
             splash: (!MOBILE && !frozen).then(|| Instant::now() + SPLASH),
+            placed: None,
         };
         if !frozen {
             app.refresh_disk();
@@ -383,6 +388,16 @@ impl App {
         let Some(path) = paths.first() else {
             return;
         };
+        if !MOBILE
+            && path
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("gguf"))
+        {
+            self.go(Tab::Models, tx);
+            let wake = self.wake();
+            self.library.import(path.clone(), wake);
+            return;
+        }
         let name = path
             .file_name()
             .map_or_else(|| "file".into(), |n| n.to_string_lossy().into_owned());
@@ -682,6 +697,7 @@ impl App {
         changed |= self.suggest.changed();
         changed |= self.update.changed();
 
+        self.save_frame(tx);
         if let Some(until) = self.splash {
             let left = until.saturating_duration_since(Instant::now());
             if left.is_zero() {
@@ -725,6 +741,7 @@ impl App {
             Key::Escape => {
                 if self.viewer.take().is_some()
                     || self.menu.take().is_some()
+                    || self.chat_menu.take().is_some()
                     || self.sheet.take().is_some()
                 {
                     true
@@ -985,6 +1002,7 @@ fn view(app: &App, cx: &mut Cx<App>) -> El {
 
     let mut layer = Vec::new();
     let shell = chat::message_menu(app, &kit, shell, &mut layer);
+    let shell = chat::session_menu(app, &kit, shell, &mut layer);
     sheets(app, &pal, &kit, cx, layout, &mut layer);
     layer.extend(viewer::view(
         app,
@@ -1002,7 +1020,15 @@ fn view(app: &App, cx: &mut Cx<App>) -> El {
                 .fill(pal.bg.alpha(0.55))
                 .backdrop_blur(14.0)
                 .transition(Transition::opacity())
-                .child(strong("Drop a text file to ask about it", 16.0, pal.text)),
+                .child(strong(
+                    if MOBILE {
+                        "Drop a text file to ask about it"
+                    } else {
+                        "Drop a text file to ask about it, or a GGUF model to add it"
+                    },
+                    16.0,
+                    pal.text,
+                )),
         );
     }
     if let Some((message, _)) = &app.toast
@@ -1125,18 +1151,16 @@ fn sidebar(app: &App, pal: &Pal) -> El {
         .w_full()
         .gap(1.0)
         .scroll(ScrollSpec::default());
-    for session in app.state.read().sessions.iter().take(20) {
-        let id = session.id.clone();
+    for session in app.state.read().sessions.iter() {
         let on = app.tab == Tab::Chat && app.chat.session_id == session.id;
+        let (open, drop, menu) = (session.id.clone(), session.id.clone(), session.id.clone());
         recent = recent.child(
             row()
                 .key(format!("recent-{}", session.id))
-                .role("button")
-                .label(session.title.clone())
-                .focusable(true)
+                .hover_group()
                 .w_full()
                 .h(32.0)
-                .px(14.0)
+                .pr(2.0)
                 .radius(12.0)
                 .center_y()
                 .shrink()
@@ -1146,15 +1170,42 @@ fn sidebar(app: &App, pal: &Pal) -> El {
                     rune::Color::TRANSPARENT
                 })
                 .hover(pal.raised)
-                .on_press(move |app: &mut App, tx: &mut Tx| app.open_session(&id, tx))
+                .on_secondary_press(move |app: &mut App, p, _| {
+                    app.chat_menu = Some((menu.clone(), p.x, p.y));
+                })
                 .child(
-                    label(
-                        session.title.clone(),
-                        12.5,
-                        if on { pal.text } else { pal.muted },
+                    row()
+                        .key(format!("recent-open-{}", session.id))
+                        .role("button")
+                        .label(session.title.clone())
+                        .focusable(true)
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .h_full()
+                        .pl(14.0)
+                        .center_y()
+                        .on_press(move |app: &mut App, tx: &mut Tx| app.open_session(&open, tx))
+                        .child(
+                            label(
+                                session.title.clone(),
+                                12.5,
+                                if on { pal.text } else { pal.muted },
+                            )
+                            .truncate()
+                            .min_w(0.0),
+                        ),
+                )
+                .child(
+                    theme::icon_button(
+                        pal,
+                        format!("recent-drop-{}", session.id),
+                        &icons::TRASH,
+                        "Delete chat",
                     )
-                    .truncate()
-                    .min_w(0.0),
+                    .size(28.0, 28.0)
+                    .radius(10.0)
+                    .group_opacity(if on { 1.0 } else { 0.0 }, 1.0)
+                    .on_press(move |app: &mut App, tx: &mut Tx| chat::delete_chat(app, &drop, tx)),
                 ),
         );
     }
@@ -1185,7 +1236,20 @@ fn sidebar(app: &App, pal: &Pal) -> El {
                 .on_press(|app: &mut App, tx: &mut Tx| app.new_chat(tx)),
         )
         .child(nav)
-        .child(display("Recent", 15.0, pal.muted).px(14.0))
+        .child(
+            row()
+                .w_full()
+                .h(28.0)
+                .pl(14.0)
+                .center_y()
+                .child(display("Recent", 15.0, pal.muted).grow(1.0))
+                .child(
+                    theme::icon_button(pal, "all-chats", &icons::HISTORY, "All chats")
+                        .size(28.0, 28.0)
+                        .radius(10.0)
+                        .on_press(|app: &mut App| app.sheet = Some(Sheet::History)),
+                ),
+        )
         .child(recent.grow(1.0).min_h(0.0))
         .child(engine_chip(app, pal))
 }

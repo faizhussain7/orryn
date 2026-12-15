@@ -256,6 +256,8 @@ fn system(pal: &Pal) -> El {
         &[
             ("models", "Models folder", "Where model files are kept"),
             ("notifications", "Notifications", "System alert settings"),
+            #[cfg(target_os = "macos")]
+            ("files", "File access", "Folders macOS lets Orryn read"),
         ]
     };
     let mut card = panel(pal).shrink();

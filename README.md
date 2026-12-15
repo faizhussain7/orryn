@@ -78,7 +78,7 @@ Your messages go to the model without a built-in system prompt. Saved memories a
   <img src="docs/media/desktop.png" alt="Orryn on macOS with a sidebar, recent chats and a timeline reply" width="860">
 </p>
 
-One interface adapts to portrait, landscape and desktop windows, in dark or light. Desktop builds add a title bar drawn into the window, a launch screen, a tray icon, <kbd>Cmd/Ctrl</kbd> <kbd>Shift</kbd> <kbd>Space</kbd> to bring Orryn forward, native menus, opening at login, in-app updates and drag-and-drop text files. <kbd>Cmd/Ctrl</kbd> <kbd>K</kbd> opens the command palette.
+One interface adapts to portrait, landscape and desktop windows, in dark or light. Desktop builds add a title bar drawn into the window, a launch screen, a tray icon, <kbd>Cmd/Ctrl</kbd> <kbd>Shift</kbd> <kbd>Space</kbd> to bring Orryn forward, native menus, opening at login, in-app updates, and system file dialogs for attaching text files, adding your own GGUF models and exporting chats. You can also drop those files on the window. <kbd>Cmd/Ctrl</kbd> <kbd>K</kbd> opens the command palette.
 
 <sub>Screenshots and film show the real interface filled with sample data. The replies in them are examples, not captured model output. Film music is from Mixkit under the <a href="https://mixkit.co/license/">Mixkit Stock Music Free License</a> and is not covered by this repository's MIT license.</sub>
 
