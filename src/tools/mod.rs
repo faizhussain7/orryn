@@ -5,6 +5,7 @@ use chrono::{Datelike, Duration as ChronoDuration, Local, NaiveTime, TimeZone, T
 use crate::access::Access;
 use crate::device::human_bytes;
 use crate::genui::{MetricItem, NativeAction, ProgressItem, UiBlock};
+use crate::notify::Design;
 use crate::state::SharedState;
 
 mod calls;
@@ -36,6 +37,8 @@ impl DevicePerm {
         Self::Photos,
         Self::Bluetooth,
         Self::Files,
+        #[cfg(target_os = "android")]
+        Self::Control,
     ];
     #[cfg(target_os = "macos")]
     pub const HERE: &[DevicePerm] = &[
@@ -107,7 +110,10 @@ impl DevicePerm {
             Self::Photos => "Read images and media for local tools",
             Self::Bluetooth => "Nearby device awareness",
             Self::Files => "Find, list, read and open files when you ask",
-            Self::Control => "Lets commands you approve click and type in other apps",
+            Self::Control if ON_PHONE => {
+                "Read the screen, tap and type in other apps when you ask. If Android calls it restricted, open App info for Orryn, then the menu at the top, then Allow restricted settings"
+            }
+            Self::Control => "Read the screen, click and type in other apps when you ask",
         }
     }
 }
@@ -136,6 +142,7 @@ pub fn request_permission(perm: DevicePerm) -> bool {
 pub fn request_all_permissions() -> Vec<(DevicePerm, bool)> {
     DevicePerm::HERE
         .iter()
+        .filter(|&&p| !(ON_PHONE && p == DevicePerm::Control))
         .map(|&p| (p, check_permission(p) || request_permission(p)))
         .collect()
 }
@@ -353,8 +360,7 @@ pub enum ToolCall {
     SensorsStatus,
     HardwareStatus,
     SendReminder {
-        title: String,
-        body: String,
+        design: Box<Design>,
     },
     ReadClipboard,
     OpenMaps {
@@ -374,6 +380,19 @@ pub enum ToolCall {
     },
     OpenApp {
         name: String,
+    },
+    UseApp {
+        app: String,
+    },
+    Tap {
+        item: usize,
+    },
+    TypeText {
+        item: usize,
+        text: String,
+    },
+    PressKey {
+        key: String,
     },
     RunCommand {
         command: String,
@@ -397,27 +416,52 @@ pub enum ToolCall {
     ReadPage {
         url: String,
     },
+    FindPictures {
+        about: String,
+        count: usize,
+    },
 }
 
 impl ToolCall {
-    pub fn reads_contents(&self) -> bool {
-        matches!(self, Self::ReadFile { .. })
-    }
-
-    pub fn safe_after_contents(&self) -> bool {
+    pub fn on_screen(&self) -> bool {
         matches!(
             self,
-            Self::FindFiles { .. }
-                | Self::ListFolder { .. }
-                | Self::ReadFile { .. }
-                | Self::OpenFile { .. }
-                | Self::RunCommand { .. }
-                | Self::WriteFile { .. }
+            Self::UseApp { .. } | Self::Tap { .. } | Self::TypeText { .. } | Self::PressKey { .. }
         )
     }
 
+    pub fn reads_contents(&self) -> bool {
+        self.on_screen() || matches!(self, Self::ReadFile { .. })
+    }
+
+    pub fn safe_after_contents(&self) -> bool {
+        self.on_screen()
+            || matches!(self, Self::SendReminder { design } if design.buttons.is_empty())
+            || matches!(
+                self,
+                Self::FindFiles { .. }
+                    | Self::ListFolder { .. }
+                    | Self::ReadFile { .. }
+                    | Self::OpenFile { .. }
+                    | Self::RunCommand { .. }
+                    | Self::WriteFile { .. }
+            )
+    }
+
     pub fn online(&self) -> bool {
-        matches!(self, Self::WebSearch { .. } | Self::ReadPage { .. })
+        matches!(
+            self,
+            Self::WebSearch { .. } | Self::ReadPage { .. } | Self::FindPictures { .. }
+        )
+    }
+
+    pub fn looks_up(&self) -> bool {
+        match self {
+            Self::SendReminder { design } => [&design.image, &design.icon]
+                .iter()
+                .any(|asked| !asked.is_empty() && !crate::picture::local(asked)),
+            _ => self.online(),
+        }
     }
 
     pub fn private(&self) -> bool {
@@ -451,7 +495,7 @@ impl ToolCall {
             Self::PhoneStatus => "Reading carrier & SIM status…".into(),
             Self::SensorsStatus => "Inspecting hardware sensors…".into(),
             Self::HardwareStatus => "Checking camera & mic hardware…".into(),
-            Self::SendReminder { .. } => "Sending reminder alert…".into(),
+            Self::SendReminder { .. } => "Making the notification…".into(),
             Self::ReadClipboard => "Reading clipboard…".into(),
             Self::OpenMaps { query } => format!("Opening Maps for \"{query}\"…"),
             Self::FindFiles { query } if query.is_empty() => "Looking at recent files…".into(),
@@ -461,6 +505,10 @@ impl ToolCall {
             Self::ReadFile { path } => format!("Reading \"{path}\"…"),
             Self::OpenFile { path } => format!("Opening \"{path}\"…"),
             Self::OpenApp { name } => format!("Opening {name}…"),
+            Self::UseApp { .. }
+            | Self::Tap { .. }
+            | Self::TypeText { .. }
+            | Self::PressKey { .. } => crate::screen::doing(self),
             Self::RunCommand { .. } => "Using the terminal…".into(),
             Self::WriteFile { path, .. } => format!("Writing \"{path}\"…"),
             Self::SaveMemory { .. } => "Saving to encrypted Vault…".into(),
@@ -470,6 +518,7 @@ impl ToolCall {
             Self::ListTools => "Listing on-device tools…".into(),
             Self::WebSearch { .. } => "Searching web…".into(),
             Self::ReadPage { .. } => "Reading the page…".into(),
+            Self::FindPictures { .. } => "Finding pictures…".into(),
         }
     }
 }
@@ -549,8 +598,11 @@ pub fn parse_slash_tool(prompt: &str) -> Option<ToolCall> {
         let body = rest.trim().to_string();
         if !body.is_empty() {
             return Some(ToolCall::SendReminder {
-                title: "Orryn Reminder".into(),
-                body,
+                design: Box::new(Design {
+                    title: "Orryn Reminder".into(),
+                    body,
+                    ..Design::default()
+                }),
             });
         }
     }
@@ -631,7 +683,7 @@ pub fn run_tool(call: &ToolCall, state: &SharedState) -> ToolOutput {
         ToolCall::PhoneStatus => run_phone_status(),
         ToolCall::SensorsStatus => run_sensors_status(),
         ToolCall::HardwareStatus => run_hardware_status(),
-        ToolCall::SendReminder { title, body } => run_send_reminder(title, body),
+        ToolCall::SendReminder { design } => run_send_reminder(design, state),
         ToolCall::ReadClipboard => run_read_clipboard(),
         ToolCall::OpenMaps { query } => run_open_maps(query),
         ToolCall::FindFiles { query } => with_files(|| run_find_files(query)),
@@ -639,7 +691,12 @@ pub fn run_tool(call: &ToolCall, state: &SharedState) -> ToolOutput {
         ToolCall::ReadFile { path } => with_files(|| run_read_file(path)),
         ToolCall::OpenFile { path } => with_files(|| run_open_file(path)),
         ToolCall::OpenApp { name } => run_open_app(name),
-        ToolCall::RunCommand { .. } | ToolCall::WriteFile { .. } => {
+        ToolCall::RunCommand { .. }
+        | ToolCall::WriteFile { .. }
+        | ToolCall::UseApp { .. }
+        | ToolCall::Tap { .. }
+        | ToolCall::TypeText { .. }
+        | ToolCall::PressKey { .. } => {
             plain_output("Needs your OK", false, "Nothing was done.".into())
         }
         ToolCall::SaveMemory { fact } => run_save_memory(fact, state),
@@ -647,18 +704,20 @@ pub fn run_tool(call: &ToolCall, state: &SharedState) -> ToolOutput {
         ToolCall::ListPermissions => run_list_permissions(),
         ToolCall::RequestPermission { perm } => run_request_permission(*perm),
         ToolCall::ListTools => run_list_tools(),
-        ToolCall::WebSearch { .. } | ToolCall::ReadPage { .. } => ToolOutput {
-            summary_label: "Web is off".into(),
-            detail: "Turn on Web search in Settings".into(),
-            ok: false,
-            llm_context: "Web search is off. The user can turn it on in Settings.".into(),
-            fallback_reply: "Turn on **Web search** in Settings to look this up.".into(),
-            ui_blocks: Vec::new(),
-        },
+        ToolCall::WebSearch { .. } | ToolCall::ReadPage { .. } | ToolCall::FindPictures { .. } => {
+            ToolOutput {
+                summary_label: "Web is off".into(),
+                detail: "Turn on Web search in Settings".into(),
+                ok: false,
+                llm_context: "Web search is off. The user can turn it on in Settings.".into(),
+                fallback_reply: "Turn on **Web search** in Settings to look this up.".into(),
+                ui_blocks: Vec::new(),
+            }
+        }
     }
 }
 
-fn permission_needed_output(perm: DevicePerm, purpose: &str) -> ToolOutput {
+pub(crate) fn permission_needed_output(perm: DevicePerm, purpose: &str) -> ToolOutput {
     let card = UiBlock::ActionCard {
         title: format!("{} permission needed", perm.label()),
         subtitle: Some(purpose.to_string()),
@@ -746,7 +805,7 @@ fn run_open_app(name: &str) -> ToolOutput {
         && !name.chars().any(char::is_control);
     let opened = plain && crate::platform::intents::open_app(name);
     let note = if opened {
-        format!("Opened {name}.")
+        format!("Opened {name}. To see or use what is in it, call use_app.")
     } else {
         format!("No installed app called \"{name}\" could be opened.")
     };
@@ -759,7 +818,11 @@ fn run_open_app(name: &str) -> ToolOutput {
         detail: name.to_string(),
         ok: opened,
         llm_context: note.clone(),
-        fallback_reply: note,
+        fallback_reply: if opened {
+            format!("Opened {name}.")
+        } else {
+            note
+        },
         ui_blocks: Vec::new(),
     }
 }
@@ -769,7 +832,7 @@ fn hidden(c: char) -> bool {
         || matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
 }
 
-fn plain_output(label: &str, ok: bool, text: String) -> ToolOutput {
+pub(crate) fn plain_output(label: &str, ok: bool, text: String) -> ToolOutput {
     ToolOutput {
         summary_label: label.into(),
         detail: text.clone(),
@@ -1876,34 +1939,77 @@ fn run_open_maps(query: &str) -> ToolOutput {
     }
 }
 
-fn run_send_reminder(title: &str, body: &str) -> ToolOutput {
+fn run_send_reminder(asked: &Design, state: &SharedState) -> ToolOutput {
     if !check_permission(DevicePerm::Notifications) {
         return permission_needed_output(
             DevicePerm::Notifications,
             "Allow Orryn to send local notification reminders.",
         );
     }
-    crate::notify::reminder(title, body);
+    let web = state.read().settings.web_search;
+    let mut design = asked.clone();
+    let mut notes = Vec::new();
+    for slot in [&mut design.image, &mut design.icon] {
+        if slot.is_empty() {
+            continue;
+        }
+        match crate::picture::find(slot, web) {
+            Ok(path) => *slot = path.to_string_lossy().into_owned(),
+            Err(problem) => {
+                slot.clear();
+                notes.push(format!("It has no picture. {problem}."));
+            }
+        }
+    }
+    let wanted = design.buttons.len();
+    design
+        .buttons
+        .retain(|button| !button.label.is_empty() && is_safe_link(button.link.trim()));
+    design.buttons.truncate(3);
+    if design.buttons.len() < wanted {
+        notes.push("Buttons without a working link were left out.".into());
+    }
+    let unseen = design.unseen();
+    if !unseen.is_empty() {
+        notes.push(format!(
+            "This device does not show {}.",
+            unseen.join(" or ")
+        ));
+    }
+    if !crate::notify::designed(&design) {
+        return plain_output(
+            "Notification not shown",
+            false,
+            "The system did not show the notification.".into(),
+        );
+    }
+    let note = if notes.is_empty() {
+        String::new()
+    } else {
+        format!(" {}", notes.join(" "))
+    };
+    let (title, body) = (design.title.clone(), design.body.clone());
     let card = UiBlock::ActionCard {
-        title: title.to_string(),
+        title: title.clone(),
         subtitle: Some("Notification sent.".into()),
-        badge: Some("Reminder".into()),
-        fields: vec![("Note".into(), body.to_string())],
+        badge: Some("Notification".into()),
+        fields: vec![("Text".into(), body.clone())],
         primary_label: "Send again".into(),
         primary_prompt: None,
-        copy_payload: Some(body.to_string()),
-        save_memory: Some(format!("Reminder: {body}")),
+        copy_payload: Some(body.clone()),
+        save_memory: None,
         native_action: Some(NativeAction::TriggerReminder {
-            title: title.to_string(),
-            body: body.to_string(),
+            title: title.clone(),
+            body: body.clone(),
+            design: Some(Box::new(design)),
         }),
     };
     ToolOutput {
-        summary_label: "Reminder sent".into(),
-        detail: body.chars().take(48).collect(),
+        summary_label: "Notification sent".into(),
+        detail: title.clone(),
         ok: true,
-        llm_context: format!("Posted a notification: {title} — {body}"),
-        fallback_reply: format!("Sent your reminder alert: **{body}**."),
+        llm_context: format!("The notification \"{title}\" is showing now.{note}"),
+        fallback_reply: format!("Sent the notification **{title}**.{note}"),
         ui_blocks: vec![card],
     }
 }

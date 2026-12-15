@@ -175,6 +175,12 @@ pub fn download_model(model: &ModelInfo, handle: &Handle) -> Result<PathBuf, Str
     }
 }
 
+pub fn download_file(url: &str, dest: &Path, handle: &Handle) -> Result<String, String> {
+    let partial = dest.with_extension("partial");
+    download_to(url, None, dest, &partial, handle)?;
+    file_sha256(dest, &handle.stop)
+}
+
 fn download_to(
     url: &str,
     size_hint: Option<u64>,
@@ -403,7 +409,7 @@ fn free_bytes(path: &Path) -> Option<u64> {
 }
 
 fn resolve_size(agent: &ureq::Agent, url: &str) -> Option<u64> {
-    if let Ok(resp) = agent.head(url).call()
+    if let Ok(resp) = agent.head(url).set("Accept-Encoding", "identity").call()
         && let Some(v) = header_size(&resp)
     {
         return Some(v);
@@ -819,7 +825,7 @@ fn download_resumable_single(
         if cancel.load(Ordering::Relaxed) {
             return Err("Cancelled".into());
         }
-        let mut req = agent.get(url);
+        let mut req = agent.get(url).set("Accept-Encoding", "identity");
         if downloaded > 0 {
             req = req.set("Range", &format!("bytes={downloaded}-"));
         }

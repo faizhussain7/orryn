@@ -728,7 +728,7 @@ fn composer(app: &App, pal: &Pal, kit: &Kit, width: f32) -> El {
             .child(icon(&icons::SEND, 18.0).color(if ready { pal.accent_fg } else { pal.muted }))
     };
 
-    let attach = icon_button(pal, "attach", &icons::PLUS, "Attach a text file")
+    let attach = icon_button(pal, "attach", &icons::PLUS, "Attach a file")
         .on_press(|app: &mut App, tx: &mut Tx| app.pick_attachment(tx));
 
     let access = app.state.read().settings.access;

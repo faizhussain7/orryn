@@ -6,7 +6,7 @@ use crate::agent::Wake;
 use crate::device::human_bytes;
 use crate::models::{
     CatalogPage, CatalogQuery, CatalogSort, DownloadProgress, Handle, ModelCategory, ModelId,
-    ModelInfo, ModelSeries, ModelStatus, ModelVariant, dedupe_key, download_model,
+    ModelInfo, ModelSeries, ModelStatus, ModelVariant, check_supported, dedupe_key, download_model,
     fetch_catalog_page, fetch_repo_variants, local_path, query_catalog, remove_local_files,
 };
 use crate::notify;
@@ -257,7 +257,9 @@ impl Library {
         });
         let tx = self.tx.clone();
         spawn("orryn-dl", move || {
-            let result = download_model(&info, &handle).map(|_| ());
+            let result = check_supported(&info.repo)
+                .and_then(|()| download_model(&info, &handle))
+                .map(|_| ());
             let _ = tx.send(Event::Downloaded {
                 id: info.id,
                 result,

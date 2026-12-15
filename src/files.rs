@@ -338,6 +338,10 @@ pub fn write(asked: &str, text: &str) -> Result<String, String> {
     Ok(format!("Saved {shown}"))
 }
 
+pub fn picture(asked: &str) -> Result<PathBuf, String> {
+    resolve(&root()?, asked, Some(false))
+}
+
 pub fn open(asked: &str) -> Result<String, String> {
     const KINDS: &[&str] = &[
         "pdf", "txt", "md", "csv", "rtf", "doc", "docx", "odt", "pages", "xls", "xlsx", "ods",

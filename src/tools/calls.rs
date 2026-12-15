@@ -1,5 +1,7 @@
 use serde_json::Value;
 
+use crate::notify::{Design, Link};
+
 use super::registry::{FACTS, PHONE_FACTS, TOOLS, fact};
 use super::{DevicePerm, ToolCall, parse_event_draft};
 
@@ -313,6 +315,63 @@ fn parse_tool_json(raw: &str, seq: usize) -> Option<(crate::llm::ToolCallRecord,
     parse_tool_value(&val, seq)
 }
 
+fn design(args: &Value) -> Design {
+    let text = |value: &Value, key: &str| match &value[key] {
+        Value::String(text) => text.trim().to_string(),
+        Value::Number(number) => number.to_string(),
+        _ => String::new(),
+    };
+    let number = |key: &str| {
+        text(args, key)
+            .trim_end_matches('%')
+            .trim()
+            .parse::<f64>()
+            .ok()
+            .filter(|number| *number >= 0.0)
+    };
+    let yes = |key: &str| args[key] == true || args[key] == "true";
+    let items = |key: &str| match &args[key] {
+        Value::Array(items) => items.clone(),
+        Value::String(text) => {
+            serde_json::from_str(text).unwrap_or_else(|_| text.lines().map(Value::from).collect())
+        }
+        _ => Vec::new(),
+    };
+    let title = text(args, "title");
+    Design {
+        title: if title.is_empty() {
+            "Orryn".into()
+        } else {
+            title
+        },
+        body: text(args, "body"),
+        subtitle: text(args, "subtitle"),
+        image: text(args, "image"),
+        icon: text(args, "icon"),
+        lines: items("lines")
+            .iter()
+            .filter_map(Value::as_str)
+            .map(|line| line.trim().to_string())
+            .filter(|line| !line.is_empty())
+            .take(7)
+            .collect(),
+        percent: number("progress").map(|number| number.min(100.0) as u8),
+        color: text(args, "color"),
+        timer: number("timer_seconds").map_or(0, |number| number.min(86_400.0) as u64),
+        silent: yes("silent"),
+        urgent: yes("urgent"),
+        pinned: yes("pinned"),
+        buttons: items("buttons")
+            .iter()
+            .map(|button| Link {
+                label: text(button, "label"),
+                link: text(button, "link"),
+            })
+            .collect(),
+        tag: text(args, "tag"),
+    }
+}
+
 fn parse_tool_value(val: &Value, seq: usize) -> Option<(crate::llm::ToolCallRecord, ToolCall)> {
     let inner = val.get("function").unwrap_or(val);
     let raw_name = inner.get("name")?.as_str()?.trim();
@@ -391,15 +450,7 @@ fn parse_tool_value(val: &Value, seq: usize) -> Option<(crate::llm::ToolCallReco
         "sensors_status" | "get_sensors" | "sensors" => Some(ToolCall::SensorsStatus),
         "hardware_status" | "camera_status" | "microphone_status" => Some(ToolCall::HardwareStatus),
         "show_notification" | "send_reminder" | "remind" => Some(ToolCall::SendReminder {
-            title: {
-                let t = arg_str("title");
-                if t.is_empty() {
-                    "Orryn Reminder".into()
-                } else {
-                    t
-                }
-            },
-            body: arg_str("body"),
+            design: Box::new(design(&args)),
         }),
         "read_clipboard" | "get_clipboard" | "clipboard" => Some(ToolCall::ReadClipboard),
         "open_maps" | "maps" => {
@@ -428,6 +479,24 @@ fn parse_tool_value(val: &Value, seq: usize) -> Option<(crate::llm::ToolCallReco
             let name = arg_str("name");
             (!name.is_empty()).then_some(ToolCall::OpenApp { name })
         }
+        "use_app" => {
+            let app = [arg_str("app"), arg_str("name")].concat();
+            (!app.is_empty()).then_some(ToolCall::UseApp { app })
+        }
+        "tap" | "click" => Some(ToolCall::Tap {
+            item: arg_i64("item", 0).max(0) as usize,
+        }),
+        "type_text" => Some(ToolCall::TypeText {
+            item: arg_i64("item", 0).max(0) as usize,
+            text: match args.get("text") {
+                Some(Value::String(text)) => text.clone(),
+                Some(Value::Null) | None => String::new(),
+                Some(other) => other.to_string(),
+            },
+        }),
+        "press_key" => Some(ToolCall::PressKey {
+            key: arg_str("key").to_ascii_lowercase(),
+        }),
         "write_file" => {
             let path = arg_str("path");
             let text = args.get("text").and_then(Value::as_str).unwrap_or_default();
@@ -443,6 +512,13 @@ fn parse_tool_value(val: &Value, seq: usize) -> Option<(crate::llm::ToolCallReco
         "read_page" | "open_page" | "fetch_page" => {
             let url = arg_str("url");
             (!url.is_empty()).then_some(ToolCall::ReadPage { url })
+        }
+        "find_pictures" | "find_images" | "image_search" => {
+            let about = [arg_str("about"), arg_str("query")].concat();
+            (!about.is_empty()).then(|| ToolCall::FindPictures {
+                about,
+                count: arg_i64("count", 4).clamp(1, 8) as usize,
+            })
         }
         "run_command" => {
             let command = arg_str("command");

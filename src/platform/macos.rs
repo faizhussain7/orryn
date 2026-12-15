@@ -5,9 +5,9 @@ use std::time::{Duration, Instant};
 
 use block2::RcBlock;
 use objc2::rc::Retained;
-use objc2::runtime::{Bool, ProtocolObject};
+use objc2::runtime::{AnyObject, Bool, ProtocolObject};
 use objc2::{
-    AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel,
+    AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, class, define_class, msg_send, sel,
 };
 use objc2_contacts::{
     CNAuthorizationStatus, CNContact, CNContactEmailAddressesKey, CNContactFamilyNameKey,
@@ -20,7 +20,7 @@ use objc2_core_location::{
 use objc2_event_kit::{EKAuthorizationStatus, EKEntityType, EKEvent, EKEventStore, EKSpan};
 use objc2_foundation::{
     NSArray, NSDate, NSDictionary, NSError, NSNumber, NSObject, NSObjectProtocol, NSOperationQueue,
-    NSSortDescriptor, NSString, ns_string,
+    NSSortDescriptor, NSString, NSURL, ns_string,
 };
 use objc2_photos::{
     PHAccessLevel, PHAsset, PHAssetMediaType, PHAssetResource, PHAuthorizationStatus,
@@ -29,6 +29,7 @@ use objc2_photos::{
 use serde_json::{Value, json};
 
 use super::desktop::Status;
+use crate::notify::Design;
 
 const ANSWER: Duration = Duration::from_secs(120);
 
@@ -163,7 +164,7 @@ pub fn ask(key: &str) -> bool {
     }
 }
 
-fn on_main<T: Send + 'static>(
+pub fn on_main<T: Send + 'static>(
     work: impl FnOnce(MainThreadMarker) -> T + Send + 'static,
 ) -> Option<T> {
     if let Some(mtm) = MainThreadMarker::new() {
@@ -503,4 +504,113 @@ pub fn open_app(name: &str) -> bool {
         .args(["-a", name])
         .status()
         .is_ok_and(|status| status.success())
+}
+
+fn attached(path: &str) -> Option<Retained<AnyObject>> {
+    if path.is_empty() {
+        return None;
+    }
+    let url = NSURL::fileURLWithPath(&NSString::from_str(path));
+    unsafe {
+        msg_send![
+            class!(UNNotificationAttachment),
+            attachmentWithIdentifier: ns_string!("picture"),
+            URL: &*url,
+            options: std::ptr::null::<AnyObject>(),
+            error: std::ptr::null_mut::<*mut NSError>()
+        ]
+    }
+}
+
+fn category(id: &str, design: &Design) -> Retained<AnyObject> {
+    let actions: Vec<Retained<AnyObject>> = design
+        .buttons
+        .iter()
+        .enumerate()
+        .map(|(at, button)| unsafe {
+            msg_send![
+                class!(UNNotificationAction),
+                actionWithIdentifier: &*NSString::from_str(&format!("link{at}")),
+                title: &*NSString::from_str(&button.label),
+                options: 0usize
+            ]
+        })
+        .collect();
+    unsafe {
+        msg_send![
+            class!(UNNotificationCategory),
+            categoryWithIdentifier: &*NSString::from_str(id),
+            actions: &*NSArray::from_retained_slice(&actions),
+            intentIdentifiers: &*NSArray::<NSString>::new(),
+            options: 0usize
+        ]
+    }
+}
+
+pub fn notify(id: &str, design: &Design) -> bool {
+    let (tell, answer) = channel();
+    let done = RcBlock::new(move |error: *mut NSError| {
+        let _ = tell.send(error.is_null());
+    });
+    objc2::rc::autoreleasepool(|_| unsafe {
+        let content: Retained<AnyObject> = msg_send![class!(UNMutableNotificationContent), new];
+        let text = NSString::from_str;
+        let _: () = msg_send![&*content, setTitle: &*text(&design.title)];
+        let _: () = msg_send![&*content, setSubtitle: &*text(&design.subtitle)];
+        let _: () = msg_send![&*content, setBody: &*text(&design.whole_body())];
+        if !design.silent {
+            let sound: Option<Retained<AnyObject>> =
+                msg_send![class!(UNNotificationSound), defaultSound];
+            let _: () = msg_send![&*content, setSound: sound.as_deref()];
+        }
+        if let Some(picture) = attached(&design.image).or_else(|| attached(&design.icon)) {
+            let _: () =
+                msg_send![&*content, setAttachments: &*NSArray::from_retained_slice(&[picture])];
+        }
+        let center: Retained<AnyObject> =
+            msg_send![class!(UNUserNotificationCenter), currentNotificationCenter];
+        if !design.buttons.is_empty() {
+            let names: Vec<_> = (0..design.buttons.len())
+                .map(|at| text(&format!("link{at}")))
+                .collect();
+            let links: Vec<_> = design.buttons.iter().map(|b| text(&b.link)).collect();
+            let names: Vec<&NSString> = names.iter().map(|name| &**name).collect();
+            let info = NSDictionary::from_retained_objects(&names, &links);
+            let _: () = msg_send![&*content, setUserInfo: &*info];
+            let _: () = msg_send![&*content, setCategoryIdentifier: &*text(id)];
+        }
+        let request: Retained<AnyObject> = msg_send![
+            class!(UNNotificationRequest),
+            requestWithIdentifier: &*text(id),
+            content: &*content,
+            trigger: std::ptr::null::<AnyObject>()
+        ];
+        if design.buttons.is_empty() {
+            let _: () = msg_send![
+                &*center,
+                addNotificationRequest: &*request,
+                withCompletionHandler: &*done
+            ];
+        } else {
+            let mine = category(id, design);
+            let held = center.clone();
+            let add = RcBlock::new(move |known: *mut AnyObject| {
+                let all: Retained<AnyObject> = msg_send![known, setByAddingObject: &*mine];
+                let _: () = msg_send![&*held, setNotificationCategories: &*all];
+                let _: () = msg_send![
+                    &*held,
+                    addNotificationRequest: &*request,
+                    withCompletionHandler: &*done
+                ];
+            });
+            let _: () = msg_send![&*center, getNotificationCategoriesWithCompletionHandler: &*add];
+        }
+    });
+    answer
+        .recv_timeout(Duration::from_secs(10))
+        .unwrap_or(false)
+}
+
+pub fn to_front() {
+    on_main(|_| rune_notify::bring_to_front());
 }

@@ -1,5 +1,6 @@
 use std::io::Read;
 use std::net::Ipv4Addr;
+use std::sync::LazyLock;
 
 const MAX_PAGE_BYTES: u64 = 1_500_000;
 const MAX_REDIRECTS: usize = 4;
@@ -95,12 +96,16 @@ fn follow(current: &str, next: &str) -> String {
     )
 }
 
-fn fetch(url: &str) -> Option<String> {
-    let agent = crate::net::builder(5, 8)
+static AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| {
+    crate::net::builder(5, 8)
         .timeout(std::time::Duration::from_secs(9))
         .redirects(0)
         .user_agent("Mozilla/5.0 (Linux; Android 15) Orryn/0.5")
-        .build();
+        .build()
+});
+
+fn fetch(url: &str) -> Option<String> {
+    let agent = &*AGENT;
     let mut current = url.to_string();
     for _ in 0..=MAX_REDIRECTS {
         if !is_public(&current) {
@@ -129,6 +134,10 @@ fn fetch(url: &str) -> Option<String> {
         return Some(String::from_utf8_lossy(&bytes).into_owned());
     }
     None
+}
+
+pub fn plain(html: &str) -> String {
+    blocks(html).join("\n")
 }
 
 fn blocks(html: &str) -> Vec<String> {

@@ -2,6 +2,7 @@ use std::os::windows::process::CommandExt;
 use std::process::Command;
 
 use serde_json::{Value, json};
+use windows::Data::Xml::Dom::XmlDocument;
 use windows::Devices::Bluetooth::{BluetoothDevice, BluetoothLEDevice};
 use windows::Devices::Enumeration::DeviceInformation;
 use windows::Devices::Geolocation::{GeolocationAccessStatus, Geolocator};
@@ -9,10 +10,12 @@ use windows::Devices::Radios::{Radio, RadioKind, RadioState};
 use windows::Security::Authorization::AppCapabilityAccess::{
     AppCapability, AppCapabilityAccessStatus,
 };
+use windows::UI::Notifications::{ToastNotification, ToastNotificationManager};
 use windows::core::{HSTRING, Result as Outcome};
 use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 
 use super::desktop::Status;
+use crate::notify::Design;
 
 pub const NO_WINDOW: u32 = 0x0800_0000;
 
@@ -134,4 +137,83 @@ Start-Process ("shell:AppsFolder\" + $a.AppID)"#;
         .env("ORRYN_APP", name)
         .status()
         .is_ok_and(|status| status.success())
+}
+
+fn escaped(text: &str) -> String {
+    text.chars()
+        .filter(|c| !c.is_control() || c.is_whitespace())
+        .collect::<String>()
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+fn source(path: &str) -> String {
+    let path = crate::tools::pct_encode(&path.replace('\\', "/"))
+        .replace("%2F", "/")
+        .replace("%3A", ":");
+    escaped(&format!("file:///{path}"))
+}
+
+pub fn notify(id: &str, design: &Design) -> bool {
+    let mut shown = String::new();
+    if !design.image.is_empty() {
+        shown.push_str(&format!(
+            "<image placement=\"hero\" src=\"{}\"/>",
+            source(&design.image)
+        ));
+    }
+    if !design.icon.is_empty() {
+        shown.push_str(&format!(
+            "<image placement=\"appLogoOverride\" src=\"{}\"/>",
+            source(&design.icon)
+        ));
+    }
+    for text in [&design.title, &design.subtitle, &design.whole_body()] {
+        if !text.is_empty() {
+            shown.push_str(&format!("<text>{}</text>", escaped(text)));
+        }
+    }
+    if let Some(percent) = design.percent {
+        let percent = percent.min(100);
+        shown.push_str(&format!(
+            "<progress value=\"{:.2}\" valueStringOverride=\"{percent}%\" status=\"\"/>",
+            f32::from(percent) / 100.0
+        ));
+    }
+    let buttons: String = design
+        .buttons
+        .iter()
+        .map(|button| {
+            format!(
+                "<action activationType=\"protocol\" content=\"{}\" arguments=\"{}\"/>",
+                escaped(&button.label),
+                escaped(&button.link)
+            )
+        })
+        .collect();
+    let layout = format!(
+        "<toast{}><visual><binding template=\"ToastGeneric\">{shown}</binding></visual><actions>{buttons}</actions>{}</toast>",
+        if design.urgent {
+            " scenario=\"urgent\""
+        } else {
+            ""
+        },
+        if design.silent {
+            "<audio silent=\"true\"/>"
+        } else {
+            ""
+        }
+    );
+    (|| -> Outcome<()> {
+        let document = XmlDocument::new()?;
+        document.LoadXml(&HSTRING::from(layout))?;
+        let toast = ToastNotification::CreateToastNotification(&document)?;
+        let tag: String = id.chars().take(60).collect();
+        toast.SetTag(&HSTRING::from(tag))?;
+        ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from("com.mfhapps.orryn"))?
+            .Show(&toast)
+    })()
+    .is_ok()
 }

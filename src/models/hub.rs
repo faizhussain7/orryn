@@ -12,12 +12,13 @@ use serde_json::Value;
 
 use crate::agent::Wake;
 
+const ARCHITECTURES: &str = include_str!("architectures.txt");
 const API: &str = "https://huggingface.co/api";
 const AVATARS: &str = "https://cdn-avatars.huggingface.co/";
 const MAX_JSON: u64 = 4 * 1024 * 1024;
 const MAX_AVATAR: u64 = 2 * 1024 * 1024;
 const FRESH: Duration = Duration::from_secs(7 * 24 * 60 * 60);
-const WORKERS: usize = 3;
+const WORKERS: usize = 8;
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct RepoFacts {
@@ -136,7 +137,7 @@ fn start(shared: Arc<Shared>, wake: Wake) -> Sender<Job> {
 }
 
 fn work(shared: &Shared, receiver: &Mutex<Receiver<Job>>, wake: &Wake) {
-    let agent = crate::net::builder(6, 12).build();
+    let agent = crate::net::shared(6, 12);
     let dir = crate::paths::app_root().join("hub");
     let _ = std::fs::create_dir_all(&dir);
     loop {
@@ -350,6 +351,22 @@ fn valid_repo(repo: &str) -> bool {
 
 pub fn owner(repo: &str) -> &str {
     repo.split('/').next().unwrap_or(repo)
+}
+
+pub fn check_supported(repo: &str) -> Result<(), String> {
+    if !valid_repo(repo) {
+        return Ok(());
+    }
+    let agent = crate::net::shared(6, 12);
+    let architecture = get(&agent, &format!("{API}/models/{repo}"), MAX_JSON)
+        .and_then(|body| serde_json::from_slice::<Value>(&body).ok())
+        .and_then(|json| text(&json["gguf"]["architecture"]));
+    match architecture {
+        Some(kind) if !ARCHITECTURES.lines().any(|known| known == kind) => Err(format!(
+            "Orryn can't run this type of model yet ({kind}). Choose a different model."
+        )),
+        _ => Ok(()),
+    }
 }
 
 fn text(value: &Value) -> Option<String> {

@@ -93,9 +93,13 @@ One interface adapts to portrait, landscape and desktop windows, in dark or ligh
 - **Web lookups, page reading and image search**, off until you switch Web on. The model searches only when a question needs it, and leaves the web alone when you say so.
 - **Live links**: a map, video or page opens inside the chat on macOS and Windows, ready to use. On Android it opens in the built-in browser.
 - **Your device**: ask in your own words and the model picks a tool by itself. It can read battery, storage, network, location, photos, Bluetooth, clipboard, contacts and calendar, add events, show notifications and open apps. Each private source needs your permission first. Windows has no contacts or calendar access.
+- **Other apps**: ask for something inside an app, such as sending a message or playing a song. The model opens the app, reads what is on its screen, then taps, types and scrolls step by step. It works the same way in any app on Android, macOS and Windows that describes its screen to accessibility tools.
+- **Notifications the model designs**: pictures, lists, progress, countdowns, colours and link buttons, as far as each system supports them.
+- **Live progress**: while a reply runs in the background, its notification shows the current step, and you can answer a question from there.
+- **Attachments**: text, code, PDF, Word, Excel, PowerPoint, OpenDocument, RTF, EPUB, web pages and ZIP archives. For long ones the model gets the passages that best match your question. Scans and photos are not read.
 - **Your files**: find and open them, read text, PDF, Word, Excel and PowerPoint files, and save text files.
 - **The terminal**: for anything else, the model can use zsh on macOS, PowerShell on Windows or the Android shell, step by step. It reads each result, corrects its mistakes and carries on until the task is done.
-- **You set the pace**: the mode button in the message box switches between **Ask first**, **Auto edits** (saves new files by itself) and **Auto run** (runs commands by itself). Commands that only look always run. Commands known to delete, stop or send things always ask, and so does any action after the reply has read a file, an attachment or a web page.
+- **You set the pace**: the mode button in the message box switches between **Ask first**, **Auto edits** (saves new files by itself) and **Auto run** (runs commands and uses apps by itself). Commands that only look always run. Commands known to delete, stop or send things, and buttons that look like they send, buy or delete, always ask, and so does any action after the reply has read a file, an attachment or a web page.
 
 ## Privacy
 

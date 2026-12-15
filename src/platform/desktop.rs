@@ -7,8 +7,12 @@ use serde_json::{Value, json};
 
 #[cfg(target_os = "macos")]
 use super::macos as system;
+#[cfg(target_os = "macos")]
+use super::macos_screen as screen;
 #[cfg(target_os = "windows")]
 use super::windows as system;
+#[cfg(target_os = "windows")]
+use super::windows_screen as screen;
 
 const ANSWER: Duration = Duration::from_secs(120);
 
@@ -129,6 +133,7 @@ fn connected() -> bool {
 pub fn call(method: &str, args: &str) -> Result<String, String> {
     let args: Value = serde_json::from_str(args).map_err(|e| e.to_string())?;
     let text = |key: &str| args[key].as_str().unwrap_or_default();
+    let number = |key: &str| args[key].as_u64().unwrap_or_default() as usize;
     let limit = args["limit"].as_u64().unwrap_or(8) as usize;
     let value = match method {
         "checkPermission" => json!(status(text("key")) == Status::Allowed),
@@ -142,6 +147,17 @@ pub fn call(method: &str, args: &str) -> Result<String, String> {
         "battery" => system::battery().ok_or("This computer has no battery")?,
         "connectivity" => json!(if connected() { "Connected" } else { "Offline" }),
         "clipboardText" => json!(system::clipboard()?),
+        "notifyDesign" => {
+            let design: crate::notify::Design =
+                serde_json::from_value(args.clone()).map_err(|e| e.to_string())?;
+            json!(rune_notify::available() && system::notify(text("id"), &design))
+        }
+        "screenFind" => screen::find(text("app"))?,
+        "screenOpen" => screen::open(text("id"), text("name"))?,
+        "screenLook" => screen::look()?,
+        "screenTap" => screen::tap(text("id"), number("item"), text("label"))?,
+        "screenType" => screen::type_text(text("id"), number("item"), text("text"))?,
+        "screenPress" => screen::press(text("id"), text("key"))?,
         "openApp" => json!(system::open_app(text("name"))),
         #[cfg(target_os = "macos")]
         "listPhotos" => json!(system::photos(limit)),

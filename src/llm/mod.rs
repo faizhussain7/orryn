@@ -2,6 +2,8 @@ mod echo;
 
 #[cfg(feature = "llm")]
 mod llama;
+#[cfg(feature = "llm")]
+mod load;
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 

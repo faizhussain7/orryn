@@ -1,9 +1,47 @@
+use std::collections::HashMap;
 use std::fmt;
-use std::time::Duration;
+use std::net::{SocketAddr, ToSocketAddrs};
+use std::sync::LazyLock;
+use std::time::{Duration, Instant};
+
+use parking_lot::Mutex;
 
 pub const LOST: &str = "Connection lost";
 
 const AGENT: &str = concat!("Orryn/", env!("CARGO_PKG_VERSION"), " (MFH Apps)");
+
+const IDLE: usize = 64;
+const IDLE_PER_HOST: usize = 16;
+const ADDRESS_AGE: Duration = Duration::from_secs(60);
+
+type Addresses = HashMap<String, (Instant, Vec<SocketAddr>)>;
+type Agents = HashMap<(u64, u64), ureq::Agent>;
+
+static ADDRESSES: LazyLock<Mutex<Addresses>> = LazyLock::new(Mutex::default);
+static AGENTS: LazyLock<Mutex<Agents>> = LazyLock::new(Mutex::default);
+
+fn resolve(host: &str) -> std::io::Result<Vec<SocketAddr>> {
+    if let Some((at, found)) = ADDRESSES.lock().get(host)
+        && at.elapsed() < ADDRESS_AGE
+    {
+        return Ok(found.clone());
+    }
+    let found: Vec<SocketAddr> = host.to_socket_addrs()?.collect();
+    if !found.is_empty() {
+        ADDRESSES
+            .lock()
+            .insert(host.to_string(), (Instant::now(), found.clone()));
+    }
+    Ok(found)
+}
+
+pub fn shared(connect_secs: u64, read_secs: u64) -> ureq::Agent {
+    AGENTS
+        .lock()
+        .entry((connect_secs, read_secs))
+        .or_insert_with(|| builder(connect_secs, read_secs).build())
+        .clone()
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Failure {
@@ -44,6 +82,7 @@ impl From<ureq::Error> for Failure {
             ureq::Error::Status(code, _) if code >= 500 => Self::Server(code),
             ureq::Error::Status(code, _) => Self::Refused(code),
             ureq::Error::Transport(transport) => {
+                ADDRESSES.lock().clear();
                 let text = transport.to_string().to_ascii_lowercase();
                 if text.contains("certificate") || text.contains("tls") {
                     Self::Secure
@@ -61,6 +100,9 @@ pub fn builder(connect_secs: u64, read_secs: u64) -> ureq::AgentBuilder {
     ureq::AgentBuilder::new()
         .user_agent(AGENT)
         .try_proxy_from_env(!cfg!(test))
+        .resolver(resolve)
+        .max_idle_connections(IDLE)
+        .max_idle_connections_per_host(IDLE_PER_HOST)
         .timeout_connect(Duration::from_secs(connect_secs))
         .timeout_read(Duration::from_secs(read_secs))
         .timeout_write(Duration::from_secs(read_secs))

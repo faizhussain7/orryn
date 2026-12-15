@@ -35,6 +35,16 @@ Only the latest release on `main` receives security fixes.
   a file, attachment or web page was read always ask. The list is a safeguard,
   not a sandbox: in Auto run, a script or an unusual command can still change or
   delete your files without asking.
+- Orryn can use other apps only after you switch on Control other apps on
+  Android (Accessibility) or macOS (Accessibility). Windows has no such switch,
+  so there only Orryn's own questions apply. In Ask first and Auto edits, Orryn
+  asks before it uses each app in a reply. In every mode it asks before pressing
+  Enter or a button whose name looks like it sends, buys or deletes. That check
+  reads button names, so it can miss one.
+- Orryn refuses system settings, installers, terminals, password apps and known
+  banking and payment apps by name, and does not type into password fields. The
+  list cannot name every such app. What it reads from a screen goes only to the
+  model on your device, and the web is blocked for the rest of that reply.
 - The model can only read web pages that you linked or that a search returned.
 - Downloaded model files are checked against their published SHA-256.
 

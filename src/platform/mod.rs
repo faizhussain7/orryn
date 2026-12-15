@@ -4,10 +4,14 @@ mod android;
 mod desktop;
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(target_os = "macos")]
+mod macos_screen;
 #[cfg(any(target_os = "android", target_os = "macos", target_os = "windows"))]
 pub mod shell;
 #[cfg(target_os = "windows")]
 mod windows;
+#[cfg(target_os = "windows")]
+mod windows_screen;
 
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -66,8 +70,59 @@ pub mod replies {
         let _ = call::<bool>("replyStart", json!({}));
     }
 
-    pub fn stop(completed: bool) {
-        let _ = call::<bool>("replyStop", json!({ "completed": completed }));
+    pub fn update(view: Value) {
+        let _ = call::<bool>("replyUpdate", view);
+    }
+
+    pub fn stop(title: &str, body: &str) {
+        let _ = call::<bool>("replyStop", json!({ "title": title, "body": body }));
+    }
+}
+
+#[cfg(any(target_os = "android", target_os = "macos", target_os = "windows"))]
+pub mod designs {
+    use super::*;
+    use crate::notify::Design;
+
+    pub fn post(id: &str, design: &Design) -> bool {
+        let mut args = json!(design);
+        args["id"] = id.into();
+        call("notifyDesign", args).unwrap_or(false)
+    }
+}
+
+pub mod screens {
+    use super::*;
+    use crate::screen::{App, Screen};
+
+    pub fn find(app: &str) -> Result<App, String> {
+        call("screenFind", json!({ "app": app }))
+    }
+
+    pub fn open(app: &App) -> Result<Screen, String> {
+        call("screenOpen", json!({ "id": app.id, "name": app.name }))
+    }
+
+    pub fn look() -> Result<Screen, String> {
+        call("screenLook", json!({}))
+    }
+
+    pub fn tap(id: &str, item: usize, label: &str) -> Result<Screen, String> {
+        call(
+            "screenTap",
+            json!({ "id": id, "item": item, "label": label }),
+        )
+    }
+
+    pub fn type_text(id: &str, item: usize, text: &str) -> Result<Screen, String> {
+        call(
+            "screenType",
+            json!({ "id": id, "item": item, "text": text }),
+        )
+    }
+
+    pub fn press(id: &str, key: &str) -> Result<Screen, String> {
+        call("screenPress", json!({ "id": id, "key": key }))
     }
 }
 
@@ -298,3 +353,9 @@ pub mod notices {
         let _ = call::<bool>("notifyCancel", json!({ "id": id }));
     }
 }
+
+#[cfg(target_os = "macos")]
+pub use macos::to_front;
+
+#[cfg(not(any(target_os = "android", target_os = "macos")))]
+pub use rune_notify::bring_to_front as to_front;

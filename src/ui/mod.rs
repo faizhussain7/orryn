@@ -60,10 +60,7 @@ const FONTS: &[&[u8]] = &[
     include_bytes!("../../assets/fonts/Marcellus-Regular.ttf"),
 ];
 type Ran = Arc<Mutex<Option<(String, String)>>>;
-type Picked = Arc<Mutex<Option<(String, Option<String>)>>>;
-
-const MAX_ATTACHMENT: u64 = 200 * 1024;
-const ATTACHMENT_CHARS: usize = if MOBILE { 8000 } else { usize::MAX };
+type Picked = Arc<Mutex<Option<(String, Result<String, String>)>>>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
@@ -419,15 +416,27 @@ impl App {
         let name = path
             .file_name()
             .map_or_else(|| "file".into(), |n| n.to_string_lossy().into_owned());
-        let small = std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() <= MAX_ATTACHMENT);
-        match small.then(|| std::fs::read_to_string(path).ok()).flatten() {
-            Some(text) => self.attach_text(name, text, tx),
-            None => self.say("Only text files up to 200 KB can be attached", tx),
-        }
+        let path = path.clone();
+        self.read_attachment(name, tx, move || crate::documents::attached(&path));
+    }
+
+    fn read_attachment(
+        &mut self,
+        name: String,
+        tx: &mut Tx,
+        read: impl FnOnce() -> Result<String, String> + Send + 'static,
+    ) {
+        self.say(format!("Reading {name}…"), tx);
+        let (picked, wake) = (self.picked.clone(), self.wake());
+        std::thread::spawn(move || {
+            let found = read();
+            *picked.lock() = Some((name, found));
+            wake();
+        });
     }
 
     fn attach_text(&mut self, name: String, text: String, tx: &mut Tx) {
-        let text = text.chars().take(ATTACHMENT_CHARS).collect();
+        self.toast = None;
         self.chat.attachment = Some((name, text));
         self.go(Tab::Chat, tx);
         tx.focus("composer", false);
@@ -664,8 +673,19 @@ impl App {
                     (message, None)
                 });
             }
-            GenUiAction::TriggerReminder { title, body } => {
-                crate::notify::reminder(&title, &body);
+            GenUiAction::TriggerReminder {
+                title,
+                body,
+                design,
+            } => {
+                crate::notify::designed(&design.map_or_else(
+                    || crate::notify::Design {
+                        title,
+                        body,
+                        ..Default::default()
+                    },
+                    |design| *design,
+                ));
                 self.say("Reminder notification sent", tx);
             }
         }
@@ -783,8 +803,8 @@ impl App {
         let picked = self.picked.lock().take();
         if let Some((name, text)) = picked {
             match text {
-                Some(text) => self.attach_text(name, text, tx),
-                None => self.say("Only text files up to 200 KB can be attached", tx),
+                Ok(text) => self.attach_text(name, text, tx),
+                Err(error) => self.say(error, tx),
             }
             changed = true;
         }

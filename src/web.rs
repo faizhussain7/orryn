@@ -61,9 +61,10 @@ fn words(text: &str) -> impl Iterator<Item = String> + '_ {
 }
 
 pub fn wants_image(prompt: &str) -> bool {
+    const ELSEWHERE: &[&str] = &["my", "gallery", "notification", "notifications", "notify"];
     let all: Vec<String> = words(prompt).collect();
     all.iter().any(|w| IMAGE_WORDS.contains(&w.as_str()))
-        && !all.iter().any(|w| w == "my" || w == "gallery")
+        && !all.iter().any(|w| ELSEWHERE.contains(&w.as_str()))
 }
 
 fn count_at(all: &[String], at: usize) -> Option<usize> {
@@ -161,20 +162,19 @@ fn wiki_pictures(agent: &ureq::Agent, url: &str, thumb: fn(&Value) -> &Value) ->
 
 fn picture_candidates(agent: &ureq::Agent, subject: &str) -> Vec<Candidate> {
     let query = url_encode(subject);
-    let mut found = wiki_pictures(
-        agent,
-        &format!(
-            "https://en.wikipedia.org/w/api.php?action=query&format=json&formatversion=2&generator=search&gsrsearch={query}&gsrlimit=1&prop=pageimages|info&inprop=url&piprop=thumbnail&pithumbsize=1280"
-        ),
-        |page| &page["thumbnail"]["source"],
+    let article = format!(
+        "https://en.wikipedia.org/w/api.php?action=query&format=json&formatversion=2&generator=search&gsrsearch={query}&gsrlimit=1&prop=pageimages|info&inprop=url&piprop=thumbnail&pithumbsize=1280"
     );
-    found.extend(wiki_pictures(
-        agent,
-        &format!(
-            "https://commons.wikimedia.org/w/api.php?action=query&format=json&formatversion=2&generator=search&gsrnamespace=6&gsrlimit=8&gsrsearch={query}+filetype:bitmap&prop=imageinfo&iiprop=url&iiurlwidth=1280"
-        ),
-        |page| &page["imageinfo"][0]["thumburl"],
-    ));
+    let commons = format!(
+        "https://commons.wikimedia.org/w/api.php?action=query&format=json&formatversion=2&generator=search&gsrnamespace=6&gsrlimit=8&gsrsearch={query}+filetype:bitmap&prop=imageinfo&iiprop=url&iiurlwidth=1280"
+    );
+    let mut found = std::thread::scope(|scope| {
+        let more = scope
+            .spawn(|| wiki_pictures(agent, &commons, |page| &page["imageinfo"][0]["thumburl"]));
+        let mut found = wiki_pictures(agent, &article, |page| &page["thumbnail"]["source"]);
+        found.extend(more.join().unwrap_or_default());
+        found
+    });
     if found.len() < 8
         && let Some(body) = json(
             agent,
@@ -237,7 +237,7 @@ pub fn find_images(subject: &str, limit: usize) -> Vec<WebImage> {
 }
 
 fn agent() -> ureq::Agent {
-    crate::net::builder(6, 10).build()
+    crate::net::shared(6, 10)
 }
 
 #[derive(Debug, Clone)]
@@ -512,19 +512,28 @@ fn search_news(agent: &ureq::Agent, query: &str, max: usize) -> Vec<WebResult> {
         .unwrap_or_default()
 }
 
+static SEARCH: std::sync::LazyLock<ureq::Agent> = std::sync::LazyLock::new(|| {
+    crate::net::builder(6, 10)
+        .timeout(std::time::Duration::from_secs(12))
+        .user_agent("Mozilla/5.0 (Linux; Android 15) Orryn/0.5")
+        .build()
+});
+
 pub fn search_web(query: &str, max_results: usize) -> Result<Vec<WebResult>, Failure> {
     let clean = normalize_query(query);
     if clean.is_empty() {
         return Ok(Vec::new());
     }
 
-    let agent = crate::net::builder(6, 10)
-        .timeout(std::time::Duration::from_secs(12))
-        .user_agent("Mozilla/5.0 (Linux; Android 15) Orryn/0.5")
-        .build();
+    let agent = &*SEARCH;
+    let (first, news) = std::thread::scope(|scope| {
+        let news = is_news(&clean).then(|| scope.spawn(|| search_news(agent, &clean, max_results)));
+        let first = search_ddg_html(agent, &clean, max_results);
+        (first, news.and_then(|news| news.join().ok()))
+    });
 
     let mut problem = None;
-    let mut found = match search_ddg_html(&agent, &clean, max_results) {
+    let mut found = match first {
         Ok(found) => found,
         Err(Failure::Offline) => return Err(Failure::Offline),
         Err(failure) => {
@@ -532,13 +541,12 @@ pub fn search_web(query: &str, max_results: usize) -> Result<Vec<WebResult>, Fai
             Vec::new()
         }
     };
-    if is_news(&clean) {
-        let mut news = search_news(&agent, &clean, max_results);
+    if let Some(mut news) = news {
         news.extend(found.into_iter().take(2));
         found = news;
     }
     if found.len() < 2 {
-        for item in search_wikipedia(&agent, &clean, max_results) {
+        for item in search_wikipedia(agent, &clean, max_results) {
             if !found.iter().any(|r| r.url == item.url) {
                 found.push(item);
             }

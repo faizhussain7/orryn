@@ -1,13 +1,13 @@
-use std::fs::File;
-use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, LazyLock};
+use std::time::Duration;
 
 use parking_lot::Mutex;
 use serde::Deserialize;
-use sha2::{Digest, Sha256};
 
 use crate::agent::Wake;
+use crate::models::{Handle, download_file};
 
 pub const SUPPORTED: bool = cfg!(any(target_os = "macos", target_os = "windows"));
 
@@ -183,12 +183,11 @@ fn number(version: &str) -> Option<[u64; 3]> {
     parts.next().is_none().then_some(number)
 }
 
-fn agent() -> ureq::Agent {
-    crate::net::builder(15, 60).https_only(true).build()
-}
+static AGENT: LazyLock<ureq::Agent> =
+    LazyLock::new(|| crate::net::builder(15, 60).https_only(true).build());
 
 fn text(url: &str) -> Result<String, String> {
-    crate::net::call(agent().get(url))
+    crate::net::call(AGENT.get(url))
         .map_err(|error| error.to_string())?
         .into_string()
         .map_err(|_| crate::net::LOST.to_string())
@@ -252,38 +251,30 @@ fn fetch(
     std::fs::create_dir_all(work).map_err(storage)?;
     let path = work.join(&release.file);
 
-    let response =
-        crate::net::call(agent().get(&release.url)).map_err(|error| error.to_string())?;
-    let total = response
-        .header("content-length")
-        .and_then(|length| length.parse::<u64>().ok())
-        .unwrap_or(0);
-    let mut reader = response.into_reader().take(LARGEST);
-    let mut file = File::create(&path).map_err(storage)?;
-    let mut hash = Sha256::new();
-    let mut buffer = vec![0u8; 64 * 1024];
-    let (mut done, mut shown) = (0u64, 0u8);
-    loop {
-        let read = reader
-            .read(&mut buffer)
-            .map_err(|_| crate::net::LOST.to_string())?;
-        if read == 0 {
-            break;
-        }
-        file.write_all(&buffer[..read]).map_err(storage)?;
-        hash.update(&buffer[..read]);
-        done += read as u64;
-        let percent = (done * 100).checked_div(total).unwrap_or(0).min(100) as u8;
-        if percent != shown {
-            shown = percent;
-            updater.set(Phase::Downloading(release.version.clone(), percent), wake);
-        }
+    if !release.url.starts_with("https://") {
+        return Err("The update address is not secure".into());
     }
-    let found: String = hash
-        .finalize()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
+    let handle = Handle::default();
+    let found = std::thread::scope(|scope| {
+        let work = scope.spawn(|| download_file(&release.url, &path, &handle));
+        let mut shown = 0u8;
+        while !work.is_finished() {
+            let total = handle.total.load(Ordering::Relaxed);
+            if total > LARGEST {
+                handle.stop.store(true, Ordering::Relaxed);
+            }
+            let done = handle.downloaded.load(Ordering::Relaxed);
+            let percent = (done * 100).checked_div(total).unwrap_or(0).min(100) as u8;
+            if percent != shown {
+                shown = percent;
+                updater.set(Phase::Downloading(release.version.clone(), percent), wake);
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        work.join()
+            .unwrap_or_else(|_| Err("The update could not be downloaded".into()))
+    })
+    .map_err(|error| error.replace(" · download again to resume", ""))?;
     if found != wanted {
         return Err("The download did not match its checksum".into());
     }
