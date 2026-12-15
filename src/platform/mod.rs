@@ -1,14 +1,25 @@
 #[cfg(target_os = "android")]
 mod android;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+mod desktop;
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(any(target_os = "android", target_os = "macos", target_os = "windows"))]
+pub mod shell;
+#[cfg(target_os = "windows")]
+mod windows;
 
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "macos", target_os = "windows")))]
 fn raw_call(method: &str, _args: &str) -> Result<String, String> {
-    Err(format!("{method} is only available on Android"))
+    Err(format!("{method} is not available on this device"))
 }
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+use desktop::call as raw_call;
 
 #[cfg(target_os = "android")]
 use android::call as raw_call;
@@ -36,6 +47,10 @@ pub mod permissions {
 
     pub fn request(key: &str) -> bool {
         call("requestPermission", json!({ "key": key })).unwrap_or(false)
+    }
+
+    pub fn refused(key: &str) -> bool {
+        call("permissionRefused", json!({ "key": key })).unwrap_or(false)
     }
 
     pub fn open_app_settings() -> bool {
@@ -101,6 +116,15 @@ pub mod intents {
 
     pub fn share_text(text: &str, subject: Option<&str>) -> Result<(), String> {
         call::<bool>("shareText", json!({ "text": text, "subject": subject })).map(|_| ())
+    }
+
+    pub fn open_app(name: &str) -> bool {
+        call("openApp", json!({ "name": name })).unwrap_or(false)
+    }
+
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    pub fn open_file(path: &str) -> bool {
+        call("openFile", json!({ "path": path })).unwrap_or(false)
     }
 
     #[cfg(target_os = "android")]

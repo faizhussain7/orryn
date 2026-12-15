@@ -45,6 +45,13 @@ cat >"$APP/Contents/Info.plist" <<PLIST
   <key>NSDocumentsFolderUsageDescription</key><string>Orryn opens files in Documents that you attach, add as a model or ask about.</string>
   <key>NSDownloadsFolderUsageDescription</key><string>Orryn opens files in Downloads that you attach, add as a model or ask about.</string>
   <key>NSRemovableVolumesUsageDescription</key><string>Orryn opens files on external drives that you attach, add as a model or ask about.</string>
+  <key>NSContactsUsageDescription</key><string>Orryn looks up people when you ask. Contacts stay on this Mac.</string>
+  <key>NSCalendarsUsageDescription</key><string>Orryn reads your schedule and adds events when you ask. It stays on this Mac.</string>
+  <key>NSCalendarsFullAccessUsageDescription</key><string>Orryn reads your schedule and adds events when you ask. It stays on this Mac.</string>
+  <key>NSLocationUsageDescription</key><string>Orryn reads where you are when you ask.</string>
+  <key>NSLocationWhenInUseUsageDescription</key><string>Orryn reads where you are when you ask.</string>
+  <key>NSPhotoLibraryUsageDescription</key><string>Orryn lists your recent photos when you ask. Photos stay on this Mac.</string>
+  <key>NSAppleEventsUsageDescription</key><string>Commands you approve in Orryn can control other apps.</string>
   <key>UTImportedTypeDeclarations</key>
   <array><dict>
     <key>UTTypeIdentifier</key><string>org.ggml.gguf</string>
