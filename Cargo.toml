@@ -50,6 +50,9 @@ fs4 = "1.1"
 sysinfo = { version = "0.36", default-features = false, features = ["system"] }
 open = "5"
 
+[target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
+wry = { version = "0.58", default-features = false }
+
 [target.'cfg(target_os = "macos")'.dependencies]
 sha2 = { version = "0.10", features = ["asm"] }
 keyring = { version = "3", features = ["apple-native"] }

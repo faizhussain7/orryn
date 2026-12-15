@@ -2,9 +2,11 @@ use crate::agent::{AgentStep, Progress, Request, StepKind, StepStatus, Turn, Wak
 use crate::background;
 use crate::genui::UiBlock;
 use crate::llm::ChatMsg;
+use crate::page;
 use crate::reader;
 use crate::reasoning;
 use crate::state::{ChatSession, OrrynState, SavedMessage, SharedState, read_picture};
+use crate::surface::has_page;
 use crate::tools;
 use crate::web;
 
@@ -33,6 +35,8 @@ pub struct Chat {
     pub session_id: String,
     pub messages: Vec<Message>,
     pub attachment: Option<(String, String)>,
+    pub create: bool,
+    backup: Option<(u64, String)>,
     next_id: u64,
     turn: Option<(u64, Turn)>,
 }
@@ -234,6 +238,7 @@ impl Chat {
         });
         let history = self.history();
         let mut request = self.request(prompt.clone(), history, state);
+        self.create = false;
         if request.slash_tool.is_none() {
             request.attachment = self.attachment.take();
         }
@@ -270,7 +275,7 @@ impl Chat {
     }
 
     fn request(&self, prompt: String, history: Vec<ChatMsg>, state: &SharedState) -> Request {
-        let (web_on, device_tools, cards, memory_context, memory_count) = {
+        let (web_on, device_tools, memory_context, memory_count) = {
             let g = state.read();
             let facts: Vec<&str> = if g.settings.use_memory {
                 g.memories.iter().map(|m| m.text.as_str()).collect()
@@ -280,7 +285,6 @@ impl Chat {
             (
                 g.settings.web_search,
                 g.settings.use_tools,
-                g.settings.show_cards && g.settings.interactive_cards,
                 facts.join("\n"),
                 facts.len(),
             )
@@ -300,6 +304,9 @@ impl Chat {
             && links.is_empty())
             || prompt.to_ascii_lowercase().starts_with("/web ");
         let search_query = do_web.then(|| web::contextual_query(&prompt, self.previous_question()));
+        let page = slash_tool.is_none()
+            && image.is_none()
+            && (self.create || page::wanted(&prompt) || self.shows_page() && page::edits(&prompt));
         Request {
             prompt,
             history,
@@ -308,13 +315,67 @@ impl Chat {
             slash_tool,
             web: search_query,
             links,
-            device_tools,
-            cards,
+            device_tools: device_tools && !page,
+            page,
             image,
             attachment: None,
             session: self.session_id.clone(),
             reply: 0,
             partial: String::new(),
+        }
+    }
+
+    fn shows_page(&self) -> bool {
+        self.messages
+            .iter()
+            .rev()
+            .find(|m| !m.user)
+            .is_some_and(|m| has_page(reasoning::answer(&m.body)))
+    }
+
+    pub fn repair(&mut self, error: &str, state: &SharedState, wake: Wake) -> bool {
+        if self.pending() || self.messages.last().is_none_or(|m| m.user) || !self.shows_page() {
+            return false;
+        }
+        let mut history = self.history();
+        history.push(ChatMsg::User(format!(
+            "The page has this problem: {error}\nAnswer with the whole page, corrected."
+        )));
+        let prompt = self
+            .messages
+            .iter()
+            .rev()
+            .find(|m| m.user)
+            .map(|m| m.body.clone())
+            .unwrap_or_default();
+        let mut request = self.request(prompt, history, state);
+        request.slash_tool = None;
+        request.web = None;
+        request.image = None;
+        request.links.clear();
+        request.device_tools = false;
+        request.page = true;
+        let Some(reply) = self.messages.last_mut() else {
+            return false;
+        };
+        request.reply = reply.id;
+        self.backup = Some((reply.id, std::mem::take(&mut reply.body)));
+        reply.streaming = true;
+        reply.steps = vec![AgentStep::running(
+            StepKind::Model,
+            "Fixing the page…",
+            Some(error.to_string()),
+        )];
+        self.turn = Some((reply.id, Turn::start(request, state.clone(), wake)));
+        true
+    }
+
+    fn keep_page(&mut self) {
+        if let Some((id, body)) = self.backup.take()
+            && let Some(message) = self.messages.iter_mut().find(|m| m.id == id)
+            && !has_page(reasoning::answer(&message.body))
+        {
+            message.body = body;
         }
     }
 
@@ -374,6 +435,7 @@ impl Chat {
         }
         if finished {
             self.turn = None;
+            self.keep_page();
             self.persist(state);
         }
         true
@@ -400,6 +462,7 @@ impl Chat {
                 };
             }
         }
+        self.keep_page();
     }
 
     pub fn regenerate(&mut self, state: &SharedState, wake: Wake) -> bool {
@@ -410,6 +473,7 @@ impl Chat {
             return false;
         };
         let prompt = self.messages[at].body.clone();
+        self.create = self.shows_page();
         self.messages.truncate(at);
         self.send(&prompt, state, wake)
     }

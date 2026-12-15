@@ -3,6 +3,49 @@ use std::sync::OnceLock;
 use jni::objects::{GlobalRef, JClass, JObject, JString, JValue};
 use jni::{JNIEnv, JavaVM};
 
+struct Listener {
+    key: String,
+    wake: crate::agent::Wake,
+    heard: Vec<(String, String)>,
+}
+
+static PAGE: parking_lot::Mutex<Option<Listener>> = parking_lot::Mutex::new(None);
+
+pub fn listen(key: &str, wake: crate::agent::Wake) {
+    *PAGE.lock() = Some(Listener {
+        key: key.to_string(),
+        wake,
+        heard: Vec::new(),
+    });
+}
+
+pub fn heard() -> Vec<(String, String)> {
+    PAGE.lock()
+        .as_mut()
+        .map(|page| std::mem::take(&mut page.heard))
+        .unwrap_or_default()
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_mfhapps_orryn_OrrynBridge_nativePage(
+    mut env: JNIEnv,
+    _class: JClass,
+    message: JString,
+) {
+    let Ok(message) = env.get_string(&message).map(String::from) else {
+        return;
+    };
+    let wake = {
+        let mut page = PAGE.lock();
+        let Some(page) = page.as_mut().filter(|page| page.heard.len() < 64) else {
+            return;
+        };
+        page.heard.push((page.key.clone(), message));
+        page.wake.clone()
+    };
+    wake();
+}
+
 static HOST: OnceLock<(JavaVM, GlobalRef)> = OnceLock::new();
 
 #[unsafe(no_mangle)]

@@ -1,0 +1,6 @@
+@layer orryn {
+  *, *::before, *::after { box-sizing: border-box; }
+  body { margin: 0; padding: 18px; font: 15px/1.55 Inter, -apple-system, "Segoe UI", Roboto, system-ui, sans-serif; }
+  img, svg, video, canvas { max-width: 100%; }
+  button, input, select, textarea { font: inherit; }
+}

@@ -3,22 +3,6 @@ use std::collections::HashMap;
 const MAX_NODES: usize = 200;
 const MAX_DEPTH: usize = 8;
 
-pub const GUIDE: &str = r#"You can build a live interface inside your reply. Write it in a ```ui block, one element per line, children indented two spaces. Use it for comparisons, numbers, plans, choices, calculators, forms, quizzes, pictures and sources. Otherwise write plain text.
-Layout: card "title", row, column, section "title", tabs with tab "name" children
-Show: title "..", text "..", note "..", badge "..", stat "label" "value", progress "label" 70, step "title" "detail", bullet "..", link "label" https://.., picture 1 "caption" (a numbered picture you were given)
-Data: chart "title" or line "title" with child lines Name = 12 ; table with child lines a | b | c (first line is the header)
-Input: slider id "label" min max start, toggle id "label", choose id "label" "A" "B", input id "label", check id "label"
-Actions: button "label" > message sent to you ; or > copy text ; or > set id=value ; or > open https://..
-Use only these elements. Place pictures only with picture and their number. Never invent web addresses, numbers or facts to fill a card.
-{id} or {id * 3} in any text shows the live value. when="id > 2" shows an element only then.
-Example:
-```ui
-card "Trip budget"
-  slider days "Days" 1 10 3
-  stat "Estimated cost" "{days * 2500}"
-  button "Plan it" > Plan a {days} day trip
-```"#;
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     Card,
@@ -146,15 +130,53 @@ impl Node {
 pub enum Part {
     Markdown(String),
     Surface(Vec<Node>),
+    Page(String),
+}
+
+pub fn has_page(body: &str) -> bool {
+    body.contains('<') && split(body).iter().any(|part| matches!(part, Part::Page(_)))
+}
+
+fn bare_page(body: &str) -> Option<Vec<Part>> {
+    let start = body.trim_start();
+    let lower = start.to_ascii_lowercase();
+    if !lower.starts_with("<!doctype html") && !lower.starts_with("<html") {
+        return None;
+    }
+    let end = lower
+        .rfind("</html>")
+        .map_or(start.len(), |at| at + "</html>".len());
+    let mut parts = vec![Part::Page(start[..end].to_string())];
+    let rest = start[end..].trim().trim_matches('`').trim();
+    if !rest.is_empty() {
+        parts.push(Part::Markdown(rest.to_string()));
+    }
+    Some(parts)
 }
 
 pub fn split(body: &str) -> Vec<Part> {
+    if let Some(parts) = bare_page(body) {
+        return parts;
+    }
     let mut parts = Vec::new();
     let mut prose = String::new();
+    let mut page: Option<(String, String)> = None;
     let mut block: Option<String> = None;
     let mut code = false;
     for line in body.split_inclusive('\n') {
         let mark = line.trim().to_ascii_lowercase();
+        if let Some((fence, source)) = &mut page {
+            if mark != "```" {
+                source.push_str(line);
+            } else if crate::page::is_page(source) {
+                parts.push(Part::Page(std::mem::take(source)));
+                page = None;
+            } else {
+                prose = format!("{fence}{source}{line}");
+                page = None;
+            }
+            continue;
+        }
         match &mut block {
             Some(_) if mark == "```ui" => {}
             Some(source) if mark.starts_with("```") => {
@@ -169,6 +191,13 @@ pub fn split(body: &str) -> Vec<Part> {
                 prose.clear();
                 block = Some(String::new());
             }
+            None if !code && (mark == "```html" || mark == "```svg") => {
+                if !prose.trim().is_empty() {
+                    parts.push(Part::Markdown(prose.trim_matches('\n').to_string()));
+                }
+                prose.clear();
+                page = Some((line.to_string(), String::new()));
+            }
             None => {
                 if mark.starts_with("```") {
                     code = !code;
@@ -176,6 +205,13 @@ pub fn split(body: &str) -> Vec<Part> {
                 prose.push_str(line);
             }
         }
+    }
+    if let Some((fence, source)) = page {
+        if crate::page::is_page(&source) {
+            parts.push(Part::Page(source));
+            return parts;
+        }
+        prose = fence + &source;
     }
     if let Some(mut source) = block {
         let last = source.rsplit('\n').next().unwrap_or_default().trim();

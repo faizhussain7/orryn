@@ -84,7 +84,7 @@ pub struct Request {
     pub web: Option<String>,
     pub links: Vec<String>,
     pub device_tools: bool,
-    pub cards: bool,
+    pub page: bool,
     pub image: Option<String>,
     pub attachment: Option<(String, String)>,
     pub session: String,
@@ -177,7 +177,7 @@ impl Worker {
             web: search_query,
             links,
             device_tools,
-            cards,
+            page,
             image,
             attachment,
             partial,
@@ -307,8 +307,8 @@ impl Worker {
         {
             *text = format!("{material}\n\nQuestion: {text}");
         }
-        if cards && let Some(ChatMsg::User(text)) = messages.last_mut() {
-            *text = format!("{}\n\n{text}", crate::surface::GUIDE);
+        if page && let Some(ChatMsg::User(text)) = messages.last_mut() {
+            *text = format!("{text}\n\n{}", crate::page::GUIDE);
         }
         let mut total_tokens = 0usize;
         let mut model_name = label;
