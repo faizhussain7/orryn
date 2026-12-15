@@ -7,9 +7,9 @@ mod hub;
 pub use catalog::{
     CatalogFilter, CatalogPage, CatalogQuery, CatalogSort, ModelCategory, ModelSeries,
     ModelVariant, fallback_catalog, fetch_catalog, fetch_catalog_page, fetch_repo_variants,
-    find_in, is_runnable_gguf, query_catalog, refresh_compat, sanitize_model,
+    find_in, is_runnable_gguf, local_model, query_catalog, refresh_compat, sanitize_model,
 };
-pub use download::{DownloadProgress, download_model};
+pub use download::{DownloadProgress, Handle, configure, download_model, resumable};
 pub use fit::{Fit, explain, fit, memory_needed};
 pub use gguf::{supports_tools, template_calls_tools};
 pub use hub::{Hub, RepoCard, RepoFacts, owner};
@@ -21,7 +21,9 @@ pub type ModelId = String;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ModelStatus {
     Available,
+    Queued,
     Downloading,
+    Paused,
     Downloaded,
     Failed,
 }
@@ -85,6 +87,65 @@ pub fn local_path(info: &ModelInfo) -> std::path::PathBuf {
         return raw;
     }
     safe
+}
+
+pub fn is_model_file(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.ends_with(".gguf")
+        && !["mmproj", "imatrix", "-of-"]
+            .iter()
+            .any(|part| lower.contains(part))
+}
+
+pub fn local_files() -> Vec<(String, u64)> {
+    let Ok(entries) = std::fs::read_dir(crate::paths::models_dir()) else {
+        return Vec::new();
+    };
+    let mut files: Vec<(String, u64)> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name().into_string().ok()?;
+            let size = std::fs::metadata(entry.path())
+                .ok()
+                .filter(|m| m.is_file() && m.len() > 0)?
+                .len();
+            is_model_file(&name).then_some((name, size))
+        })
+        .collect();
+    files.sort();
+    files
+}
+
+pub fn import_file(source: &std::path::Path) -> Result<String, String> {
+    use std::io::Read;
+
+    let name = source
+        .file_name()
+        .map(|n| safe_filename(&n.to_string_lossy()))
+        .unwrap_or_default();
+    if !is_model_file(&name) {
+        return Err("Choose a single-file GGUF model".into());
+    }
+    let mut magic = [0u8; 4];
+    std::fs::File::open(source)
+        .and_then(|mut file| file.read_exact(&mut magic))
+        .map_err(|e| format!("Could not read {name}: {e}"))?;
+    if &magic != b"GGUF" {
+        return Err(format!("{name} is not a GGUF model"));
+    }
+    let dir = crate::paths::models_dir();
+    let dest = dir.join(&name);
+    if dest.exists() {
+        return Ok(name);
+    }
+    let partial = dir.join(format!("{name}.import.tmp"));
+    std::fs::copy(source, &partial)
+        .and_then(|_| std::fs::rename(&partial, &dest))
+        .map_err(|e| {
+            let _ = std::fs::remove_file(&partial);
+            format!("Could not add {name}: {e}")
+        })?;
+    Ok(name)
 }
 
 pub fn dedupe_key(info: &ModelInfo) -> String {

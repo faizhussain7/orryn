@@ -43,6 +43,8 @@ fn state_chip(app: &App, pal: &Pal, model: &ModelInfo) -> El {
     match status_of(app, model) {
         ModelStatus::Downloaded => chip("Saved", pal.success, pal.success.alpha(0.14)),
         ModelStatus::Downloading => chip("Downloading", pal.accent, pal.accent_soft),
+        ModelStatus::Queued => chip("Queued", pal.accent, pal.accent_soft),
+        ModelStatus::Paused => chip("Paused", pal.secondary, pal.raised),
         ModelStatus::Failed => chip("Failed", pal.danger, pal.danger.alpha(0.14)),
         ModelStatus::Available => {
             let verdict = fit_of(app, model);
@@ -74,8 +76,22 @@ fn start(app: &mut App, model: ModelInfo, tx: &mut Tx) {
     tx.request_poll();
 }
 
+fn time_left(progress: &crate::models::DownloadProgress) -> String {
+    let left = progress.total.saturating_sub(progress.downloaded);
+    if progress.speed_bps == 0 || left == 0 {
+        return String::new();
+    }
+    let seconds = left / progress.speed_bps;
+    match seconds {
+        0..60 => format!(" · {seconds}s left"),
+        60..3600 => format!(" · {} min left", seconds.div_ceil(60)),
+        _ => format!(" · {} h {} min left", seconds / 3600, seconds % 3600 / 60),
+    }
+}
+
 fn actions(app: &App, pal: &Pal, model: &ModelInfo, width: f32, key: &str) -> El {
     let info = model.clone();
+    let cancel = model.id.clone();
     match status_of(app, model) {
         ModelStatus::Downloading => {
             let (percent, detail) = app.state.read().downloads.get(&model.id).map_or_else(
@@ -92,9 +108,11 @@ fn actions(app: &App, pal: &Pal, model: &ModelInfo, width: f32, key: &str) -> El
                     (
                         p.percent(),
                         format!(
-                            "{}{total} · {}/s",
+                            "{}{total} · {}/s{} · {} connections",
                             human_bytes(p.downloaded),
-                            human_bytes(p.speed_bps)
+                            human_bytes(p.speed_bps),
+                            time_left(p),
+                            p.connections
                         ),
                     )
                 },
@@ -122,11 +140,48 @@ fn actions(app: &App, pal: &Pal, model: &ModelInfo, width: f32, key: &str) -> El
                                 .truncate(),
                         )
                         .child(
-                            button(pal, format!("{key}-cancel"), "Cancel", Kind::Ghost)
-                                .on_press(|app: &mut App| app.library.cancel_download()),
+                            button(pal, format!("{key}-pause"), "Pause", Kind::Secondary).on_press(
+                                move |app: &mut App| {
+                                    app.library.pause_download(&info.id, &app.state);
+                                },
+                            ),
+                        )
+                        .child(
+                            button(pal, format!("{key}-cancel"), "Cancel", Kind::Ghost).on_press(
+                                move |app: &mut App| {
+                                    app.library.cancel_download(&cancel, &app.state);
+                                },
+                            ),
                         ),
                 )
         }
+        ModelStatus::Queued => row()
+            .gap(8.0)
+            .center_y()
+            .child(label("Starts when a download finishes", 11.5, pal.muted))
+            .child(
+                button(pal, format!("{key}-unqueue"), "Remove", Kind::Ghost)
+                    .on_press(move |app: &mut App| app.library.pause_download(&cancel, &app.state)),
+            ),
+        ModelStatus::Paused => row()
+            .gap(8.0)
+            .center_y()
+            .child(
+                button(pal, format!("{key}-resume"), "Resume", Kind::Primary)
+                    .on_press(move |app: &mut App, tx: &mut Tx| start(app, info.clone(), tx)),
+            )
+            .child(
+                icon_button(
+                    pal,
+                    format!("{key}-discard"),
+                    &icons::TRASH,
+                    "Delete partial download",
+                )
+                .on_press(move |app: &mut App| {
+                    app.library.cancel_download(&cancel, &app.state);
+                    app.refresh_disk();
+                }),
+            ),
         ModelStatus::Downloaded => {
             let active = is_active(app, model);
             let id = model.id.clone();
@@ -201,6 +256,9 @@ fn month(date: &str) -> String {
 }
 
 fn maker_of(app: &App, repo: &str) -> String {
+    if repo.is_empty() {
+        return "Added from this computer".into();
+    }
     app.hub
         .card(repo)
         .map_or_else(|| owner(repo).to_string(), |card| card.facts.maker.clone())
@@ -274,7 +332,7 @@ fn card(app: &App, pal: &Pal, model: &ModelInfo, width: f32) -> El {
         .gap(12.0)
         .center_y()
         .on_press(move |app: &mut App, tx: &mut Tx| {
-            if !app.frozen {
+            if !app.frozen && !inspect.repo.is_empty() {
                 let wake = app.wake();
                 app.library.load_variants(&inspect, &app.state, wake);
             }
@@ -407,7 +465,11 @@ pub fn view(app: &App, pal: &Pal, kit: &Kit, layout: Layout) -> El {
                     .grow(1.0)
                     .min_w(0.0),
             )
-            .child(button(pal, "search-go", "Search", Kind::Secondary).on_press(search)),
+            .child(button(pal, "search-go", "Search", Kind::Secondary).on_press(search))
+            .children((!super::MOBILE).then(|| {
+                button(pal, "add-model", "Add file", Kind::Secondary)
+                    .on_press(|app: &mut App, tx: &mut Tx| app.pick_model(tx))
+            })),
     );
 
     let filters = query.active_filter_count();

@@ -624,6 +624,10 @@ impl App {
                 let wake = self.wake();
                 self.chat.resume(&self.state, wake);
             }
+            if self.state.read().settings.download_resume {
+                let wake = self.wake();
+                self.library.resume_paused(&self.state, &wake);
+            }
             if !MOBILE {
                 self.read_login();
                 if self.state.read().settings.check_updates {
@@ -643,11 +647,12 @@ impl App {
         }
         changed |= self.follow.changed();
 
-        let was_downloading = self.library.downloading().is_some();
+        let downloads = self.library.active_downloads();
         changed |= self.library.sync(&self.state);
         if self.library.downloading().is_some() {
             tx.wake_after(Duration::from_millis(200));
-        } else if was_downloading {
+        }
+        if self.library.active_downloads() < downloads {
             self.refresh_disk();
         }
 
@@ -1413,11 +1418,13 @@ fn sample_app() -> App {
 }
 
 fn downloaded(app: &App) -> Vec<ModelInfo> {
+    let mut seen = HashSet::new();
     let guard = app.state.read();
     guard
         .catalog
         .iter()
         .filter(|m| guard.model_status.get(&m.id) == Some(&ModelStatus::Downloaded))
+        .filter(|m| seen.insert(crate::models::dedupe_key(m)))
         .cloned()
         .collect()
 }

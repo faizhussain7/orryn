@@ -642,6 +642,12 @@ fn download_strip(app: &App, pal: &Pal) -> Option<El> {
     let name = state
         .find_model(id)
         .map_or_else(|| "Model".into(), |m| m.name);
+    let more = app.library.active_downloads() + app.library.queued_downloads() - 1;
+    let title = if more > 0 {
+        format!("Downloading {name} and {more} more")
+    } else {
+        format!("Downloading {name}")
+    };
     let rate = if progress.speed_bps > 0 {
         format!("{}/s", human_bytes(progress.speed_bps))
     } else {
@@ -661,11 +667,7 @@ fn download_strip(app: &App, pal: &Pal) -> Option<El> {
             .center_y()
             .fill(pal.accent_soft)
             .on_press(|app: &mut App, tx: &mut Tx| app.go(Tab::Models, tx))
-            .child(
-                label(format!("Downloading {name}"), 12.0, pal.text)
-                    .truncate()
-                    .min_w(0.0),
-            )
+            .child(label(title, 12.0, pal.text).truncate().min_w(0.0))
             .child(el().grow(1.0))
             .child(
                 label(

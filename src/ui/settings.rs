@@ -156,6 +156,93 @@ fn theme_choice(pal: &Pal, settings: &AppSettings) -> El {
         .child(pills)
 }
 
+fn choice(
+    pal: &Pal,
+    title: &'static str,
+    hint: &'static str,
+    options: &[(&str, u64)],
+    current: u64,
+    set: fn(&mut AppSettings, u64),
+) -> El {
+    let mut pills = row().w_full().gap(6.0).flex_wrap();
+    for &(name, value) in options {
+        pills = pills.child(
+            pill(pal, format!("{title}-{value}"), name, value == current).on_press(
+                move |app: &mut App, tx: &mut Tx| {
+                    {
+                        let mut state = app.state.write();
+                        set(&mut state.settings, value);
+                        state.settings.apply_downloads();
+                        state.save_settings();
+                    }
+                    app.tap(tx);
+                    tx.request_poll();
+                },
+            ),
+        );
+    }
+    col()
+        .w_full()
+        .px(10.0)
+        .py(6.0)
+        .gap(8.0)
+        .child(label(title, 14.0, pal.text))
+        .child(label(hint, 12.0, pal.muted).w_full().wrap())
+        .child(pills)
+}
+
+fn downloads(pal: &Pal, kit: &Kit, settings: &AppSettings) -> El {
+    panel(pal)
+        .shrink()
+        .child(choice(
+            pal,
+            "Connections",
+            "Automatic keeps adding connections while that makes the download faster",
+            &[
+                ("Automatic", 0),
+                ("4", 4),
+                ("16", 16),
+                ("32", 32),
+                ("64", 64),
+                #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                ("128", 128),
+            ],
+            settings.download_connections as u64,
+            |s, value| s.download_connections = value as usize,
+        ))
+        .child(choice(
+            pal,
+            "Speed limit",
+            "Shared by every download",
+            &[
+                ("Unlimited", 0),
+                ("1 MB/s", 1),
+                ("5 MB/s", 5),
+                ("10 MB/s", 10),
+                ("25 MB/s", 25),
+                ("50 MB/s", 50),
+            ],
+            settings.download_limit_mb,
+            |s, value| s.download_limit_mb = value,
+        ))
+        .child(choice(
+            pal,
+            "Downloads at the same time",
+            "The rest wait in a queue",
+            &[("1", 1), ("2", 2), ("3", 3), ("5", 5)],
+            settings.download_parallel as u64,
+            |s, value| s.download_parallel = value as usize,
+        ))
+        .child(switch_line(
+            pal,
+            kit,
+            "Resume when Orryn opens",
+            "Continue paused and interrupted downloads by themselves",
+            settings.download_resume,
+            |s| s.download_resume = !s.download_resume,
+        ))
+}
+
 fn system(pal: &Pal) -> El {
     let screens: &[(&str, &str, &str)] = if MOBILE {
         &[
@@ -443,13 +530,21 @@ pub fn view(app: &App, pal: &Pal, kit: &Kit, layout: Layout) -> El {
                         return;
                     }
                     let (_, freed) = crate::models::cleanup_all_partials();
-                    app.state.write().refresh_device();
+                    {
+                        let mut state = app.state.write();
+                        state.refresh_device();
+                        state.reindex_local_models();
+                    }
                     app.refresh_disk();
                     app.say(format!("Freed {}", human_bytes(freed)), tx);
                 },
             ),
         ));
     }
+    page = page
+        .child(section_title(pal, "Downloads"))
+        .child(downloads(pal, kit, &settings));
+
     page = page
         .child(section_title(pal, "Engine and storage"))
         .child(storage);

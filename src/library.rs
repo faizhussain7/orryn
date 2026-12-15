@@ -1,14 +1,13 @@
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
 use crate::agent::Wake;
 use crate::device::human_bytes;
 use crate::models::{
-    CatalogPage, CatalogQuery, CatalogSort, DownloadProgress, ModelCategory, ModelId, ModelInfo,
-    ModelSeries, ModelStatus, ModelVariant, dedupe_key, download_model, fetch_catalog_page,
-    fetch_repo_variants, local_path, query_catalog, remove_local_files,
+    CatalogPage, CatalogQuery, CatalogSort, DownloadProgress, Handle, ModelCategory, ModelId,
+    ModelInfo, ModelSeries, ModelStatus, ModelVariant, dedupe_key, download_model,
+    fetch_catalog_page, fetch_repo_variants, local_path, query_catalog, remove_local_files,
 };
 use crate::notify;
 use crate::state::SharedState;
@@ -27,16 +26,18 @@ enum Event {
         id: ModelId,
         result: Result<(), String>,
     },
+    Imported(Result<String, String>),
 }
 
 struct Download {
     info: ModelInfo,
-    downloaded: Arc<AtomicU64>,
-    total: Arc<AtomicU64>,
-    cancel: Arc<AtomicBool>,
-    waiting: Arc<AtomicBool>,
-    started: Instant,
+    handle: Handle,
+    sampled: Instant,
+    sampled_bytes: u64,
+    speed: f64,
     last_report: Instant,
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    _awake: Option<rune::KeepAwakeGuard>,
 }
 
 pub struct Library {
@@ -53,7 +54,9 @@ pub struct Library {
     pub variants_error: Option<String>,
     pub status: String,
     pub synced_once: bool,
-    download: Option<Download>,
+    downloads: Vec<Download>,
+    queue: Vec<ModelInfo>,
+    wake: Option<Wake>,
     tx: Sender<Event>,
     rx: Receiver<Event>,
 }
@@ -75,7 +78,9 @@ impl Default for Library {
             variants_error: None,
             status: String::new(),
             synced_once: false,
-            download: None,
+            downloads: Vec::new(),
+            queue: Vec::new(),
+            wake: None,
             tx,
             rx,
         }
@@ -103,7 +108,15 @@ impl Library {
     }
 
     pub fn downloading(&self) -> Option<&ModelId> {
-        self.download.as_ref().map(|d| &d.info.id)
+        self.downloads.first().map(|d| &d.info.id)
+    }
+
+    pub fn active_downloads(&self) -> usize {
+        self.downloads.len()
+    }
+
+    pub fn queued_downloads(&self) -> usize {
+        self.queue.len()
     }
 
     pub fn refresh(&mut self, state: &SharedState, wake: Wake) {
@@ -179,26 +192,44 @@ impl Library {
     }
 
     pub fn start_download(&mut self, info: ModelInfo, state: &SharedState, wake: Wake) {
-        if self.download.is_some() {
-            self.status = "Another download is running".into();
+        if self.downloads.iter().any(|d| d.info.id == info.id)
+            || self.queue.iter().any(|m| m.id == info.id)
+        {
             return;
         }
         if !info.compatible {
             self.status = format!("Too large · needs {}", info.size_label);
             return;
         }
-        let download = Download {
-            info: info.clone(),
-            downloaded: Arc::default(),
-            total: Arc::default(),
-            cancel: Arc::default(),
-            waiting: Arc::default(),
-            started: Instant::now(),
-            last_report: Instant::now(),
-        };
+        self.wake = Some(wake);
         {
             let mut guard = state.write();
             guard.upsert_model(info.clone());
+            guard
+                .model_status
+                .insert(info.id.clone(), ModelStatus::Queued);
+            guard.save_catalog_cache();
+        }
+        self.status = format!("Queued {}", info.name);
+        self.queue.push(info);
+        self.pump(state);
+    }
+
+    fn pump(&mut self, state: &SharedState) {
+        let slots = state.read().settings.download_parallel.max(1);
+        while self.downloads.len() < slots && !self.queue.is_empty() {
+            let info = self.queue.remove(0);
+            self.launch(info, state);
+        }
+    }
+
+    fn launch(&mut self, info: ModelInfo, state: &SharedState) {
+        let Some(wake) = self.wake.clone() else {
+            return;
+        };
+        let handle = Handle::default();
+        {
+            let mut guard = state.write();
             guard
                 .model_status
                 .insert(info.id.clone(), ModelStatus::Downloading);
@@ -214,31 +245,99 @@ impl Library {
             true,
             &format!("Connecting · {}", info.size_label),
         );
-
-        let (downloaded, total, cancel) = (
-            download.downloaded.clone(),
-            download.total.clone(),
-            download.cancel.clone(),
-        );
+        self.downloads.push(Download {
+            info: info.clone(),
+            handle: handle.clone(),
+            sampled: Instant::now(),
+            sampled_bytes: 0,
+            speed: 0.0,
+            last_report: Instant::now(),
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            _awake: rune::KeepAwakeGuard::system("Downloading a model").ok(),
+        });
         let tx = self.tx.clone();
-        let waiting = download.waiting.clone();
         spawn("orryn-dl", move || {
-            let result = download_model(&info, downloaded, total, cancel, &waiting).map(|_| ());
+            let result = download_model(&info, &handle).map(|_| ());
             let _ = tx.send(Event::Downloaded {
                 id: info.id,
                 result,
             });
             wake();
         });
-        self.download = Some(download);
     }
 
-    pub fn cancel_download(&mut self) {
-        if let Some(download) = &self.download {
-            download.cancel.store(true, Ordering::Relaxed);
-            self.status = "Stopping…".into();
-            notify::clear_progress();
+    fn unqueue(&mut self, id: &ModelId, state: &SharedState) -> bool {
+        let before = self.queue.len();
+        self.queue.retain(|m| &m.id != id);
+        let removed = self.queue.len() != before;
+        if removed {
+            let mut guard = state.write();
+            guard
+                .model_status
+                .insert(id.clone(), ModelStatus::Available);
+            guard.reindex_local_models();
         }
+        removed
+    }
+
+    pub fn pause_download(&mut self, id: &ModelId, state: &SharedState) {
+        if self.unqueue(id, state) {
+            return;
+        }
+        if let Some(download) = self.downloads.iter().find(|d| &d.info.id == id) {
+            download.handle.keep.store(true, Ordering::Relaxed);
+            download.handle.stop.store(true, Ordering::Relaxed);
+            self.status = "Pausing…".into();
+        }
+    }
+
+    pub fn cancel_download(&mut self, id: &ModelId, state: &SharedState) {
+        if let Some(download) = self.downloads.iter().find(|d| &d.info.id == id) {
+            download.handle.keep.store(false, Ordering::Relaxed);
+            download.handle.stop.store(true, Ordering::Relaxed);
+            self.status = "Stopping…".into();
+            return;
+        }
+        self.unqueue(id, state);
+        let Some(info) = state.read().find_model(id) else {
+            return;
+        };
+        if local_path(&info).exists() {
+            return;
+        }
+        remove_local_files(&info);
+        let mut guard = state.write();
+        guard.refresh_device();
+        guard.reindex_local_models();
+        self.status = "Download removed".into();
+    }
+
+    pub fn resume_paused(&mut self, state: &SharedState, wake: &Wake) {
+        let paused: Vec<ModelInfo> = {
+            let guard = state.read();
+            guard
+                .catalog
+                .iter()
+                .filter(|m| guard.model_status.get(&m.id) == Some(&ModelStatus::Paused))
+                .cloned()
+                .collect()
+        };
+        for info in paused {
+            self.start_download(info, state, wake.clone());
+        }
+    }
+
+    pub fn import(&mut self, path: std::path::PathBuf, wake: Wake) {
+        let name = path
+            .file_name()
+            .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+        self.saved_only = true;
+        self.status = format!("Adding {name}…");
+        let tx = self.tx.clone();
+        spawn("orryn-import", move || {
+            let _ = tx.send(Event::Imported(crate::models::import_file(&path)));
+            wake();
+        });
     }
 
     pub fn activate(&mut self, id: ModelId, state: &SharedState) {
@@ -292,6 +391,7 @@ impl Library {
             changed = true;
             self.handle(event, state);
         }
+        self.pump(state);
         changed | self.report_progress(state)
     }
 
@@ -338,15 +438,36 @@ impl Library {
                 }
             }
             Event::Downloaded { id, result } => self.finish_download(id, result, state),
+            Event::Imported(Ok(file)) => {
+                let mut guard = state.write();
+                guard.reindex_local_models();
+                let found = guard
+                    .catalog
+                    .iter()
+                    .find(|m| crate::models::safe_filename(&m.filename) == file)
+                    .map(|m| m.id.clone());
+                if let Some(id) = found {
+                    guard.settings.active_model = Some(id);
+                }
+                guard.refresh_device();
+                guard.sync_engine_label();
+                guard.save_settings();
+                guard.save_catalog_cache();
+                self.status = format!("Added {file}");
+            }
+            Event::Imported(Err(err)) => self.status = err,
         }
     }
 
     fn finish_download(&mut self, id: ModelId, result: Result<(), String>, state: &SharedState) {
-        let Some(download) = self.download.take_if(|d| d.info.id == id) else {
+        let Some(index) = self.downloads.iter().position(|d| d.info.id == id) else {
             return;
         };
+        let download = self.downloads.remove(index);
         let name = download.info.name.clone();
-        notify::clear_progress();
+        if self.downloads.is_empty() {
+            notify::clear_progress();
+        }
         let mut guard = state.write();
         let alerts = guard.settings.notify_on_model_ready;
         match result {
@@ -359,6 +480,7 @@ impl Library {
                 guard.refresh_device();
                 guard.sync_engine_label();
                 guard.save_settings();
+                guard.save_catalog_cache();
                 self.status = format!("{name} ready");
                 if alerts {
                     notify::model_ready(
@@ -371,7 +493,8 @@ impl Library {
                 }
             }
             Err(err) => {
-                let cancelled = err == "Cancelled" || download.cancel.load(Ordering::Relaxed);
+                let cancelled = err == "Cancelled" || download.handle.stop.load(Ordering::Relaxed);
+                let paused = cancelled && download.handle.keep.load(Ordering::Relaxed);
                 let status = if cancelled {
                     ModelStatus::Available
                 } else {
@@ -379,7 +502,11 @@ impl Library {
                 };
                 guard.model_status.insert(id.clone(), status);
                 guard.downloads.remove(&id);
-                if cancelled {
+                guard.refresh_device();
+                if paused {
+                    guard.reindex_local_models();
+                    self.status = format!("Paused {name}");
+                } else if cancelled {
                     self.status = "Download cancelled".into();
                     if alerts {
                         notify::download_cancelled(&name);
@@ -395,21 +522,43 @@ impl Library {
     }
 
     fn report_progress(&mut self, state: &SharedState) -> bool {
-        let Some(download) = &mut self.download else {
-            return false;
-        };
-        let done = download.downloaded.load(Ordering::Relaxed);
-        let total = download.total.load(Ordering::Relaxed);
-        let speed = (done as f64 / download.started.elapsed().as_secs_f64().max(0.2)) as u64;
-        let waiting = download.waiting.load(Ordering::Relaxed);
+        for (index, download) in self.downloads.iter_mut().enumerate() {
+            download.report(state, index == 0);
+        }
+        !self.downloads.is_empty()
+    }
+}
+
+impl Download {
+    fn report(&mut self, state: &SharedState, announce: bool) {
+        let download = self;
+        let done = download.handle.downloaded.load(Ordering::Relaxed);
+        let total = download.handle.total.load(Ordering::Relaxed);
+        let elapsed = download.sampled.elapsed().as_secs_f64();
+        if download.sampled_bytes == 0 {
+            download.sampled_bytes = done;
+            download.sampled = Instant::now();
+        } else if elapsed >= 1.0 {
+            let rate = done.saturating_sub(download.sampled_bytes) as f64 / elapsed;
+            download.speed = if download.speed > 0.0 {
+                download.speed * 0.6 + rate * 0.4
+            } else {
+                rate
+            };
+            download.sampled_bytes = done;
+            download.sampled = Instant::now();
+        }
+        let speed = download.speed as u64;
+        let waiting = download.handle.waiting.load(Ordering::Relaxed);
         let mut current = progress(&download.info.id, done, total, speed);
         current.waiting = waiting;
+        current.connections = download.handle.connections.load(Ordering::Relaxed);
         state
             .write()
             .downloads
             .insert(download.info.id.clone(), current);
 
-        if download.last_report.elapsed() >= Duration::from_millis(450) {
+        if announce && download.last_report.elapsed() >= Duration::from_millis(450) {
             download.last_report = Instant::now();
             let percent = progress(&download.info.id, done, total, speed).percent();
             let rate = if speed > 0 {
@@ -426,7 +575,6 @@ impl Library {
             };
             notify::download_progress(&download.info.name, percent, total == 0, &detail);
         }
-        true
     }
 }
 
@@ -440,5 +588,6 @@ fn progress(id: &ModelId, downloaded: u64, total: u64, speed_bps: u64) -> Downlo
         speed_bps,
         cancelled: false,
         waiting: false,
+        connections: 0,
     }
 }

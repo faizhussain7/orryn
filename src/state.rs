@@ -41,6 +41,18 @@ pub struct AppSettings {
     pub follow_ups: bool,
     #[serde(default = "enabled")]
     pub check_updates: bool,
+    #[serde(default)]
+    pub download_connections: usize,
+    #[serde(default)]
+    pub download_limit_mb: u64,
+    #[serde(default = "two")]
+    pub download_parallel: usize,
+    #[serde(default)]
+    pub download_resume: bool,
+}
+
+fn two() -> usize {
+    2
 }
 
 fn enabled() -> bool {
@@ -69,11 +81,22 @@ impl Default for AppSettings {
             think: false,
             follow_ups: false,
             check_updates: true,
+            download_connections: 0,
+            download_limit_mb: 0,
+            download_parallel: 2,
+            download_resume: false,
         }
     }
 }
 
 impl AppSettings {
+    pub fn apply_downloads(&self) {
+        crate::models::configure(
+            self.download_connections,
+            self.download_limit_mb * 1024 * 1024,
+        );
+    }
+
     pub fn filter(&self) -> CatalogFilter {
         match self.catalog_filter.as_str() {
             "all" => CatalogFilter::All,
@@ -152,6 +175,7 @@ impl OrrynState {
         let _ = crate::models::cleanup_orphan_partials();
         let device = DeviceProfile::detect();
         let settings: AppSettings = load_json("settings.json").unwrap_or_default();
+        settings.apply_downloads();
         let mut cached: Vec<ModelInfo> =
             load_json("catalog_cache.json").unwrap_or_else(|| fallback_catalog(&device));
         for m in &mut cached {
@@ -159,6 +183,7 @@ impl OrrynState {
         }
         cached.retain(|m| {
             crate::models::local_path(m).exists()
+                || crate::models::resumable(m)
                 || is_runnable_gguf(&m.filename) && (m.compatible || m.downloads == 0)
         });
 
@@ -238,16 +263,62 @@ impl OrrynState {
         if self.ephemeral {
             return;
         }
+        self.adopt_local_models();
         for model in &self.catalog {
             let exists = local_path(model).exists();
             let current = self.model_status.get(&model.id).copied();
             if exists {
                 self.model_status
                     .insert(model.id.clone(), ModelStatus::Downloaded);
-            } else if current != Some(ModelStatus::Downloading) {
-                self.model_status
-                    .insert(model.id.clone(), ModelStatus::Available);
+            } else if !matches!(
+                current,
+                Some(ModelStatus::Downloading | ModelStatus::Queued)
+            ) {
+                let status = if crate::models::resumable(model) {
+                    ModelStatus::Paused
+                } else {
+                    ModelStatus::Available
+                };
+                self.model_status.insert(model.id.clone(), status);
             }
+        }
+    }
+
+    fn adopt_local_models(&mut self) {
+        let files = crate::models::local_files();
+        let stored = |m: &ModelInfo| crate::models::safe_filename(&m.filename);
+        let listed: HashMap<String, ModelId> = self
+            .catalog
+            .iter()
+            .filter(|m| !m.repo.is_empty())
+            .map(|m| (stored(m), m.id.clone()))
+            .collect();
+        if let Some(active) = &mut self.settings.active_model
+            && let Some(name) = active.strip_prefix("::")
+            && let Some(id) = listed.get(name)
+        {
+            *active = id.clone();
+        }
+        self.catalog.retain(|m| {
+            !m.repo.is_empty()
+                || !listed.contains_key(&m.filename)
+                    && files.iter().any(|(name, _)| *name == m.filename)
+        });
+        for (name, size) in files {
+            if self.catalog.iter().any(|m| stored(m) == name) {
+                continue;
+            }
+            let used = self
+                .settings
+                .active_model
+                .iter()
+                .chain(self.sessions.iter().filter_map(|s| s.model_id.as_ref()));
+            let repo = used
+                .filter_map(|id| id.split_once("::"))
+                .find(|(_, file)| crate::models::safe_filename(file) == name)
+                .map_or("", |(repo, _)| repo);
+            let model = crate::models::local_model(repo, &name, size, &self.device);
+            self.catalog.insert(0, model);
         }
     }
 
@@ -404,7 +475,12 @@ impl OrrynState {
                 .filter(|m| {
                     matches!(
                         self.model_status.get(&m.id),
-                        Some(ModelStatus::Downloaded | ModelStatus::Downloading)
+                        Some(
+                            ModelStatus::Downloaded
+                                | ModelStatus::Downloading
+                                | ModelStatus::Queued
+                                | ModelStatus::Paused
+                        )
                     )
                 })
                 .cloned()
