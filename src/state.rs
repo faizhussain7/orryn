@@ -52,8 +52,6 @@ pub struct AppSettings {
     pub download_parallel: usize,
     #[serde(default)]
     pub download_resume: bool,
-    #[serde(default)]
-    pub files_asked: bool,
 }
 
 fn two() -> usize {
@@ -91,7 +89,6 @@ impl Default for AppSettings {
             download_limit_mb: 0,
             download_parallel: 2,
             download_resume: false,
-            files_asked: false,
         }
     }
 }

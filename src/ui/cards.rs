@@ -379,7 +379,7 @@ pub fn block(app: &App, pal: &Pal, kit: &Kit, block: &UiBlock, key: &str, width:
             }
             card
         }
-        UiBlock::KeyValue { title, rows } => {
+        UiBlock::KeyValue { title, rows } | UiBlock::Files { title, rows } => {
             let mut card = card.child(header(pal, title, None));
             for (index, (name, value)) in rows.iter().enumerate() {
                 let color = match value.to_ascii_lowercase().as_str() {
@@ -561,6 +561,8 @@ fn native(action: &NativeAction) -> GenUiAction {
             GenUiAction::TriggerReminder { title, body }
         }
         NativeAction::OpenUrl(url) => GenUiAction::OpenUrl(url),
+        NativeAction::RunCommand(command) => GenUiAction::RunCommand(command),
+        NativeAction::WriteFile { path, text } => GenUiAction::WriteFile { path, text },
         NativeAction::ShareText(text) => GenUiAction::ShareText(text),
     }
 }

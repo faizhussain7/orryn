@@ -204,7 +204,9 @@ fn generate(job: &Job, state: &SharedState, prompt: String, wake: &Wake) {
         return;
     }
     let mut text = String::new();
-    let _ = engine.generate_stream(&[ChatMsg::User(prompt)], &[], "", &job.stop, &mut |chunk| {
+    let (tools, context) = crate::agent::opening(state);
+    let messages = [ChatMsg::User(prompt)];
+    let _ = engine.generate_stream(&messages, &tools, &context, &job.stop, &mut |chunk| {
         text.push_str(chunk);
         if chunk.contains('\n') || chunk.contains('?') {
             publish(job, &text, wake);

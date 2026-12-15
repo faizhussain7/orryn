@@ -1,0 +1,545 @@
+use serde_json::Value;
+
+use super::registry::{FACTS, PHONE_FACTS, TOOLS, fact};
+use super::{DevicePerm, ToolCall, parse_event_draft};
+
+const OPEN: &str = "<tool_call>";
+const CLOSE: &str = "</tool_call>";
+const MARKS: &[(&str, &str)] = &[
+    ("<|tool_call>", "<tool_call|>"),
+    ("<|tool_call_start|>", "<|tool_call_end|>"),
+    ("<|tool_call|>", "<|/tool_call|>"),
+    ("<start_function_call>", "<end_function_call>"),
+];
+
+pub fn contains_tool_start(text: &str) -> bool {
+    let start = text.trim_start();
+    let start = start.strip_prefix("```json").unwrap_or(start).trim_start();
+    text.contains(OPEN)
+        || MARKS.iter().any(|(open, _)| text.contains(open))
+        || text.contains("<|python_tag|>")
+        || text.contains("[TOOL_CALLS]")
+        || text.contains("<function=")
+        || text.contains("```tool")
+        || (start.starts_with('{')
+            && start
+                .trim_start_matches(|c: char| c == '{' || c.is_whitespace())
+                .starts_with("\"name\""))
+}
+
+fn canonical(text: &str) -> String {
+    let mut text = text.replace("<|python_tag|>", OPEN);
+    for (open, close) in MARKS {
+        text = text.replace(open, OPEN).replace(close, CLOSE);
+    }
+    text
+}
+
+fn scalar(raw: &str) -> Value {
+    let raw = raw.trim();
+    match raw {
+        "True" => Value::Bool(true),
+        "False" => Value::Bool(false),
+        "None" => Value::Null,
+        _ => serde_json::from_str(raw).unwrap_or_else(|_| Value::String(raw.to_string())),
+    }
+}
+
+fn braced_call(text: &str) -> Option<Value> {
+    let (name, mut rest) = text.trim().strip_prefix("call:")?.split_once('{')?;
+    let mut args = serde_json::Map::new();
+    loop {
+        rest = rest.trim_start_matches(|c: char| c == ',' || c.is_whitespace());
+        if rest.is_empty() || rest.starts_with('}') {
+            break;
+        }
+        let Some((key, value)) = rest.split_once(':') else {
+            break;
+        };
+        let key = key.replace("<|\"|>", "").replace("<escape>", "");
+        let value = value.trim_start();
+        let quote = ["<|\"|>", "<escape>", "\""]
+            .into_iter()
+            .find(|quote| value.starts_with(quote));
+        let found = match quote {
+            Some(quote) => {
+                let inner = &value[quote.len()..];
+                let end = inner.find(quote).unwrap_or(inner.len());
+                rest = inner[end..].strip_prefix(quote).unwrap_or_default();
+                Value::String(inner[..end].to_string())
+            }
+            None => {
+                let end = value.find([',', '}']).unwrap_or(value.len());
+                rest = &value[end..];
+                scalar(&value[..end])
+            }
+        };
+        args.insert(key.trim_matches(['"', ' ', '\n']).to_string(), found);
+    }
+    Some(serde_json::json!({ "name": name.trim(), "arguments": args }))
+}
+
+fn python_calls(text: &str) -> Vec<Value> {
+    let mut calls = Vec::new();
+    let mut rest = text;
+    while let Some((before, inner)) = rest.split_once('(') {
+        let name = before
+            .rsplit(|c: char| !(c.is_alphanumeric() || c == '_'))
+            .next()
+            .unwrap_or_default();
+        let mut args = serde_json::Map::new();
+        let mut pieces = Vec::new();
+        let (mut quote, mut escaped, mut piece) = (None, false, String::new());
+        let mut end = inner.len();
+        for (at, c) in inner.char_indices() {
+            match quote {
+                Some(_) if escaped => {
+                    piece.push(if c == 'n' { '\n' } else { c });
+                    escaped = false;
+                }
+                Some(_) if c == '\\' => escaped = true,
+                Some(open) if c == open => {
+                    quote = None;
+                    piece.push('\u{1}');
+                }
+                None if c == '"' || c == '\'' => {
+                    quote = Some(c);
+                    piece.push('\u{1}');
+                }
+                None if c == ',' || c == ')' => {
+                    pieces.push(std::mem::take(&mut piece));
+                    if c == ')' {
+                        end = at + 1;
+                        break;
+                    }
+                }
+                _ => piece.push(c),
+            }
+        }
+        for piece in pieces {
+            if let Some((key, value)) = piece.split_once('=') {
+                let value = value.trim();
+                let found = match value.strip_prefix('\u{1}') {
+                    Some(text) => Value::String(text.trim_end_matches('\u{1}').to_string()),
+                    None => scalar(value),
+                };
+                args.insert(key.trim().to_string(), found);
+            }
+        }
+        if !name.is_empty() {
+            calls.push(serde_json::json!({ "name": name, "arguments": args }));
+        }
+        rest = &inner[end..];
+    }
+    calls
+}
+
+fn push_tool_json(
+    raw: &str,
+    seq: &mut usize,
+    calls: &mut Vec<(crate::llm::ToolCallRecord, ToolCall)>,
+) {
+    let btrim = raw.trim();
+    if btrim.starts_with('[') {
+        if let Ok(Value::Array(arr)) = serde_json::from_str::<Value>(btrim) {
+            for item in arr {
+                *seq += 1;
+                if let Some(pair) = parse_tool_value(&item, *seq) {
+                    calls.push(pair);
+                }
+            }
+        }
+    } else {
+        *seq += 1;
+        if let Some(pair) = parse_tool_json(btrim, *seq) {
+            calls.push(pair);
+        }
+    }
+}
+
+pub fn extract_llm_tool_calls(text: &str) -> Vec<(crate::llm::ToolCallRecord, ToolCall)> {
+    let text = canonical(text);
+    let text = text.as_str();
+    let mut calls = Vec::new();
+    let mut seq = 0usize;
+
+    let mut rest = text;
+    while let Some(idx) = rest.find("<tool_call>") {
+        let after = &rest[idx + 11..];
+        let (body, next) = match after.find("</tool_call>") {
+            Some(end) => (&after[..end], &after[end + 12..]),
+            None => (after, ""),
+        };
+        let btrim = body.trim();
+        if btrim.starts_with("<function=") {
+            seq += 1;
+            if let Some(pair) = parse_xml_function_call(btrim, seq) {
+                calls.push(pair);
+            }
+        } else if btrim.starts_with("call:") {
+            seq += 1;
+            calls.extend(braced_call(btrim).and_then(|call| parse_tool_value(&call, seq)));
+        } else if btrim.starts_with('{') || btrim.trim_start_matches('[').trim().starts_with('{') {
+            push_tool_json(btrim, &mut seq, &mut calls);
+        } else {
+            for call in python_calls(btrim) {
+                seq += 1;
+                calls.extend(parse_tool_value(&call, seq));
+            }
+        }
+        rest = next;
+    }
+
+    if calls.is_empty() && text.contains("<function=") {
+        let mut rest_xml = text;
+        while let Some(idx) = rest_xml.find("<function=") {
+            let after = &rest_xml[idx..];
+            let (body, next) = match after.find("</function>") {
+                Some(end) => (&after[..end + 11], &after[end + 11..]),
+                None => (after, ""),
+            };
+            seq += 1;
+            if let Some(pair) = parse_xml_function_call(body, seq) {
+                calls.push(pair);
+            }
+            rest_xml = next;
+        }
+    }
+
+    if calls.is_empty() && text.contains("[TOOL_CALLS]") {
+        let mut rest_m = text;
+        while let Some(idx) = rest_m.find("[TOOL_CALLS]") {
+            let after = rest_m[idx + 12..].trim_start();
+            if after.starts_with('[') || after.starts_with('{') {
+                push_tool_json(after, &mut seq, &mut calls);
+                break;
+            }
+            if let Some(args_idx) = after.find("[ARGS]") {
+                let name = after[..args_idx].trim();
+                let args_part = &after[args_idx + 6..];
+                let (json_part, next) = match args_part.find("[TOOL_CALLS]") {
+                    Some(n) => (&args_part[..n], &args_part[n..]),
+                    None => (args_part, ""),
+                };
+                let args_val: Value = serde_json::from_str(json_part.trim())
+                    .unwrap_or_else(|_| serde_json::json!({}));
+                let synth = serde_json::json!({"name": name, "arguments": args_val});
+                seq += 1;
+                if let Some(pair) = parse_tool_value(&synth, seq) {
+                    calls.push(pair);
+                }
+                rest_m = next;
+            } else {
+                break;
+            }
+        }
+    }
+
+    let mut rest_fence = text;
+    while let Some(idx) = rest_fence.find("```tool") {
+        let after = &rest_fence[idx + 7..];
+        let after_nl = after.find('\n').map(|i| &after[i + 1..]).unwrap_or(after);
+        let (body, next) = match after_nl.find("```") {
+            Some(end) => (&after_nl[..end], &after_nl[end + 3..]),
+            None => (after_nl, ""),
+        };
+        push_tool_json(body, &mut seq, &mut calls);
+        rest_fence = next;
+    }
+
+    if calls.is_empty() {
+        let trimmed = text.trim();
+        let trimmed = trimmed.strip_prefix("```json").unwrap_or(trimmed);
+        let trimmed = trimmed.trim_end_matches("```").trim();
+        if trimmed.starts_with('{') && trimmed.ends_with('}') {
+            push_tool_json(trimmed, &mut seq, &mut calls);
+        } else if TOOLS.iter().any(|spec| {
+            trimmed
+                .trim_start_matches('[')
+                .strip_prefix(spec.name)
+                .is_some_and(|after| after.starts_with('('))
+        }) {
+            for call in python_calls(trimmed) {
+                seq += 1;
+                calls.extend(parse_tool_value(&call, seq));
+            }
+        }
+    }
+
+    calls
+}
+
+fn parse_xml_function_call(
+    raw: &str,
+    seq: usize,
+) -> Option<(crate::llm::ToolCallRecord, ToolCall)> {
+    let start = raw.find("<function=")?;
+    let after_name = &raw[start + 10..];
+    let name_end = after_name.find('>')?;
+    let name = after_name[..name_end].trim();
+    let mut params = serde_json::Map::new();
+    let mut rest = &after_name[name_end + 1..];
+    while let Some(pidx) = rest.find("<parameter=") {
+        let after_p = &rest[pidx + 11..];
+        let Some(pend) = after_p.find('>') else {
+            break;
+        };
+        let key = after_p[..pend].trim().to_string();
+        let val_start = &after_p[pend + 1..];
+        let (val_str, next) = match val_start.find("</parameter>") {
+            Some(vclose) => (val_start[..vclose].trim(), &val_start[vclose + 12..]),
+            None => (val_start.trim(), ""),
+        };
+        let val = serde_json::from_str::<Value>(val_str)
+            .unwrap_or_else(|_| Value::String(val_str.to_string()));
+        params.insert(key, val);
+        rest = next;
+    }
+    let synth = serde_json::json!({
+        "name": name,
+        "arguments": Value::Object(params),
+    });
+    parse_tool_value(&synth, seq)
+}
+
+fn parse_tool_json(raw: &str, seq: usize) -> Option<(crate::llm::ToolCallRecord, ToolCall)> {
+    let trimmed = raw.trim();
+    let start = trimmed.find('{')?;
+    let end = trimmed.rfind('}')?;
+    if end < start {
+        return None;
+    }
+    let val: Value = serde_json::from_str(&trimmed[start..=end]).ok()?;
+    parse_tool_value(&val, seq)
+}
+
+fn parse_tool_value(val: &Value, seq: usize) -> Option<(crate::llm::ToolCallRecord, ToolCall)> {
+    let inner = val.get("function").unwrap_or(val);
+    let raw_name = inner.get("name")?.as_str()?.trim();
+    let name = raw_name.to_ascii_lowercase();
+    let raw_args = inner
+        .get("arguments")
+        .or_else(|| inner.get("args"))
+        .or_else(|| inner.get("parameters"))
+        .cloned()
+        .unwrap_or_else(|| serde_json::json!({}));
+    let args = match raw_args {
+        Value::String(s) => {
+            serde_json::from_str::<Value>(s.trim()).unwrap_or_else(|_| serde_json::json!({}))
+        }
+        Value::Null => serde_json::json!({}),
+        other => other,
+    };
+    let call_id = val
+        .get("id")
+        .and_then(|v| v.as_str())
+        .map(ToString::to_string)
+        .unwrap_or_else(|| format!("call_{seq}"));
+
+    let arg_str = |k: &str| -> String {
+        args.get(k)
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string()
+    };
+    let arg_i64 = |k: &str, default: i64| -> i64 {
+        args.get(k)
+            .and_then(|v| {
+                v.as_i64()
+                    .or_else(|| v.as_str().and_then(|s| s.parse::<i64>().ok()))
+            })
+            .unwrap_or(default)
+    };
+
+    let tc = match name.as_str() {
+        "device_info" => fact(&arg_str("about")).or(Some(ToolCall::DeviceStatus)),
+        "list_permissions" | "check_permissions" | "permissions" => Some(ToolCall::ListPermissions),
+        "list_tools" | "tools" => Some(ToolCall::ListTools),
+        "request_permission" => {
+            let p_str = arg_str("permission");
+            DevicePerm::from_key(&p_str).map(|perm| ToolCall::RequestPermission { perm })
+        }
+        "find_contacts" | "search_contacts" | "get_contacts" | "contacts" => {
+            Some(ToolCall::SearchContacts {
+                query: [arg_str("name"), arg_str("query")].concat(),
+            })
+        }
+        "list_events" | "list_calendar" | "get_calendar" | "calendar" => {
+            Some(ToolCall::ListCalendar {
+                days: arg_i64("days", 7).clamp(1, 30),
+            })
+        }
+        "add_event" | "create_calendar_event" | "add_calendar_event" => {
+            let title = arg_str("title");
+            let when = arg_str("when");
+            let loc = arg_str("location");
+            let mut draft = parse_event_draft(&format!("{title} | {when}"));
+            if let ToolCall::DraftCalendarEvent { location, .. } = &mut draft
+                && !loc.is_empty()
+            {
+                *location = Some(loc);
+            }
+            Some(draft)
+        }
+        "get_location" | "location" => Some(ToolCall::GetLocation),
+        "list_photos" | "get_photos" | "photos" => Some(ToolCall::ListPhotos {
+            limit: arg_i64("limit", 8).clamp(1, 12) as i32,
+        }),
+        "bluetooth_status" | "get_bluetooth" | "bluetooth" => Some(ToolCall::BluetoothStatus),
+        "phone_status" | "get_phone_info" | "phone" | "sim_status" => Some(ToolCall::PhoneStatus),
+        "sensors_status" | "get_sensors" | "sensors" => Some(ToolCall::SensorsStatus),
+        "hardware_status" | "camera_status" | "microphone_status" => Some(ToolCall::HardwareStatus),
+        "show_notification" | "send_reminder" | "remind" => Some(ToolCall::SendReminder {
+            title: {
+                let t = arg_str("title");
+                if t.is_empty() {
+                    "Orryn Reminder".into()
+                } else {
+                    t
+                }
+            },
+            body: arg_str("body"),
+        }),
+        "read_clipboard" | "get_clipboard" | "clipboard" => Some(ToolCall::ReadClipboard),
+        "open_maps" | "maps" => {
+            let q = arg_str("query");
+            if q.is_empty() {
+                None
+            } else {
+                Some(ToolCall::OpenMaps { query: q })
+            }
+        }
+        "find_files" | "search_files" => Some(ToolCall::FindFiles {
+            query: arg_str("query"),
+        }),
+        "list_folder" | "list_files" => Some(ToolCall::ListFolder {
+            path: arg_str("path"),
+        }),
+        "read_file" => {
+            let path = arg_str("path");
+            (!path.is_empty()).then_some(ToolCall::ReadFile { path })
+        }
+        "open_file" => {
+            let path = arg_str("path");
+            (!path.is_empty()).then_some(ToolCall::OpenFile { path })
+        }
+        "open_app" | "launch_app" => {
+            let name = arg_str("name");
+            (!name.is_empty()).then_some(ToolCall::OpenApp { name })
+        }
+        "write_file" => {
+            let path = arg_str("path");
+            let text = args.get("text").and_then(Value::as_str).unwrap_or_default();
+            (!path.is_empty()).then(|| ToolCall::WriteFile {
+                path,
+                text: text.to_string(),
+            })
+        }
+        "run_command" => {
+            let command = arg_str("command");
+            (!command.is_empty()).then_some(ToolCall::RunCommand { command })
+        }
+        "save_memory" => {
+            let fact = arg_str("fact");
+            if fact.is_empty() {
+                None
+            } else {
+                Some(ToolCall::SaveMemory { fact })
+            }
+        }
+        "list_memories" | "get_memories" | "memories" => Some(ToolCall::ListMemories),
+        other
+            if FACTS.contains(&other)
+                || PHONE_FACTS.contains(&other)
+                || other.ends_with("_status") =>
+        {
+            fact(other)
+        }
+        _ => None,
+    }?;
+
+    Some((
+        crate::llm::ToolCallRecord {
+            id: call_id,
+            name: raw_name.to_string(),
+            arguments: args,
+        },
+        tc,
+    ))
+}
+
+pub fn strip_tool_blocks(text: &str) -> String {
+    let text = canonical(text);
+    let text = text.as_str();
+    let mut stage1 = String::new();
+    let mut rest = text;
+    while let Some(idx) = rest.find("<tool_call>") {
+        stage1.push_str(&rest[..idx]);
+        let after = &rest[idx + 11..];
+        if let Some(end) = after.find("</tool_call>") {
+            rest = &after[end + 12..];
+        } else {
+            rest = "";
+            break;
+        }
+    }
+    stage1.push_str(rest);
+
+    let mut stage2 = String::new();
+    let mut rest_xml = stage1.as_str();
+    while let Some(idx) = rest_xml.find("<function=") {
+        stage2.push_str(&rest_xml[..idx]);
+        let after = &rest_xml[idx + 10..];
+        if let Some(end) = after.find("</function>") {
+            rest_xml = &after[end + 11..];
+        } else {
+            rest_xml = "";
+            break;
+        }
+    }
+    stage2.push_str(rest_xml);
+
+    let stage3 = match stage2.find("[TOOL_CALLS]") {
+        Some(idx) => stage2[..idx].to_string(),
+        None => stage2,
+    };
+
+    let mut out = String::new();
+    let mut rest2 = stage3.as_str();
+    while let Some(idx) = rest2.find("```tool") {
+        out.push_str(&rest2[..idx]);
+        let after = &rest2[idx + 7..];
+        if let Some(end) = after.find("```") {
+            rest2 = &after[end + 3..];
+        } else {
+            rest2 = "";
+            break;
+        }
+    }
+    out.push_str(rest2);
+    out.trim().to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_call_format_is_read() {
+        for text in [
+            "<|tool_call>call:find_files{query:<|\"|>tax, 2025<|\"|>}<tool_call|>",
+            "<|tool_call_start|>[find_files(query=\"tax, 2025\")]<|tool_call_end|>",
+            "[TOOL_CALLS][{\"name\":\"find_files\",\"arguments\":{\"query\":\"tax, 2025\"}}]",
+            "<tool_call>{\"name\":\"find_files\",\"arguments\":{\"query\":\"tax, 2025\"}}</tool_call>",
+            "{\"name\": \"find_files\", \"parameters\": {\"query\": \"tax, 2025\"}}",
+        ] {
+            assert!(contains_tool_start(text), "{text}");
+            let calls = extract_llm_tool_calls(text);
+            assert!(
+                matches!(&calls[..], [(_, ToolCall::FindFiles { query })] if query == "tax, 2025"),
+                "{text}"
+            );
+        }
+    }
+}
