@@ -187,6 +187,24 @@ cargo test --no-default-features
 - In the macOS browser, pages cannot show their own pop-up messages.
 - The Windows build compiles but has not been tried on a Windows PC yet.
 
+## Bugs and issues
+
+In the app, open **Settings > Bugs and issues**. It starts a GitHub report with your version and device filled in, or an email to the developer. You can also [open an issue here](https://github.com/faizhussain7/orryn/issues/new/choose) or write to [mfaizhussain7@gmail.com](mailto:mfaizhussain7@gmail.com).
+
+Issues are public, so leave out private chats and personal details. Report security problems as described in [SECURITY.md](SECURITY.md).
+
+## Buy me a coffee
+
+Orryn is free. If it helps you, you can support it:
+
+| | |
+|---|---|
+| **UPI ID** | `faizhussain7@sbi` |
+| **UPI number** | `8688848217` |
+| **PayPal** | `mfaizhussain7@gmail.com` |
+
+The same details are in the app under **Settings > Buy me a coffee**.
+
 ## Contributing and license
 
 Start with [CONTRIBUTING.md](CONTRIBUTING.md). The interface is built with [Rune](https://github.com/anomalyco/rune), a GPU UI framework for Rust.

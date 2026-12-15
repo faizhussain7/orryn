@@ -1,0 +1,45 @@
+name: Bug report
+description: Something in Orryn is broken or behaves wrongly
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: This report is public. Please leave out private chats, phone numbers and other personal details.
+  - type: input
+    id: platform
+    attributes:
+      label: Platform
+      placeholder: Android, macOS or Windows
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Orryn version
+      description: Shown at the bottom of Settings.
+    validations:
+      required: true
+  - type: input
+    id: device
+    attributes:
+      label: Device
+      placeholder: Phone or computer model, memory, system version
+  - type: input
+    id: model
+    attributes:
+      label: AI model in use
+      placeholder: Only if the problem is about replies
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: Say what you expected too. You can drop screenshots here.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to see it again
+      placeholder: |
+        1. Open ...
+        2. Press ...

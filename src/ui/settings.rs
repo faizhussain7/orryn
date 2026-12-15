@@ -9,6 +9,7 @@ use super::theme::{
 use super::{App, COLUMN, Layout, MOBILE, icons};
 use crate::device::human_bytes;
 use crate::state::AppSettings;
+use crate::support;
 use crate::thinking::Thinking;
 use crate::tools;
 use crate::update::{Phase, SUPPORTED};
@@ -410,6 +411,106 @@ fn desktop(app: &App, pal: &Pal, kit: &Kit, settings: &AppSettings) -> El {
     card.child(line(pal, "Updates", hint, control))
 }
 
+fn problems(pal: &Pal, device: String) -> El {
+    let next = || icon(&icons::NEXT, 18.0).color(pal.muted);
+    let mail = device.clone();
+    panel(pal)
+        .shrink()
+        .child(
+            pressable(
+                pal,
+                line(
+                    pal,
+                    "Report a bug on GitHub",
+                    "Opens a form with your version and device filled in. Anyone can read it",
+                    next(),
+                ),
+                "Report a bug on GitHub",
+            )
+            .on_press(move |app: &mut App, tx: &mut Tx| {
+                if !support::report_on_github(&device) {
+                    app.say("No browser could be opened", tx);
+                }
+            }),
+        )
+        .child(
+            pressable(
+                pal,
+                line(pal, "Email the developer", support::EMAIL, next()),
+                "Email the developer",
+            )
+            .on_press(move |app: &mut App, tx: &mut Tx| {
+                if !support::report_by_email(&mail) {
+                    tx.copy(support::EMAIL.to_string());
+                    app.say("No mail app found. Address copied", tx);
+                }
+            }),
+        )
+        .child(
+            pressable(
+                pal,
+                line(pal, "Known issues", "See what is already reported", next()),
+                "Known issues",
+            )
+            .on_press(|app: &mut App, tx: &mut Tx| {
+                if !support::browse_issues() {
+                    app.say("No browser could be opened", tx);
+                }
+            }),
+        )
+}
+
+fn copied(pal: &Pal, title: &'static str, value: &'static str) -> El {
+    let control = chip("Copy", pal.accent, pal.accent_soft);
+    pressable(pal, line(pal, title, value, control), title).on_press(
+        move |app: &mut App, tx: &mut Tx| {
+            tx.copy(value.to_string());
+            app.say(format!("{title} copied"), tx);
+        },
+    )
+}
+
+fn coffee(pal: &Pal) -> El {
+    let mut card = panel(pal).shrink().child(
+        label(
+            "Orryn is free. If it helps you, you can buy me a coffee.",
+            13.0,
+            pal.secondary,
+        )
+        .w_full()
+        .wrap()
+        .px(10.0)
+        .py(6.0),
+    );
+    if MOBILE {
+        card = card.child(line(
+            pal,
+            "Pay with UPI",
+            "Opens your UPI app. You choose the amount",
+            button(pal, "pay-upi", "Pay", Kind::Primary).on_press(|app: &mut App, tx: &mut Tx| {
+                if !support::pay_with_upi() {
+                    tx.copy(support::UPI_ID.to_string());
+                    app.say("No UPI app found. UPI ID copied", tx);
+                }
+            }),
+        ));
+    }
+    card.child(copied(pal, "UPI ID", support::UPI_ID))
+        .child(copied(pal, "UPI number", support::UPI_NUMBER))
+        .child(line(
+            pal,
+            "PayPal",
+            format!("Copies {} and opens PayPal", support::EMAIL),
+            button(pal, "pay-paypal", "Open", Kind::Secondary).on_press(
+                |app: &mut App, tx: &mut Tx| {
+                    tx.copy(support::EMAIL.to_string());
+                    support::open_paypal();
+                    app.say("PayPal email copied", tx);
+                },
+            ),
+        ))
+}
+
 pub fn view(app: &App, pal: &Pal, kit: &Kit, layout: Layout) -> El {
     let width = (layout.content_w - 28.0).min(COLUMN);
     let (settings, device, engine_ready, engine_label, saved, facts) = {
@@ -570,6 +671,12 @@ pub fn view(app: &App, pal: &Pal, kit: &Kit, layout: Layout) -> El {
     page = page
         .child(section_title(pal, "Engine and storage"))
         .child(storage);
+
+    page = page
+        .child(section_title(pal, "Bugs and issues"))
+        .child(problems(pal, device.short_summary()))
+        .child(section_title(pal, "Buy me a coffee"))
+        .child(coffee(pal));
 
     page = page
         .child(section_title(pal, "About"))
