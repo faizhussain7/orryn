@@ -9,9 +9,10 @@ use rune_kit::{
 
 use super::logo::{logo, mark};
 use super::surface;
-use super::theme::{Kind, Pal, button, display, icon_button, label, pill};
+use super::theme::{Kind, Pal, button, display, icon_button, label, panel, pill};
 use super::{App, COLUMN, Layout, SHORT, Sheet, Tab, cards, downloaded, icons};
-use crate::agent::{AgentStep, StepKind, StepStatus};
+use crate::access::Access;
+use crate::agent::{AgentStep, Answer, StepKind, StepStatus};
 use crate::chat::Message;
 use crate::device::human_bytes;
 use crate::genui::{GenUiAction, Picture, SuggestionChip, UiBlock};
@@ -19,6 +20,7 @@ use crate::meter::HISTORY;
 use crate::reasoning;
 use crate::surface::{Part, caption_pictures, live_links, places_pictures, split};
 use crate::thinking::Thinking;
+use crate::tools::Approval;
 
 fn greeting(hour: u32) -> &'static str {
     match hour {
@@ -324,7 +326,9 @@ fn bubble(app: &App, pal: &Pal, kit: &Kit, message: &Message, width: f32, last: 
             reply = reply.child(card(index, block));
         }
     }
-    if message.streaming && message.body.is_empty() {
+    if let Some(ask) = message.ask.as_ref().filter(|_| message.streaming) {
+        reply = reply.child(approval(pal, ask, &key));
+    } else if message.streaming && message.body.is_empty() {
         for (index, share) in [0.92, 0.78, 0.5].into_iter().enumerate() {
             reply = reply.child(
                 Skeleton::new()
@@ -459,6 +463,68 @@ fn bubble(app: &App, pal: &Pal, kit: &Kit, message: &Message, width: f32, last: 
         }
     }
     reply
+}
+
+fn approval(pal: &Pal, ask: &Approval, key: &str) -> El {
+    let id = ask.id;
+    let choice = |name: &str, title: String, look: Kind, answer: Answer, set: Option<Access>| {
+        button(pal, format!("{key}-{name}{id}"), title, look).on_press(
+            move |app: &mut App, tx: &mut Tx| {
+                if let Some(access) = set {
+                    let mut state = app.state.write();
+                    state.settings.access = access;
+                    state.save_settings();
+                }
+                app.chat.answer(id, answer);
+                app.tap(tx);
+            },
+        )
+    };
+    let mut buttons = row().w_full().gap(8.0).flex_wrap().child(choice(
+        "yes",
+        ask.accept.into(),
+        Kind::Primary,
+        Answer::Yes,
+        None,
+    ));
+    if let Some(access) = ask.always {
+        buttons = buttons.child(choice(
+            "always",
+            format!("{}, then {}", ask.accept, access.label().to_lowercase()),
+            Kind::Secondary,
+            Answer::Yes,
+            Some(access),
+        ));
+    }
+    buttons = buttons.child(choice(
+        "no",
+        "Skip".into(),
+        Kind::Secondary,
+        Answer::No,
+        None,
+    ));
+    let mut card = panel(pal)
+        .key(format!("{key}-ask{id}"))
+        .shrink()
+        .gap(10.0)
+        .child(label(ask.title, 14.0, pal.text).w_full().wrap())
+        .child(
+            col()
+                .w_full()
+                .padding(10.0)
+                .radius(10.0)
+                .fill(pal.raised)
+                .child(
+                    label(ask.text.clone(), 12.5, pal.text)
+                        .w_full()
+                        .wrap()
+                        .selectable(true),
+                ),
+        );
+    if let Some(note) = &ask.note {
+        card = card.child(label(note.clone(), 12.0, pal.muted).w_full().wrap());
+    }
+    card.child(buttons)
 }
 
 const DIRECT: &str = "On-device tools";
@@ -625,11 +691,7 @@ fn composer(app: &App, pal: &Pal, kit: &Kit, width: f32) -> El {
     let pending = app.chat.pending();
 
     let field = TextArea::new(&app.composer)
-        .placeholder(if app.chat.create {
-            "Describe what to create"
-        } else {
-            "Ask anything"
-        })
+        .placeholder("Ask anything")
         .label("Message")
         .plain()
         .auto_grow(1, 6)
@@ -669,19 +731,24 @@ fn composer(app: &App, pal: &Pal, kit: &Kit, width: f32) -> El {
     let attach = icon_button(pal, "attach", &icons::PLUS, "Attach a text file")
         .on_press(|app: &mut App, tx: &mut Tx| app.pick_attachment(tx));
 
-    let create = toggle(
+    let access = app.state.read().settings.access;
+    let mode = toggle(
         pal,
-        "create",
-        &icons::SPARK,
-        (width >= COMPACT).then(|| "Create".to_string()),
-        app.chat.create,
+        "access-mode",
+        &icons::TOOL,
+        Some(if width >= COMPACT {
+            access.label().to_string()
+        } else {
+            access.short().to_string()
+        }),
+        access != Access::Ask,
     )
-    .label("Create a page, tool or game")
-    .help("Create a page, tool or game")
+    .label(format!("When the model acts: {}", access.label()))
+    .help(access.meaning())
     .on_press(|app: &mut App, tx: &mut Tx| {
-        app.chat.create = !app.chat.create;
-        app.tap(tx);
-        tx.focus("composer", false);
+        app.flip(|s| s.access = s.access.next(), tx);
+        let now = app.state.read().settings.access;
+        app.say(now.meaning(), tx);
     });
 
     let thinking = app.state.read().settings.thinking;
@@ -690,7 +757,6 @@ fn composer(app: &App, pal: &Pal, kit: &Kit, width: f32) -> El {
         "thinking-mode",
         &icons::THINK,
         Some(match thinking {
-            Thinking::Auto => "Auto".to_string(),
             _ if width >= COMPACT => format!("Think {}", thinking.label().to_lowercase()),
             _ => thinking.label().to_string(),
         }),
@@ -705,7 +771,7 @@ fn composer(app: &App, pal: &Pal, kit: &Kit, width: f32) -> El {
         .gap(4.0)
         .center_y()
         .child(attach)
-        .child(create)
+        .children(app.state.read().settings.use_tools.then_some(mode))
         .child(think)
         .child(el().grow(1.0))
         .children(usage(app, pal, kit, width))

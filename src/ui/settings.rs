@@ -7,6 +7,7 @@ use super::theme::{
     Kind, Pal, button, chip, display, divider, label, panel, pill, section_title, strong,
 };
 use super::{App, COLUMN, Layout, MOBILE, icons};
+use crate::access::Access;
 use crate::device::human_bytes;
 use crate::state::AppSettings;
 use crate::support;
@@ -85,6 +86,24 @@ fn assistant(app: &App, pal: &Pal, kit: &Kit, settings: &AppSettings) -> El {
             tools_hint,
             settings.use_tools,
             |s| s.use_tools = !s.use_tools,
+        ))
+        .child(choice(
+            pal,
+            "When the model acts",
+            "Deleting, stopping and sending things always ask, and so does anything after a file or web page was read",
+            &[
+                (Access::Ask.label(), 0),
+                (Access::Edits.label(), 1),
+                (Access::Run.label(), 2),
+            ],
+            settings.access as u64,
+            |s, value| {
+                s.access = match value {
+                    1 => Access::Edits,
+                    2 => Access::Run,
+                    _ => Access::Ask,
+                }
+            },
         ))
         .child(switch_line(
             pal,

@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use parking_lot::Mutex;
+use parking_lot::{Condvar, Mutex};
 
 use crate::background;
 use crate::chat;
@@ -12,13 +12,14 @@ use crate::llm::{self, ChatMsg, GenerationStats};
 use crate::reader;
 use crate::reasoning;
 use crate::state::SharedState;
-use crate::tools::{self, ToolCall};
+use crate::tools::{self, Approval, Check, ToolCall, ToolOutput};
 use crate::web;
 
-const MAX_TOOL_ROUNDS: usize = 8;
+const MAX_TOOL_ROUNDS: usize = 24;
 const PHONE: bool = cfg!(any(target_os = "android", target_os = "ios"));
 const WEB_RESULTS: usize = if PHONE { 4 } else { 5 };
 const WEB_PAGES: usize = if PHONE { 2 } else { 4 };
+const KEPT_RESULTS: usize = if PHONE { 8_000 } else { 30_000 };
 const PAGE_CHARS: usize = if PHONE { 700 } else { 1800 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -67,6 +68,7 @@ pub struct Progress {
     pub context: Option<(u32, u32)>,
     pub bare: bool,
     pub guarded: bool,
+    pub ask: Option<Approval>,
     pub finished: Option<Option<Result<GenerationStats, String>>>,
 }
 
@@ -114,6 +116,19 @@ pub type Wake = Arc<dyn Fn() + Send + Sync>;
 pub struct Turn {
     progress: Arc<Mutex<Progress>>,
     cancel: Arc<AtomicBool>,
+    answer: Arc<Reply>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Answer {
+    Yes,
+    No,
+}
+
+#[derive(Default)]
+struct Reply {
+    given: Mutex<Option<(u64, Answer)>>,
+    changed: Condvar,
 }
 
 impl Turn {
@@ -121,6 +136,7 @@ impl Turn {
         let turn = Self {
             progress: Arc::default(),
             cancel: Arc::default(),
+            answer: Arc::default(),
         };
         turn.progress.lock().text = request.partial.clone();
         let worker = Worker {
@@ -147,6 +163,12 @@ impl Turn {
 
     pub fn cancel(&self) {
         self.cancel.store(true, Ordering::Relaxed);
+        self.answer.changed.notify_all();
+    }
+
+    pub fn answer(&self, id: u64, answer: Answer) {
+        *self.answer.given.lock() = Some((id, answer));
+        self.answer.changed.notify_all();
     }
 
     pub fn cancelled(&self) -> bool {
@@ -338,6 +360,8 @@ impl Worker {
         let mut seen_calls: HashSet<String> = HashSet::new();
         let mut force_synthesis = false;
         let mut private = contents;
+        let mut outside = contents && !ran;
+        let mut asked = 0u64;
         let mut nudged = false;
         let links: Vec<String> = messages
             .iter()
@@ -553,8 +577,23 @@ impl Worker {
                     records.push(record);
                     continue;
                 }
-                let out = self.run_tool_step(&call, None, false);
+                let acts = matches!(
+                    call,
+                    ToolCall::RunCommand { .. } | ToolCall::WriteFile { .. }
+                );
+                let out = if acts {
+                    asked += 1;
+                    let out = self.act(&call, asked, outside || web_read);
+                    if out.ok {
+                        seen_calls.clear();
+                        seen_calls.insert(format!("{call:?}"));
+                    }
+                    out
+                } else {
+                    self.run_tool_step(&call, None, false)
+                };
                 contents |= call.reads_contents();
+                outside |= call.reads_contents();
                 private |= call.private() || web_read;
                 let payload = if !out.llm_context.is_empty() {
                     out.llm_context
@@ -578,6 +617,7 @@ impl Worker {
                 tool_calls: records,
             });
             messages.extend(results);
+            trim_results(&mut messages);
         }
 
         let gen_ms = gen_start.elapsed().as_millis() as u64;
@@ -621,6 +661,80 @@ impl Worker {
                 truncated,
             }),
         })
+    }
+
+    fn allowed(&self, approval: Approval) -> bool {
+        let id = approval.id;
+        self.publish(|p| p.ask = Some(approval));
+        let reply = &self.turn.answer;
+        let mut given = reply.given.lock();
+        let answer = loop {
+            if self.cancelled() {
+                break Answer::No;
+            }
+            match given.take() {
+                Some((at, answer)) if at == id => break answer,
+                _ => {
+                    reply
+                        .changed
+                        .wait_for(&mut given, Duration::from_millis(500));
+                }
+            }
+        };
+        drop(given);
+        self.publish(|p| p.ask = None);
+        answer == Answer::Yes
+    }
+
+    fn act(&self, call: &ToolCall, id: u64, outside: bool) -> ToolOutput {
+        let detail = match call {
+            ToolCall::RunCommand { command } => command.trim().to_string(),
+            ToolCall::WriteFile { path, .. } => path.clone(),
+            _ => String::new(),
+        };
+        let show = |label: String| {
+            self.publish(|p| {
+                p.steps
+                    .retain(|s| !(s.kind == StepKind::Tool && s.status == StepStatus::Running));
+                p.steps.push(AgentStep::running(
+                    StepKind::Tool,
+                    label,
+                    Some(detail.clone()),
+                ));
+            });
+        };
+        let access = self.state.read().settings.access;
+        let refused = match tools::check_action(call, access, outside) {
+            Check::Go => None,
+            Check::Refuse(out) => Some(out),
+            Check::Ask(approval) => {
+                show("Waiting for your OK".into());
+                (!self.allowed(Approval { id, ..approval })).then(tools::skipped)
+            }
+        };
+        let start = Instant::now();
+        let mut out = match refused {
+            Some(out) => out,
+            None => {
+                show(call.step_label());
+                tools::run_action(call, &self.turn.cancel)
+            }
+        };
+        let blocks = std::mem::take(&mut out.ui_blocks);
+        self.publish(|p| {
+            p.step(StepKind::Tool, |s| {
+                s.label = out.summary_label.clone();
+                s.status = if out.ok {
+                    StepStatus::Done
+                } else {
+                    StepStatus::Failed
+                };
+                s.elapsed_ms = Some(start.elapsed().as_millis() as u64);
+            });
+            p.blocks.extend(blocks);
+        });
+        self.checkpoint();
+        out
     }
 
     fn run_tool_step(
@@ -865,6 +979,21 @@ impl Worker {
             ),
         );
         sources
+    }
+}
+
+fn trim_results(messages: &mut [ChatMsg]) {
+    const SHORT: usize = 400;
+    let mut kept = 0usize;
+    for message in messages.iter_mut().rev() {
+        let ChatMsg::Tool { content, .. } = message else {
+            continue;
+        };
+        kept += content.len();
+        if kept > KEPT_RESULTS && kept > content.len() && content.chars().count() > SHORT {
+            let start: String = content.chars().take(SHORT).collect();
+            *content = format!("{start}\n[the rest was left out]");
+        }
     }
 }
 

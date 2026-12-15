@@ -69,7 +69,7 @@ pub(super) const TOOLS: &[ToolSpec] = &[
     tool(
         "write_file",
         Some(DevicePerm::Files),
-        "Create a text file or replace its text. The user approves it first",
+        "Create a text file or replace its text",
     ),
     tool("open_app", None, "Open an installed app by its name"),
     tool("open_maps", None, "Show a place or address in Maps"),
@@ -112,12 +112,12 @@ card "Title"
   link "Name" https://address
   button "Label" > message to send next
 ```
-Pick only the elements that suit the answer, and fill them with real values."#;
+Pick only the elements that suit the answer, and fill them with real values. When the user would be better served by something interactive, such as a game, calculator or small app, write one complete ```html page with its CSS and JavaScript inside and nothing loaded from the internet."#;
 
 pub fn guide(device: bool, web: bool, shapes: bool) -> String {
     let mut guide = format!("You run in Orryn on the user's {DEVICE}.");
     if device {
-        guide.push_str(" Your tools reach their files, apps and device. When a request needs them, call a tool instead of saying you cannot, even if an earlier reply said so. For bigger tasks, take one step, look at the result, then take the next.");
+        guide.push_str(" Your tools reach their files, apps and device. When a request needs them, call a tool instead of saying you cannot, even if an earlier reply said so. For bigger tasks, take one step, look at the result, then take the next, until the task is done. If a step fails, read the error and try a corrected one. Orryn asks the user for permission by itself when it is needed, so never ask them to press Run.");
     }
     if web {
         guide.push_str(" Answer from what you know when you can, and search the web only when the question needs it.");
@@ -135,11 +135,11 @@ pub fn guide(device: bool, web: bool, shapes: bool) -> String {
 }
 
 const COMMANDS: &str = if cfg!(target_os = "android") {
-    "Use the phone's terminal for anything the other tools cannot do. Takes one sh command, starts in /storage/emulated/0, has no root, and returns the output. The user approves commands that change things"
+    "Use the phone's terminal for anything the other tools cannot do. Takes one sh command, starts in /storage/emulated/0, has no root, and gives you the output"
 } else if cfg!(target_os = "windows") {
-    "Use the Windows terminal for anything the other tools cannot do, such as moving files, changing settings or running programs. Takes one PowerShell command, starts in the home folder and returns the output. The user approves commands that change things"
+    "Use the Windows terminal for anything the other tools cannot do, such as moving files, changing settings or running programs. Takes one PowerShell command, starts in the home folder and gives you the output"
 } else {
-    "Use the Mac's terminal for anything the other tools cannot do, such as moving files, changing settings, running programs or controlling apps with osascript. Takes one zsh command, starts in the home folder and returns the output. The user approves commands that change things"
+    "Use the Mac's terminal for anything the other tools cannot do, such as moving files, changing settings, running programs or controlling apps with osascript. Takes one zsh command, starts in the home folder and gives you the output. macOS has the BSD versions of ps, top, sed, date and stat, not the Linux ones"
 };
 
 pub(super) const PHONE_FACTS: &[&str] = &["sim", "sensors", "camera_and_microphone"];

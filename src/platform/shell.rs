@@ -110,7 +110,79 @@ fn shortened(text: &str) -> String {
     )
 }
 
-pub fn run(command: &str) -> Result<String, String> {
+pub fn risky(command: &str) -> bool {
+    const ASK: &[&str] = &[
+        "rm",
+        "rmdir",
+        "unlink",
+        "shred",
+        "srm",
+        "del",
+        "erase",
+        "rd",
+        "remove-item",
+        "ri",
+        "clear-content",
+        "clear-recyclebin",
+        "sudo",
+        "su",
+        "doas",
+        "runas",
+        "dd",
+        "mkfs",
+        "format",
+        "format-volume",
+        "clear-disk",
+        "diskutil",
+        "diskpart",
+        "shutdown",
+        "reboot",
+        "halt",
+        "stop-computer",
+        "restart-computer",
+        "kill",
+        "killall",
+        "pkill",
+        "stop-process",
+        "taskkill",
+        "chmod",
+        "chown",
+        "icacls",
+        "launchctl",
+        "crontab",
+        "schtasks",
+        "csrutil",
+        "spctl",
+        "security",
+        "reg",
+        "set-executionpolicy",
+        "eval",
+        "invoke-expression",
+        "iex",
+        "curl",
+        "wget",
+        "nc",
+        "ssh",
+        "scp",
+        "sftp",
+        "rsync",
+        "ftp",
+        "telnet",
+        "invoke-webrequest",
+        "iwr",
+        "irm",
+        "invoke-restmethod",
+        "start-bitstransfer",
+        "-delete",
+        "-encodedcommand",
+    ];
+    command
+        .to_lowercase()
+        .split(|c: char| !(c.is_alphanumeric() || c == '-' || c == '_'))
+        .any(|word| ASK.contains(&word))
+}
+
+pub fn run(command: &str, stop: &AtomicBool) -> Result<String, String> {
     let mut process = shell(command);
     if let Some(home) = crate::files::home().filter(|home| std::fs::read_dir(home).is_ok()) {
         process.current_dir(home);
@@ -127,13 +199,17 @@ pub fn run(command: &str) -> Result<String, String> {
         match child.try_wait() {
             Ok(Some(status)) if status.success() => break "finished".to_string(),
             Ok(Some(status)) => break format!("failed ({status})"),
-            Ok(None) if started.elapsed() < RUN_TIME => {
+            Ok(None) if started.elapsed() < RUN_TIME && !stop.load(Ordering::Relaxed) => {
                 std::thread::sleep(Duration::from_millis(80));
             }
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();
-                break "was stopped after two minutes".to_string();
+                break if stop.load(Ordering::Relaxed) {
+                    "was stopped by the user".to_string()
+                } else {
+                    "was stopped after two minutes".to_string()
+                };
             }
         }
     };
