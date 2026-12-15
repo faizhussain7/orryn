@@ -701,11 +701,11 @@ pub fn view(app: &App, pal: &Pal, kit: &Kit, layout: Layout) -> El {
         .child(section_title(pal, "About"))
         .child(panel(pal).shrink().child(line(
             pal,
-            "MFH Apps and MFH APP Studio",
+            "Orryn, your private super AI",
             concat!(
-                "Orryn ",
+                "Version ",
                 env!("CARGO_PKG_VERSION"),
-                ", built with Rust and Rune"
+                " by MFH Apps and MFH APP Studio"
             ),
             chip("On-device", pal.accent, pal.accent_soft),
         )));

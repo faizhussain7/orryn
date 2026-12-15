@@ -321,5 +321,5 @@ pub(super) fn splash(pal: &Pal) -> El {
         .on_press(|app: &mut App| app.splash = None)
         .child(logo::mark(pal, "splash-mark", 84.0, true))
         .child(display("Orryn", 34.0, pal.text))
-        .child(label("Your private AI, on this device", 13.0, pal.muted))
+        .child(label("Your private super AI", 14.0, pal.accent))
 }

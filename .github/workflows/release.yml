@@ -46,7 +46,7 @@ jobs:
       - name: Write the notes
         run: |
           cat >intro.md <<'NOTES'
-          Orryn is a private AI companion that runs the model on your own device.
+          Orryn is your private super AI. The model runs on your own device.
 
           NOTES
           cat >install.md <<'NOTES'

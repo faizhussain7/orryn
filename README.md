@@ -1,20 +1,28 @@
 <p align="center">
-  <img src="assets/orryn-logo.svg" alt="Orryn app icon" width="96">
+  <img src="docs/media/banner.png" alt="Orryn, your private super AI. It runs on your own device: Android, macOS and Windows." width="100%">
 </p>
 
 <p align="center">
-  <img src="docs/media/banner.png" alt="Orryn: a private AI companion that runs the model on your own device. Android, macOS and Windows." width="100%">
-</p>
-
-<p align="center">
+  <a href="https://github.com/faizhussain7/orryn/releases/latest"><img src="https://img.shields.io/github/v/release/faizhussain7/orryn?style=flat-square&label=release&color=E5A446&labelColor=101011" alt="Latest release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/code-MIT-E5A446?style=flat-square&labelColor=101011" alt="MIT license"></a>
   <img src="https://img.shields.io/badge/runs_on-Android_%7C_macOS_%7C_Windows-E5A446?style=flat-square&labelColor=101011" alt="Runs on Android, macOS and Windows">
   <img src="https://img.shields.io/badge/built_in-Rust-E5A446?style=flat-square&labelColor=101011" alt="Built in Rust">
 </p>
 
+<h3 align="center">Your private super AI, working on your device instead of someone else's computer.</h3>
+
 <p align="center">
-  Orryn is a chat companion for people who would rather not send their thoughts to a server.<br>
-  Download an open model once, and replies are written on your own phone or computer. No account.
+  Download an open model once. Orryn then thinks, answers and gets things done on your own phone or computer.<br>
+  Its own browser. Hands for your apps. An encrypted memory.<br>
+  No account. No message cap. No hidden prompt.
+</p>
+
+<p align="center">
+  <a href="https://github.com/faizhussain7/orryn/releases/latest"><b>Download</b></a> &nbsp;|&nbsp;
+  <a href="#new-in-150">What's new</a> &nbsp;|&nbsp;
+  <a href="#private-by-design">Privacy</a> &nbsp;|&nbsp;
+  <a href="#how-it-compares">Compare</a> &nbsp;|&nbsp;
+  <a href="#get-started">Build it</a>
 </p>
 
 ## Watch it
@@ -22,14 +30,14 @@
 <table>
   <tr>
     <td width="68%" align="center" valign="middle">
-      <a href="docs/media/orryn-launch.mp4"><img src="docs/media/preview.webp" alt="Widescreen preview of the Orryn film: a question typed on a phone, a reply building into a timeline, tables and charts, and the app on phone and desktop."></a>
+      <a href="docs/media/orryn-launch.mp4"><img src="docs/media/preview.webp" alt="Widescreen preview of the Orryn film: nine other AI apps and their drawbacks, the Orryn reveal, one request carried out across two apps with an approval before sending, where each app keeps its browser, and a side by side comparison."></a>
     </td>
     <td width="32%" align="center" valign="middle">
       <a href="docs/media/orryn-launch-4x5.mp4"><img src="docs/media/preview-4x5.webp" alt="Vertical preview of the same film"></a>
     </td>
   </tr>
   <tr>
-    <td align="center"><a href="docs/media/orryn-launch.mp4"><b>Full film with sound</b></a> (52 s, 16:9)</td>
+    <td align="center"><a href="docs/media/orryn-launch.mp4"><b>Full film with sound</b></a> (2 min 4 s, 16:9)</td>
     <td align="center"><a href="docs/media/orryn-launch-4x5.mp4"><b>Vertical cut</b></a> (4:5)</td>
   </tr>
 </table>
@@ -38,11 +46,62 @@
   Same film, other soundtracks: <a href="docs/media/orryn-launch-close-up.mp4">Close Up</a> or <a href="docs/media/orryn-launch-skyline.mp4">Skyline</a>
 </p>
 
+## New in 1.5.0
+
+<table>
+  <tr>
+    <td width="50%" valign="top"><img src="docs/media/apps.png" alt="Illustration: Orryn asks before it presses Send in a messages app"></td>
+    <td width="50%" valign="top"><img src="docs/media/notifications.png" alt="Illustration: three notifications with a countdown, a picture with buttons, and live progress"></td>
+  </tr>
+  <tr>
+    <td valign="top"><b>It can use your apps.</b> Ask for something inside an app. Orryn opens it, reads the screen, then taps and types step by step. It asks before it uses an app, and always before a button that looks like it sends, buys or deletes.</td>
+    <td valign="top"><b>It designs its own notifications.</b> Pictures, lists, progress, countdowns, colours and link buttons, as far as your system supports them. A running reply shows its current step, and you can answer its questions from there.</td>
+  </tr>
+  <tr>
+    <td valign="top"><img src="docs/media/steps.png" alt="Illustration: the desktop app listing every step of a reply, with one step opened"></td>
+    <td valign="top"><img src="docs/media/encrypted.png" alt="Illustration: chat messages turned into encrypted text with a lock"></td>
+  </tr>
+  <tr>
+    <td valign="top"><b>Every step, kept.</b> Thoughts, tools, commands and searches stay in order with their results. Tap one to open it. On the desktop, the sidebar now folds down to a slim strip.</td>
+    <td valign="top"><b>Kept under lock.</b> The steps are saved with the chat, encrypted like the rest of it.</td>
+  </tr>
+</table>
+
+Attachments grew too: documents up to 60 MB, plus older Office files, RTF, EPUB, web pages and ZIP archives. [Full release notes](docs/releases/1.5.0.md)
+
+## Private by design
+
+| | |
+|---|---|
+| **Where replies are made** | On your device, with llama.cpp |
+| **Chats and memories** | Encrypted with ChaCha20-Poly1305 |
+| **The key** | Protected by Android Keystore, macOS Keychain or Windows Credential Manager |
+| **The browser** | Orryn's own, with its tabs, bookmarks and history kept apart from your everyday browser |
+| **What the model is told** | A short note about its tools and layouts, [public in the code](src/tools/registry.rs). With device tools, Web and Rich replies all off, there is no built-in system prompt. Saved memories and anything you attach or search for are added only when you use them |
+| **Limits** | No message cap and no plan. Your model and hardware set the pace, and one reply can take up to 24 steps |
+| **Downloaded models** | Checked against their published SHA-256 |
+| **When it goes online** | Listing and downloading models from Hugging Face, the web features you turn on, pages you open in the browser and, on macOS and Windows, an update check on GitHub at launch that you can turn off |
+
+Encryption covers chats and memories. Settings, downloaded models and browsing data are stored as ordinary files. Details and limits are in [SECURITY.md](SECURITY.md).
+
+## Yours to shape
+
+<table>
+  <tr>
+    <td width="33%" valign="top"><img src="docs/media/memory.png" alt="The memory vault with three saved facts"></td>
+    <td width="33%" valign="top"><img src="docs/media/models.png" alt="The model library showing which models run well on this phone"></td>
+    <td width="33%" valign="top"><img src="docs/media/browser.png" alt="The built-in browser's start page with bookmarks and history"></td>
+  </tr>
+  <tr>
+    <td valign="top"><b>Memory vault.</b> Save what every reply should know. Encrypted on disk.</td>
+    <td valign="top"><b>Model library.</b> GGUF models from Hugging Face, marked by what your hardware can run.</td>
+    <td valign="top"><b>Built-in browser.</b> Links open in Orryn, with tabs, bookmarks, a private window, tracker blocking and clear on exit.</td>
+  </tr>
+</table>
+
 ## Replies that take shape
 
 Tables, code, diagrams and math are drawn as part of the reply. Ask for a calculator, game, chart or tool and the model writes a working page: live inside the chat on macOS and Windows, full screen on Android. Pages cannot reach the internet, your files or your memories.
-
-The model gets a short note about the tools and layouts it can use, and picks what suits your question. With device tools, Web and Rich replies all off, there is no built-in system prompt. Saved memories and anything you attach or search for are added only when you use them.
 
 <table>
   <tr>
@@ -57,20 +116,56 @@ The model gets a short note about the tools and layouts it can use, and picks wh
   </tr>
 </table>
 
-## Yours, and kept that way
+## How it compares
 
-<table>
-  <tr>
-    <td width="33%" valign="top"><img src="docs/media/memory.png" alt="The memory vault with three saved facts"></td>
-    <td width="33%" valign="top"><img src="docs/media/models.png" alt="The model library showing which models run well on this phone"></td>
-    <td width="33%" valign="top"><img src="docs/media/browser.png" alt="The built-in browser's start page with bookmarks and history"></td>
-  </tr>
-  <tr>
-    <td valign="top"><b>Memory vault.</b> Save what every reply should know. Encrypted on disk.</td>
-    <td valign="top"><b>Model library.</b> GGUF models from Hugging Face, marked by what your hardware can run.</td>
-    <td valign="top"><b>Built-in browser.</b> Links open in Orryn, with tabs, bookmarks, a private window and tracker blocking.</td>
-  </tr>
-</table>
+<p align="center">
+  <img src="docs/media/compare.png" alt="Ten AI apps compared on running on your device, working offline, open source and an Android app. Orryn is the only one of the ten with all four." width="860">
+</p>
+
+**Built in, or added on**
+
+| | A browser | Using other apps for you |
+|---|---|---|
+| **Orryn** | **Built in, on your device** | **Built in**: reads the screen, taps and types on your device |
+| **LM Studio** | Through [MCP servers](https://lmstudio.ai/docs/app/plugins/mcp) you set up | Through MCP servers you set up |
+| **Jan** | Through an [MCP server and a Chrome extension](https://www.jan.ai/docs/desktop/mcp) | Through MCP servers you set up |
+| **Ollama** | [Web search](https://docs.ollama.com/capabilities/web-search), no browser listed | Not listed in its [docs](https://docs.ollama.com/) |
+| **Grok Bot** | On its [cloud computer](https://docs.grok.com/grok-bot/faq) | On its cloud computer. It can run commands on your desktop if you allow it |
+| **Claude Duet** | [In the cloud](https://support.claude.com/en/articles/17631495-get-started-with-claude-duet) | Through the accounts you connect |
+
+**What happens to your chats**
+
+| | |
+|---|---|
+| **Orryn** | Made and kept on your device, encrypted |
+| **ChatGPT** | [May be used for training](https://help.openai.com/en/articles/5722486-how-your-data-is-used-to-improve-model-performance) on personal plans unless you switch it off |
+| **Gemini** | [People may review some chats](https://support.google.com/gemini/answer/13594961?hl=en). Reviewed ones are kept for up to three years |
+| **Copilot** | [Can be used to personalise Bing and MSN](https://support.microsoft.com/en-us/privacy/microsoft-copilot/privacy-controls) unless you switch it off |
+| **Perplexity** | [Data retention for AI is on by default](https://www.perplexity.ai/help-center/en/articles/11564572-data-collection-at-perplexity). Data already used for training cannot be removed |
+
+**Next to cloud agents**
+
+| | Orryn | Grok Bot | Claude Duet |
+|---|---|---|---|
+| **Works on** | Your phone or computer | A [cloud computer](https://docs.grok.com/grok-bot/faq) | A [cloud computer](https://support.claude.com/en/articles/17631495-get-started-with-claude-duet) |
+| **Usage limits** | None from Orryn | [Weekly](https://docs.grok.com/x-subscription/grok-bot) | [Per session and weekly](https://support.claude.com/en/articles/11647753-how-do-usage-and-length-limits-work), depending on the plan |
+| **Account** | None | Required | Required |
+| **Price** | Free | Comes with paid plans | Comes with paid plans |
+| **System prompt** | Public in this repository | xAI [publishes prompts](https://github.com/xai-org/grok-prompts) for the Grok chat assistant. Grok Bot is not on that list | Anthropic [publishes one version](https://platform.claude.com/docs/en/release-notes/system-prompts) of the core prompt for its Claude apps and says other versions are not published |
+| **Keeps going with your device off** | No | Yes | Yes |
+
+**Next to other local apps**
+
+| | Orryn | LM Studio | Jan | Ollama |
+|---|---|---|---|---|
+| **Computers** | macOS, Windows | [macOS, Windows, Linux](https://lmstudio.ai/docs/app/system-requirements) | [macOS, Windows, Linux](https://github.com/janhq/jan) | [macOS, Windows, Linux](https://github.com/ollama/ollama) |
+| **Phones** | Android | [iPhone and iPad](https://lmstudio.ai/locally), as Locally | None listed | None listed |
+| **Cloud models** | None | [Optional, paid](https://lmstudio.ai/pricing) | [Optional](https://github.com/janhq/jan) | [Optional](https://docs.ollama.com/cloud) |
+| **App code** | MIT | [Closed](https://lmstudio.ai/app-terms) | Apache 2.0 | MIT |
+
+**Where the others are ahead.** Cloud agents run much larger models than a phone or laptop can, and they carry on when your device is off. LM Studio, Jan and Ollama also answer on your own computer when you use local models. They run on Linux too, and can act as a local server for other programs.
+
+<sub>Taken from each maker's public pages on 15 December 2026. Products and plans change, so check their pages. All product names belong to their owners, and none of them is connected with Orryn.</sub>
 
 ## On the desktop too
 
@@ -78,11 +173,18 @@ The model gets a short note about the tools and layouts it can use, and picks wh
   <img src="docs/media/desktop.png" alt="Orryn on macOS with a sidebar, recent chats and a timeline reply" width="860">
 </p>
 
-One interface adapts to portrait, landscape and desktop windows, in dark or light. Desktop builds add a title bar drawn into the window, a launch screen, a tray icon, <kbd>Cmd/Ctrl</kbd> <kbd>Shift</kbd> <kbd>Space</kbd> to bring Orryn forward, native menus, opening at login, in-app updates, and system file dialogs for attaching text files, adding your own GGUF models and exporting chats. You can also drop those files on the window. <kbd>Cmd/Ctrl</kbd> <kbd>K</kbd> opens the command palette.
+One interface adapts to portrait, landscape and desktop windows, in dark or light. Desktop builds add a tray icon, native menus, opening at login, in-app updates, and dropping files on the window.
 
-<sub>Screenshots and film show the real interface filled with sample data. The replies in them are examples, not captured model output. Film music is from Mixkit under the <a href="https://mixkit.co/license/">Mixkit Stock Music Free License</a> and is not covered by this repository's MIT license.</sub>
+| Shortcut | |
+|---|---|
+| <kbd>Cmd/Ctrl</kbd> <kbd>Shift</kbd> <kbd>Space</kbd> | Bring Orryn forward |
+| <kbd>Cmd/Ctrl</kbd> <kbd>K</kbd> | Command palette |
+| <kbd>Cmd/Ctrl</kbd> <kbd>B</kbd> | Fold the sidebar |
 
-## Also in the box
+## Everything in the box
+
+<details open>
+<summary><b>Chat and models</b></summary>
 
 - **Offline chat** through llama.cpp once a model is downloaded.
 - **Context that follows the model**, growing with the chat up to what the model supports and the device's memory can hold.
@@ -90,28 +192,27 @@ One interface adapts to portrait, landscape and desktop windows, in dark or ligh
 - **Live usage in the message box**: how full the context is, with CPU and, where the system reports it, GPU.
 - **A download engine** written in Rust that adds connections while they help, with a queue, pause and resume, and an optional speed limit.
 - **Replies that keep going** on Android when you leave the app.
-- **Web lookups, page reading and image search**, off until you switch Web on. The model searches only when a question needs it, and leaves the web alone when you say so.
-- **Live links**: a map, video or page opens inside the chat on macOS and Windows, ready to use. On Android it opens in the built-in browser.
-- **Your device**: ask in your own words and the model picks a tool by itself. It can read battery, storage, network, location, photos, Bluetooth, clipboard, contacts and calendar, add events, show notifications and open apps. Each private source needs your permission first. Windows has no contacts or calendar access.
-- **Other apps**: ask for something inside an app, such as sending a message or playing a song. The model opens the app, reads what is on its screen, then taps, types and scrolls step by step. It works the same way in any app on Android, macOS and Windows that describes its screen to accessibility tools.
-- **Notifications the model designs**: pictures, lists, progress, countdowns, colours and link buttons, as far as each system supports them.
-- **Live progress**: while a reply runs in the background, its notification shows the current step, and you can answer a question from there.
 - **Attachments**: text, code, PDF, Word, Excel, PowerPoint, OpenDocument, RTF, EPUB, web pages and ZIP archives. For long ones the model gets the passages that best match your question. Scans and photos are not read.
+</details>
+
+<details>
+<summary><b>Getting things done</b></summary>
+
+- **Your device**: ask in your own words and the model picks a tool by itself. It can read battery, storage, network, location, photos, Bluetooth, clipboard, contacts and calendar, add events, show notifications and open apps. Each private source needs your permission first. Windows has no contacts or calendar access.
+- **Other apps**: works the same way in any app on Android, macOS and Windows that describes its screen to accessibility tools. Orryn refuses system settings, terminals, password apps and known banking and payment apps, and never types passwords.
 - **Your files**: find and open them, read text, PDF, Word, Excel and PowerPoint files, and save text files.
 - **The terminal**: for anything else, the model can use zsh on macOS, PowerShell on Windows or the Android shell, step by step. It reads each result, corrects its mistakes and carries on until the task is done.
 - **You set the pace**: the mode button in the message box switches between **Ask first**, **Auto edits** (saves new files by itself) and **Auto run** (runs commands and uses apps by itself). Commands that only look always run. Commands known to delete, stop or send things, and buttons that look like they send, buy or delete, always ask, and so does any action after the reply has read a file, an attachment or a web page.
+</details>
 
-## Privacy
+<details>
+<summary><b>The web, when you want it</b></summary>
 
-| | |
-|---|---|
-| **Where replies are made** | On your device |
-| **Chats and memories** | Encrypted with ChaCha20-Poly1305 |
-| **Vault key** | Protected by Android Keystore, macOS Keychain or Windows Credential Manager |
-| **Downloaded models** | Checked against their published SHA-256 |
-| **When it goes online** | Listing and downloading models from Hugging Face, the web features you turn on and, on macOS and Windows, an update check on GitHub at launch that you can turn off |
+- **Lookups, page reading and image search**, off until you switch Web on. The model searches only when a question needs it, and leaves the web alone when you say so.
+- **Live links**: a map, video or page opens inside the chat on macOS and Windows, ready to use. On Android it opens in the built-in browser.
+</details>
 
-Details and limits are in [SECURITY.md](SECURITY.md).
+<sub>The phone and desktop screenshots show the real interface filled with sample data. The film mixes the same kind of screenshots with illustrations based on the interface, also with sample data. The comparison picture and the four pictures under New in 1.5.0 come from it. Replies are examples, not captured model output. Film music is from Mixkit under the <a href="https://mixkit.co/license/">Mixkit Stock Music Free License</a> and is not covered by this repository's MIT license.</sub>
 
 ## Get started
 

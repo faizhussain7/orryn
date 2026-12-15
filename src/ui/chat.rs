@@ -180,6 +180,7 @@ fn welcome(app: &App, pal: &Pal, width: f32, layout: Layout) -> El {
             (layout.height >= SHORT).then(|| logo(pal, "welcome-logo", 104.0, app.chat.pending())),
         )
         .child(display(greeting(app.hour()), 32.0, pal.text).pt(8.0))
+        .child(label("Your private super AI", 15.0, pal.accent))
         .child(label(line, 13.0, pal.secondary));
     if !ready {
         page = page.child(
