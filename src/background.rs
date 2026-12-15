@@ -146,7 +146,10 @@ fn view(live: &Live) -> View {
     } = live.turn.snapshot();
     let finished: Vec<&str> = steps
         .iter()
-        .filter(|step| step.status == StepStatus::Done && step.kind != StepKind::Generate)
+        .filter(|step| {
+            step.status == StepStatus::Done
+                && !matches!(step.kind, StepKind::Generate | StepKind::Note)
+        })
         .map(|step| step.label.as_str())
         .collect();
     let done = finished.len();

@@ -328,7 +328,7 @@ fn bubble(app: &App, pal: &Pal, kit: &Kit, message: &Message, width: f32, last: 
     }
     if let Some(ask) = message.ask.as_ref().filter(|_| message.streaming) {
         reply = reply.child(approval(pal, ask, &key));
-    } else if message.streaming && message.body.is_empty() {
+    } else if message.streaming && message.body.is_empty() && !message.worked() {
         for (index, share) in [0.92, 0.78, 0.5].into_iter().enumerate() {
             reply = reply.child(
                 Skeleton::new()
@@ -544,6 +544,7 @@ fn markdown(kit: &Kit, source: String, key: &str) -> El {
 
 fn step_icon(kind: StepKind) -> &'static rune::Icon {
     match kind {
+        StepKind::Thought | StepKind::Note => &icons::SPARK,
         StepKind::Vault => &icons::MEMORY,
         StepKind::Tool => &icons::TOOL,
         StepKind::Web => &icons::WEB,
@@ -620,6 +621,64 @@ fn thought(pal: &Pal, message: &Message, text: &str, thinking: bool, key: &str) 
     block
 }
 
+fn entry(pal: &Pal, kit: &Kit, message: &Message, at: usize, step: &AgentStep, key: &str) -> El {
+    let Some(output) = &step.output else {
+        return step_line(pal, kit, step);
+    };
+    let body = format!("{key}-step{at}-text");
+    if step.kind == StepKind::Note {
+        return markdown(kit, output.clone(), &body);
+    }
+    let id = message.id;
+    let open = message.opened.contains(&at);
+    let mut block = col().w_full().gap(6.0).child(
+        row()
+            .key(format!("{key}-step{at}"))
+            .role("button")
+            .label(step.label.clone())
+            .focusable(true)
+            .w_full()
+            .gap(6.0)
+            .center_y()
+            .on_press(move |app: &mut App| {
+                if let Some(m) = app.chat.messages.iter_mut().find(|m| m.id == id)
+                    && !m.opened.remove(&at)
+                {
+                    m.opened.insert(at);
+                }
+            })
+            .child(step_line(pal, kit, step).grow(1.0).min_w(0.0))
+            .child(icon(&icons::DOWN, 12.0).color(pal.muted).shrink()),
+    );
+    if open {
+        let shown = if step.kind == StepKind::Thought {
+            label(output.clone(), 12.5, pal.secondary)
+                .w_full()
+                .wrap()
+                .selectable(true)
+        } else {
+            let mut whole = output.clone();
+            if let Some(detail) = step
+                .detail
+                .as_ref()
+                .filter(|d| !output.contains(d.as_str()))
+            {
+                whole = format!("{detail}\n\n{output}");
+            }
+            markdown(kit, whole, &body)
+        };
+        block = block.child(
+            col()
+                .w_full()
+                .padding(10.0)
+                .radius(10.0)
+                .fill(pal.raised)
+                .child(shown),
+        );
+    }
+    block
+}
+
 fn steps(
     pal: &Pal,
     kit: &Kit,
@@ -628,8 +687,14 @@ fn steps(
     evidence: impl FnOnce() -> Vec<El>,
 ) -> El {
     let id = message.id;
-    let open = message.steps_open;
+    let open = message.steps_open != message.worked();
     let mut block = col().w_full().gap(6.0);
+    if message.streaming && message.worked() {
+        for (at, step) in message.steps.iter().enumerate() {
+            block = block.child(entry(pal, kit, message, at, step, key));
+        }
+        return block;
+    }
     if message.streaming {
         let current = message
             .steps
@@ -679,10 +744,12 @@ fn steps(
             .child(icon(&icons::DOWN, 12.0).color(pal.muted)),
     );
     if open {
-        for step in &message.steps {
-            block = block.child(step_line(pal, kit, step));
+        for (at, step) in message.steps.iter().enumerate() {
+            block = block.child(entry(pal, kit, message, at, step, key));
         }
-        block = block.children(evidence());
+        if message.steps.iter().all(|step| step.output.is_none()) {
+            block = block.children(evidence());
+        }
     }
     block
 }

@@ -54,6 +54,8 @@ pub struct AppSettings {
     pub download_parallel: usize,
     #[serde(default)]
     pub download_resume: bool,
+    #[serde(default)]
+    pub slim_sidebar: bool,
 }
 
 fn two() -> usize {
@@ -92,6 +94,7 @@ impl Default for AppSettings {
             download_limit_mb: 0,
             download_parallel: 2,
             download_resume: false,
+            slim_sidebar: false,
         }
     }
 }
@@ -141,6 +144,8 @@ pub struct SavedMessage {
     pub speed_tag: Option<String>,
     #[serde(default)]
     pub blocks: Vec<UiBlock>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub steps: Vec<crate::agent::AgentStep>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context: Option<(u32, u32)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
