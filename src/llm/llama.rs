@@ -11,7 +11,6 @@ use llama_cpp_2::context::params::{KvCacheType, LlamaContextParams};
 use llama_cpp_2::context::session::LlamaStateSeqFlags;
 use llama_cpp_2::llama_backend::LlamaBackend;
 use llama_cpp_2::llama_batch::LlamaBatch;
-use llama_cpp_2::model::params::LlamaModelParams;
 use llama_cpp_2::model::{LlamaChatMessage, LlamaModel};
 use llama_cpp_2::sampling::LlamaSampler;
 use llama_cpp_2::token::LlamaToken;
@@ -260,11 +259,7 @@ fn ensure_runtime<'a>(
     if need_load {
         *guard = None;
         let be = backend()?;
-        let model_params = LlamaModelParams::default();
-        let boxed = Box::new(
-            LlamaModel::load_from_file(be, path, &model_params)
-                .map_err(|e| format!("Failed to load GGUF model: {e}"))?,
-        );
+        let boxed = Box::new(super::load::open(be, path)?);
         let model_ptr = Box::into_raw(boxed);
         let model_ref: &'static LlamaModel = unsafe { &*model_ptr };
         let mut ctx_limit = context_limit(model_ref);

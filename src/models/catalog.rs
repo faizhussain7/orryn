@@ -275,6 +275,7 @@ pub fn is_runnable_gguf(filename: &str) -> bool {
         "eagle",
         "draft",
         "imatrix",
+        "patch",
         "projector",
         "lora",
         "adapter",
@@ -290,7 +291,7 @@ pub fn is_runnable_gguf(filename: &str) -> bool {
 }
 
 fn build_agent() -> ureq::Agent {
-    crate::net::builder(10, 25).build()
+    crate::net::shared(10, 25)
 }
 
 pub fn fetch_catalog(device: &DeviceProfile) -> Result<Vec<ModelInfo>, String> {
@@ -325,7 +326,7 @@ pub fn fetch_catalog_page(
     let (mut hf_models, next_url) = fetch_page_with_link(&agent, &url)?;
 
     if is_first_default && sort == CatalogSort::Downloads {
-        for q in [
+        let extras = [
             format!(
                 "{HF_API}?search=smollm2&filter=gguf&sort=downloads&direction=-1&limit=12&full=true"
             ),
@@ -335,11 +336,18 @@ pub fn fetch_catalog_page(
             format!(
                 "{HF_API}?search=gemma&filter=gguf&sort=downloads&direction=-1&limit=10&full=true"
             ),
-        ] {
-            if let Ok((extra, _)) = fetch_page_with_link(&agent, &q) {
-                hf_models.extend(extra);
+        ];
+        std::thread::scope(|scope| {
+            let asked: Vec<_> = extras
+                .iter()
+                .map(|url| scope.spawn(|| fetch_page_with_link(&agent, url)))
+                .collect();
+            for answer in asked {
+                if let Ok(Ok((extra, _))) = answer.join() {
+                    hf_models.extend(extra);
+                }
             }
-        }
+        });
     }
 
     let mut by_file: HashMap<String, ModelInfo> = HashMap::new();
@@ -971,7 +979,7 @@ fn enrich_sizes(agent: &ureq::Agent, models: &mut [ModelInfo], limit: usize) {
         .collect();
 
     let mut results = Vec::new();
-    for batch in chunk.chunks(6) {
+    for batch in chunk.chunks(16) {
         let found: Vec<(usize, Option<u64>)> = std::thread::scope(|scope| {
             batch
                 .iter()

@@ -557,9 +557,15 @@ fn native(action: &NativeAction) -> GenUiAction {
             location,
             notes,
         },
-        NativeAction::TriggerReminder { title, body } => {
-            GenUiAction::TriggerReminder { title, body }
-        }
+        NativeAction::TriggerReminder {
+            title,
+            body,
+            design,
+        } => GenUiAction::TriggerReminder {
+            title,
+            body,
+            design,
+        },
         NativeAction::OpenUrl(url) => GenUiAction::OpenUrl(url),
         NativeAction::RunCommand(command) => GenUiAction::RunCommand(command),
         NativeAction::WriteFile { path, text } => GenUiAction::WriteFile { path, text },

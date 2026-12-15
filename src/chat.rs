@@ -110,12 +110,14 @@ impl Chat {
     }
 
     fn clear(&mut self) {
+        self.attachment = None;
         self.session_id = uuid::Uuid::new_v4().to_string();
         self.messages.clear();
         self.next_id = 1;
     }
 
     fn load(&mut self, session: ChatSession) {
+        self.attachment = None;
         self.session_id = session.id;
         self.messages = session
             .messages
@@ -298,7 +300,7 @@ impl Chat {
         let mut request = self.request(prompt.clone(), history, state);
         self.create = false;
         if request.slash_tool.is_none() {
-            request.attachment = self.attachment.take();
+            request.attachment = self.attachment.clone();
         }
         let model_name = active_model_name(&state.read());
 

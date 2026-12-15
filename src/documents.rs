@@ -1,16 +1,184 @@
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
+use parking_lot::Mutex;
 use roxmltree::{Document as Xml, Node};
+
+use crate::legacy;
 
 const FILE_BYTES: u64 = 60 * 1024 * 1024;
 const PART_BYTES: u64 = 32 * 1024 * 1024;
+
+const PLAIN_BYTES: u64 = 20 * 1024 * 1024;
+const ATTACHED_CHARS: usize = 1_000_000;
+const ARCHIVE_FILES: usize = 400;
+const ENTRY_BYTES: u64 = 2 * 1024 * 1024;
+const PASSAGE: usize = 700;
+const SHARE: usize = if cfg!(target_os = "android") {
+    8_000
+} else {
+    24_000
+};
+const PICTURES: &[&str] = &[
+    "png", "jpg", "jpeg", "gif", "webp", "heic", "bmp", "tif", "tiff",
+];
+const SOUNDS: &[&str] = &[
+    "mp3", "m4a", "wav", "ogg", "opus", "flac", "aac", "mp4", "mov", "mkv", "webm", "avi", "3gp",
+];
+const COMMON: &[&str] = &[
+    "about", "does", "file", "document", "from", "give", "have", "into", "tell", "that", "the",
+    "this", "what", "when", "where", "which", "with", "your", "and", "for", "are", "can", "you",
+    "how", "who", "why", "please",
+];
+
+static INCOMING: Mutex<()> = Mutex::new(());
+
+pub fn receive(name: &str, from: impl Read) -> Result<String, String> {
+    let _one = INCOMING.lock();
+    let dir = crate::paths::data_dir().join("incoming");
+    let _ = std::fs::remove_dir_all(&dir);
+    let found = copy(&dir, name, from).and_then(|path| attached(&path));
+    let _ = std::fs::remove_dir_all(&dir);
+    found
+}
+
+fn copy(dir: &Path, name: &str, from: impl Read) -> Result<PathBuf, String> {
+    let failed = |e: std::io::Error| format!("Could not read that file: {e}");
+    std::fs::create_dir_all(dir).map_err(failed)?;
+    let path = dir.join(crate::models::safe_filename(name));
+    let mut file = std::fs::File::create(&path).map_err(failed)?;
+    std::io::copy(&mut from.take(FILE_BYTES + 1), &mut file).map_err(failed)?;
+    Ok(path)
+}
+
+pub fn attached(path: &Path) -> Result<String, String> {
+    let meta = std::fs::metadata(path).map_err(|e| format!("Could not read that file: {e}"))?;
+    if !meta.is_file() {
+        return Err("Attach a file, not a folder".into());
+    }
+    if let Some(found) = text(path, ATTACHED_CHARS) {
+        return found.map(|(body, _)| body);
+    }
+    let kind = path
+        .extension()
+        .map(|kind| kind.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    if PICTURES.contains(&kind.as_str()) {
+        return Err("Orryn can't read pictures yet. Attach a document or text file".into());
+    }
+    if SOUNDS.contains(&kind.as_str()) {
+        return Err(
+            "Orryn can't listen to audio or video yet. Attach a document or text file".into(),
+        );
+    }
+    if meta.len() > PLAIN_BYTES {
+        return Err("Text files up to 20 MB and documents up to 60 MB can be attached".into());
+    }
+    let bytes = std::fs::read(path).map_err(|e| format!("Could not read that file: {e}"))?;
+    let body: String = decode(&bytes)
+        .ok_or("This file has no text to read. Attach a PDF, Word, Excel, PowerPoint or text file")?
+        .trim()
+        .chars()
+        .take(ATTACHED_CHARS)
+        .collect();
+    if body.is_empty() {
+        return Err("That file is empty".into());
+    }
+    Ok(body)
+}
+
+fn decode(bytes: &[u8]) -> Option<String> {
+    let wide = |read: fn([u8; 2]) -> u16| {
+        let units: Vec<u16> = bytes[2..]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|pair| read(*pair))
+            .collect();
+        String::from_utf16_lossy(&units)
+    };
+    if bytes.starts_with(&[0xFF, 0xFE]) {
+        return Some(wide(u16::from_le_bytes));
+    }
+    if bytes.starts_with(&[0xFE, 0xFF]) {
+        return Some(wide(u16::from_be_bytes));
+    }
+    let bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+    (!bytes.contains(&0)).then(|| String::from_utf8_lossy(bytes).into_owned())
+}
+
+pub fn relevant(text: &str, question: &str) -> (String, bool) {
+    if text.chars().count() <= SHARE {
+        return (text.to_string(), false);
+    }
+    let passages = passages(text);
+    let room = SHARE / PASSAGE;
+    let question = question.to_lowercase();
+    let words: HashSet<&str> = question
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| word.chars().count() > 2 && !COMMON.contains(word))
+        .collect();
+    let lowered: Vec<String> = passages.iter().map(|p| p.to_lowercase()).collect();
+    let mut scores = vec![0.0f32; passages.len()];
+    for word in words {
+        let holding: Vec<usize> = (0..lowered.len())
+            .filter(|&at| lowered[at].contains(word))
+            .collect();
+        let weight = (1.0 + passages.len() as f32 / (1 + holding.len()) as f32).ln();
+        for at in holding {
+            scores[at] += weight;
+        }
+    }
+    let mut ranked: Vec<usize> = (0..passages.len()).filter(|&at| scores[at] > 0.0).collect();
+    ranked.sort_by(|&a, &b| scores[b].total_cmp(&scores[a]));
+    let mut chosen = BTreeSet::from([0]);
+    chosen.extend(ranked.into_iter().take(room * 2 / 3));
+    let left = room.saturating_sub(chosen.len()).max(1);
+    chosen.extend((1..=left).map(|step| step * (passages.len() - 1) / left));
+    let mut picked = String::new();
+    let mut last = None;
+    for at in chosen {
+        if last.is_some_and(|last| last + 1 != at) {
+            picked.push_str("\n[…]\n");
+        }
+        picked.push_str(&passages[at]);
+        last = Some(at);
+    }
+    (picked, true)
+}
+
+fn passages(text: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut current = String::new();
+    let mut length = 0;
+    for c in text.chars() {
+        current.push(c);
+        length += 1;
+        if length >= PASSAGE || length >= PASSAGE * 2 / 3 && c == '\n' {
+            found.push(std::mem::take(&mut current));
+            length = 0;
+        }
+    }
+    if !current.is_empty() {
+        found.push(current);
+    }
+    found
+}
 
 pub fn text(path: &Path, limit: usize) -> Option<Result<(String, bool), String>> {
     let kind = path.extension()?.to_string_lossy().to_lowercase();
     let read: fn(&Path, usize) -> Result<String, String> = match kind.as_str() {
         "pdf" => pdf,
-        "docx" | "pptx" | "xlsx" | "odt" | "ods" | "odp" => office,
+        "docx" | "docm" | "dotx" | "pptx" | "pptm" | "ppsx" | "xlsx" | "xlsm" | "odt" | "ods"
+        | "odp" => office,
+        "doc" | "dot" => legacy::word,
+        "ppt" | "pps" => legacy::slides,
+        "xls" | "xlsb" => legacy::sheets,
+        "rtf" => legacy::rich,
+        "epub" => book,
+        "html" | "htm" | "xhtml" => page,
+        "zip" => bundle,
         _ => return None,
     };
     if std::fs::metadata(path).is_ok_and(|m| m.len() > FILE_BYTES) {
@@ -59,6 +227,84 @@ fn part(archive: &mut Archive, name: &str) -> Result<String, String> {
         .read_to_string(&mut text)
         .map_err(|e| e.to_string())?;
     Ok(text)
+}
+
+fn page(path: &Path, _: usize) -> Result<String, String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("Could not read that file: {e}"))?;
+    Ok(crate::reader::plain(&decode(&bytes).unwrap_or_default()))
+}
+
+fn book(path: &Path, limit: usize) -> Result<String, String> {
+    let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    let mut archive =
+        Archive::new(file).map_err(|e| format!("That book could not be opened: {e}"))?;
+    let container = part(&mut archive, "META-INF/container.xml")?;
+    let index = Xml::parse(&container)
+        .map_err(|e| e.to_string())?
+        .descendants()
+        .find(|n| named(n, &["rootfile"]))
+        .and_then(|n| n.attribute("full-path"))
+        .ok_or("That book has no contents")?
+        .to_string();
+    let folder = index
+        .rsplit_once('/')
+        .map_or(String::new(), |(folder, _)| format!("{folder}/"));
+    let index = part(&mut archive, &index)?;
+    let index = Xml::parse(&index).map_err(|e| e.to_string())?;
+    let files: HashMap<&str, &str> = index
+        .descendants()
+        .filter(|n| named(n, &["item"]))
+        .filter_map(|n| Some((n.attribute("id")?, n.attribute("href")?)))
+        .collect();
+    let mut text = String::new();
+    let mut length = 0;
+    for chapter in index.descendants().filter(|n| named(n, &["itemref"])) {
+        let Some(name) = chapter.attribute("idref").and_then(|id| files.get(id)) else {
+            continue;
+        };
+        let name = format!("{folder}{}", name.replace("%20", " "));
+        if let Ok(html) = part(&mut archive, &name) {
+            let found = crate::reader::plain(&html);
+            length += found.chars().count();
+            text.push_str(&found);
+            text.push_str("\n\n");
+        }
+        if length > limit {
+            break;
+        }
+    }
+    Ok(text)
+}
+
+fn bundle(path: &Path, limit: usize) -> Result<String, String> {
+    let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    let mut archive =
+        Archive::new(file).map_err(|e| format!("That archive could not be opened: {e}"))?;
+    let mut names = String::from("Files in this archive:\n");
+    let mut text = String::new();
+    for at in 0..archive.len().min(ARCHIVE_FILES) {
+        let Ok(entry) = archive.by_index(at) else {
+            continue;
+        };
+        if entry.is_dir() {
+            continue;
+        }
+        let Ok(name) = entry.name().map(|name| name.to_string()) else {
+            continue;
+        };
+        names.push_str(&format!("{name}\n"));
+        if text.len() > limit * 2 {
+            continue;
+        }
+        let mut bytes = Vec::new();
+        if entry.take(ENTRY_BYTES).read_to_end(&mut bytes).is_ok()
+            && let Some(found) = decode(&bytes)
+            && !found.trim().is_empty()
+        {
+            text.push_str(&format!("\n--- {name} ---\n{found}\n"));
+        }
+    }
+    Ok(names + &text)
 }
 
 fn numbered(archive: &Archive, start: &str) -> Vec<String> {

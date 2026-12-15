@@ -16,6 +16,8 @@ pub enum NativeAction {
     TriggerReminder {
         title: String,
         body: String,
+        #[serde(default)]
+        design: Option<Box<crate::notify::Design>>,
     },
     OpenUrl(String),
     ShareText(String),
@@ -57,6 +59,8 @@ pub enum GenUiAction {
     TriggerReminder {
         title: String,
         body: String,
+        #[serde(default)]
+        design: Option<Box<crate::notify::Design>>,
     },
 }
 

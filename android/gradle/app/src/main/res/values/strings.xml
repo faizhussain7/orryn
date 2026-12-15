@@ -3,4 +3,6 @@
     <string name="app_name">Orryn</string>
     <string name="publisher">MFH Apps</string>
     <string name="studio">MFH APP Studio</string>
+    <string name="control_summary">Lets Orryn use apps for you when you ask</string>
+    <string name="control_description">When you ask Orryn to do something in another app, it uses this to read what that app shows, tap buttons and type. Orryn asks before it starts using an app and before it presses a button it recognises as sending, buying or deleting. What it reads stays on this phone. It does nothing when you have not asked for something.</string>
 </resources>

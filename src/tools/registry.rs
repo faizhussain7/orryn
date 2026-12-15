@@ -44,7 +44,7 @@ pub(super) const TOOLS: &[ToolSpec] = &[
     tool(
         "show_notification",
         Some(DevicePerm::Notifications),
-        "Show a notification on the device right now",
+        "Show a notification on the device right now. You design it: use every option that suits what the user asked for, and leave out the rest. Pictures are found for you from a few words",
     ),
     tool(
         "find_files",
@@ -72,6 +72,26 @@ pub(super) const TOOLS: &[ToolSpec] = &[
         "Create a text file or replace its text",
     ),
     tool("open_app", None, "Open an installed app by its name"),
+    tool(
+        "use_app",
+        Some(DevicePerm::Control),
+        "Open any installed app and use it for the user, such as sending a message, playing something or changing something in it. Returns what its screen shows as a numbered list",
+    ),
+    tool(
+        "tap",
+        Some(DevicePerm::Control),
+        "Tap a numbered item on the screen that use_app returned. Returns the new screen",
+    ),
+    tool(
+        "type_text",
+        Some(DevicePerm::Control),
+        "Put text into a numbered field on the screen, replacing what is in it. Returns the new screen",
+    ),
+    tool(
+        "press_key",
+        Some(DevicePerm::Control),
+        "Go back, press Enter or scroll in the app. Returns the new screen",
+    ),
     tool("open_maps", None, "Show a place or address in Maps"),
     tool("run_command", None, COMMANDS),
     tool("save_memory", None, "Remember a fact about the user"),
@@ -85,9 +105,14 @@ pub(super) const TOOLS: &[ToolSpec] = &[
         None,
         "Read a web page from a link the user gave or web_search returned",
     ),
+    tool(
+        "find_pictures",
+        None,
+        "Find pictures of something on the web and show them in the chat. Use it when the user wants to see pictures",
+    ),
 ];
 
-pub(super) const ONLINE: &[&str] = &["web_search", "read_page"];
+pub(super) const ONLINE: &[&str] = &["web_search", "read_page", "find_pictures"];
 
 const DEVICE: &str = if cfg!(target_os = "android") {
     "Android phone"
@@ -117,7 +142,7 @@ Pick only the elements that suit the answer, and fill them with real values. Whe
 pub fn guide(device: bool, web: bool, shapes: bool) -> String {
     let mut guide = format!("You run in Orryn on the user's {DEVICE}.");
     if device {
-        guide.push_str(" Your tools reach their files, apps and device. When a request needs them, call a tool instead of saying you cannot, even if an earlier reply said so. For bigger tasks, take one step, look at the result, then take the next, until the task is done. If a step fails, read the error and try a corrected one. Orryn asks the user for permission by itself when it is needed, so never ask them to press Run.");
+        guide.push_str(" Your tools reach their files, apps and device. When a request needs them, call a tool instead of saying you cannot, even if an earlier reply said so. For bigger tasks, take one step, look at the result, then take the next, until the task is done. To do something inside any app, call use_app with its name, then tap, type_text and press_key, reading the new screen after each step. Find people and things with the app's own search field, pick the closest match, and say it is done only when the screen shows it. If a step fails, read the error and try a corrected one. Orryn asks the user for permission by itself when it is needed, so never ask them to press Run.");
     }
     if web {
         guide.push_str(" Answer from what you know when you can, and search the web only when the question needs it.");
@@ -188,6 +213,7 @@ pub(super) fn fact(about: &str) -> Option<ToolCall> {
 pub fn about_device(prompt: &str) -> bool {
     const CUES: &[&str] = &[
         "permission",
+        "notification",
         "contact",
         "calendar",
         "event",
@@ -217,7 +243,10 @@ pub fn about_device(prompt: &str) -> bool {
         "wifi",
         "app",
     ];
-    const ASKS: &[&str] = &["open", "launch", "remind", "remember", "notify", "run"];
+    const ASKS: &[&str] = &[
+        "open", "launch", "remind", "remember", "notify", "run", "use", "send", "message", "text",
+        "reply", "tap", "click", "press", "type", "play",
+    ];
     let lower = prompt.to_ascii_lowercase();
     let words: Vec<&str> = lower
         .split(|c: char| !c.is_alphanumeric())
@@ -295,7 +324,33 @@ fn tool_parameters_schema(name: &str) -> Value {
             vec!["title", "when"],
         ),
         "show_notification" => (
-            serde_json::json!({ "title": text("Title"), "body": text("Text") }),
+            serde_json::json!({
+                "title": text("Title"),
+                "body": text("Main text"),
+                "subtitle": text("Short line near the title"),
+                "image": text("Large picture: a few words for what it shows, such as a person or place, or the path of a picture on the device"),
+                "icon": text("Small picture beside the text, given the same way"),
+                "lines": { "type": "array", "items": { "type": "string" }, "description": "Up to 7 list lines" },
+                "progress": { "type": "integer", "description": "Progress bar, 0 to 100" },
+                "timer_seconds": { "type": "integer", "description": "Countdown length" },
+                "color": text("Accent colour, such as #E5A446"),
+                "buttons": {
+                    "type": "array",
+                    "description": "Up to 3 buttons that each open a link",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "label": { "type": "string" },
+                            "link": text("https, tel, sms, mailto or geo link"),
+                        },
+                        "required": ["label", "link"],
+                    },
+                },
+                "urgent": { "type": "boolean", "description": "Pop up on the screen" },
+                "silent": { "type": "boolean", "description": "No sound" },
+                "pinned": { "type": "boolean", "description": "Stay until removed" },
+                "tag": text("Short name. Use the same one again to change that notification"),
+            }),
             vec!["title", "body"],
         ),
         "find_files" => (
@@ -321,6 +376,22 @@ fn tool_parameters_schema(name: &str) -> Value {
             serde_json::json!({ "name": text("App name") }),
             vec!["name"],
         ),
+        "use_app" => (serde_json::json!({ "app": text("App name") }), vec!["app"]),
+        "tap" => (
+            serde_json::json!({ "item": { "type": "integer", "description": "Number from the screen" } }),
+            vec!["item"],
+        ),
+        "type_text" => (
+            serde_json::json!({
+                "item": { "type": "integer", "description": "Number of the field" },
+                "text": text("What to type"),
+            }),
+            vec!["item", "text"],
+        ),
+        "press_key" => (
+            serde_json::json!({ "key": { "type": "string", "enum": crate::screen::KEYS } }),
+            vec!["key"],
+        ),
         "open_maps" => (
             serde_json::json!({ "query": text("Place or address") }),
             vec!["query"],
@@ -332,6 +403,13 @@ fn tool_parameters_schema(name: &str) -> Value {
         "read_page" => (
             serde_json::json!({ "url": text("The whole link") }),
             vec!["url"],
+        ),
+        "find_pictures" => (
+            serde_json::json!({
+                "about": text("Only what the pictures should show, without words like image or photo"),
+                "count": { "type": "integer", "description": "How many, 1 to 8" },
+            }),
+            vec!["about"],
         ),
         "run_command" => (
             serde_json::json!({ "command": text("The whole command") }),
@@ -351,11 +429,13 @@ fn tool_parameters_schema(name: &str) -> Value {
 
 pub(super) const ON_PHONE: bool = cfg!(any(target_os = "android", target_os = "ios"));
 pub(super) const ON_COMPUTER: bool = cfg!(any(target_os = "macos", target_os = "windows"));
+pub(super) const HAS_SCREENS: bool = ON_COMPUTER || cfg!(target_os = "android");
 pub(super) const HAS_PEOPLE: bool = ON_PHONE || cfg!(target_os = "macos");
 
 pub(super) fn offered_here(name: &str) -> bool {
     match name {
         "find_contacts" | "list_events" | "add_event" => HAS_PEOPLE,
+        "use_app" | "tap" | "type_text" | "press_key" => HAS_SCREENS,
         "open_file" | "run_command" | "open_app" | "show_notification" => ON_PHONE || ON_COMPUTER,
         _ => true,
     }
@@ -367,6 +447,10 @@ pub(super) fn works_here(call: &ToolCall) -> bool {
         ToolCall::SearchContacts { .. }
         | ToolCall::ListCalendar { .. }
         | ToolCall::DraftCalendarEvent { .. } => HAS_PEOPLE,
+        ToolCall::UseApp { .. }
+        | ToolCall::Tap { .. }
+        | ToolCall::TypeText { .. }
+        | ToolCall::PressKey { .. } => HAS_SCREENS,
         ToolCall::OpenFile { .. }
         | ToolCall::RunCommand { .. }
         | ToolCall::OpenApp { .. }

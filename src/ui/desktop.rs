@@ -1,4 +1,3 @@
-use std::io::Read;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
@@ -8,7 +7,7 @@ use rune::{
 };
 
 use super::theme::{Pal, display, label, strong};
-use super::{App, MAX_ATTACHMENT, Notice, Sheet, Tab, chat, logo};
+use super::{App, Notice, Sheet, Tab, chat, logo};
 use crate::update::Phase;
 
 const FRAME_FILE: &str = "window.json";
@@ -136,7 +135,7 @@ impl App {
             return;
         }
         let options = FileDialogOptions {
-            title: "Attach a text file".into(),
+            title: "Attach a file".into(),
             ..Default::default()
         };
         tx.open_file(options, |app: &mut App, answer, tx| match answer {
@@ -150,18 +149,12 @@ impl App {
         let options = FileDialogOptions::default();
         tx.pick_file(options, |app: &mut App, answer, tx| match answer {
             Ok(Some(file)) => {
-                let (picked, wake) = (app.picked.clone(), app.wake());
-                std::thread::spawn(move || {
-                    let mut bytes = Vec::new();
-                    let read = file
+                let name = file.name().to_string();
+                app.read_attachment(name, tx, move || {
+                    let from = file
                         .reader()
-                        .and_then(|from| from.take(MAX_ATTACHMENT + 1).read_to_end(&mut bytes));
-                    let text = read
-                        .is_ok_and(|size| size as u64 <= MAX_ATTACHMENT)
-                        .then(|| String::from_utf8(bytes).ok())
-                        .flatten();
-                    *picked.lock() = Some((file.name().to_string(), text));
-                    wake();
+                        .map_err(|e| format!("Could not read that file: {e}"))?;
+                    crate::documents::receive(file.name(), from)
                 });
             }
             Ok(None) => {}

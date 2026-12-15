@@ -118,15 +118,26 @@ public final class OrrynBridge {
             case "replyStart":
                 OrrynReplyService.begin(app);
                 return true;
+            case "replyUpdate":
+                OrrynReplyService.update(args);
+                return true;
             case "replyStop":
                 OrrynReplyService.end();
-                if (args.getBoolean("completed") && !OrrynActivity.visible) {
-                    OrrynNotices.post(app, new JSONObject()
-                            .put("id", "orryn-reply")
-                            .put("title", "Reply ready")
-                            .put("body", "Tap to read it."));
+                if (!args.getString("title").isEmpty() && !OrrynActivity.visible) {
+                    OrrynNotices.post(app, args.put("id", "orryn-reply"));
                 }
                 return true;
+            case "screenFind": return screenApp(args.getString("app"));
+            case "screenOpen": return OrrynControlService.open(args.getString("id"));
+            case "screenLook": return OrrynControlService.look();
+            case "screenTap":
+                return OrrynControlService.tap(args.getString("id"), args.getInt("item"),
+                        args.getString("label"));
+            case "screenType":
+                return OrrynControlService.type(args.getString("id"), args.getInt("item"),
+                        args.getString("text"));
+            case "screenPress":
+                return OrrynControlService.press(args.getString("id"), args.getString("key"));
             case "systemBars": return OrrynBars.set(activity.get(), args.getBoolean("dark"));
             case "openFile": return openFile(args.getString("path"));
             case "openApp": return openApp(args.getString("name"));
@@ -149,6 +160,7 @@ public final class OrrynBridge {
             case "filesDir": return app.getFilesDir().getAbsolutePath();
             case "clipboardText": return clipboardText();
             case "notify": return OrrynNotices.post(app, args);
+            case "notifyDesign": return OrrynNotices.design(app, args);
             case "notifyCancel": return OrrynNotices.cancel(app, args.getString("id"));
             case "listPhotos": return OrrynReports.listPhotos(app, args.getInt("limit"));
             case "bluetoothInfo": return OrrynReports.bluetoothInfo(app);
@@ -198,6 +210,9 @@ public final class OrrynBridge {
         if (key.equals("files")) {
             return Environment.isExternalStorageManager();
         }
+        if (key.equals("control")) {
+            return OrrynControlService.ready();
+        }
         String[] wanted = permissionsFor(key);
         if (wanted.length == 0) {
             return true;
@@ -219,7 +234,13 @@ public final class OrrynBridge {
             return granted(key);
         }
         if (key.equals("files")) {
-            return requestFiles(current);
+            return visit(current, key,
+                    new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                            Uri.fromParts("package", app.getPackageName(), null)),
+                    new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION));
+        }
+        if (key.equals("control")) {
+            return visit(current, key, new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
         }
         CountDownLatch latch = new CountDownLatch(1);
         pendingPermission = latch;
@@ -231,22 +252,26 @@ public final class OrrynBridge {
         return granted(key);
     }
 
-    private static boolean requestFiles(Activity current) throws InterruptedException {
+    private static boolean visit(Activity current, String key, Intent... screens)
+            throws InterruptedException {
         CountDownLatch latch = new CountDownLatch(1);
         pendingReturn = latch;
         current.runOnUiThread(() -> {
-            boolean opened = start(new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
-                    Uri.fromParts("package", app.getPackageName(), null)))
-                    || start(new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION));
-            if (!opened) {
-                latch.countDown();
+            for (Intent screen : screens) {
+                if (start(screen)) {
+                    return;
+                }
             }
+            latch.countDown();
         });
         if (Looper.myLooper() != Looper.getMainLooper()) {
             latch.await(5, TimeUnit.MINUTES);
+            for (int tries = 0; tries < 15 && !granted(key); tries++) {
+                Thread.sleep(200);
+            }
         }
         pendingReturn = null;
-        return granted("files");
+        return granted(key);
     }
 
     private static boolean start(Intent intent) {
@@ -303,7 +328,27 @@ public final class OrrynBridge {
         }
     }
 
-    private static boolean openApp(String name) {
+    static String appLabel(String packageName) {
+        PackageManager packages = app.getPackageManager();
+        try {
+            return packages.getApplicationLabel(
+                    packages.getApplicationInfo(packageName, 0)).toString();
+        } catch (PackageManager.NameNotFoundException hidden) {
+            return packageName;
+        }
+    }
+
+    private static JSONObject screenApp(String name) throws JSONException {
+        ComponentName found = findApp(name);
+        if (found == null) {
+            throw new IllegalArgumentException("No installed app is called " + name);
+        }
+        return new JSONObject()
+                .put("id", found.getPackageName())
+                .put("name", appLabel(found.getPackageName()));
+    }
+
+    private static ComponentName findApp(String name) {
         String wanted = name.trim().toLowerCase(java.util.Locale.ROOT);
         PackageManager packages = app.getPackageManager();
         Intent home = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
@@ -317,8 +362,14 @@ public final class OrrynBridge {
                 bestRank = rank;
             }
         }
-        return best != null && start(new Intent(home)
-                .setComponent(new ComponentName(best.packageName, best.name))
+        return best == null ? null : new ComponentName(best.packageName, best.name);
+    }
+
+    private static boolean openApp(String name) {
+        ComponentName found = findApp(name);
+        return found != null && start(new Intent(Intent.ACTION_MAIN)
+                .addCategory(Intent.CATEGORY_LAUNCHER)
+                .setComponent(found)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
     }
 

@@ -9,10 +9,10 @@ pub use catalog::{
     ModelVariant, fallback_catalog, fetch_catalog, fetch_catalog_page, fetch_repo_variants,
     find_in, is_runnable_gguf, local_model, query_catalog, refresh_compat, sanitize_model,
 };
-pub use download::{DownloadProgress, Handle, configure, download_model, resumable};
+pub use download::{DownloadProgress, Handle, configure, download_file, download_model, resumable};
 pub use fit::{Fit, explain, fit, memory_needed};
 pub use gguf::{supports_tools, template_calls_tools};
-pub use hub::{Hub, RepoCard, RepoFacts, owner};
+pub use hub::{Hub, RepoCard, RepoFacts, check_supported, owner};
 
 use serde::{Deserialize, Serialize};
 
@@ -125,6 +125,11 @@ pub fn import_file(source: &std::path::Path) -> Result<String, String> {
         .unwrap_or_default();
     if !is_model_file(&name) {
         return Err("Choose a single-file GGUF model".into());
+    }
+    if name.to_ascii_lowercase().contains("patch") {
+        return Err(format!(
+            "{name} is a patch for another model, not a full model"
+        ));
     }
     let mut magic = [0u8; 4];
     std::fs::File::open(source)
