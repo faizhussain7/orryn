@@ -1,16 +1,27 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, VecDeque};
+use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+use parking_lot::Mutex;
 
 use crate::device::human_bytes;
 use crate::models::{ModelId, ModelInfo, safe_filename};
 use crate::net::{self, Failure, LOST};
 use crate::paths;
 
-const WORKERS: usize = 4;
+const MOBILE: bool = cfg!(any(target_os = "android", target_os = "ios"));
+const START_CONNECTIONS: usize = if MOBILE { 4 } else { 8 };
+const MAX_CONNECTIONS: usize = if MOBILE { 64 } else { 128 };
+const MAX_OPEN: usize = if MOBILE { 96 } else { 192 };
+const LIMITED_SHARE: u64 = 512 * 1024;
+const TUNE_EVERY: Duration = Duration::from_secs(2);
+const TUNE_HOLD: Duration = Duration::from_secs(30);
+const TUNE_GAIN: f64 = 1.08;
+const SAVE_EVERY: Duration = Duration::from_secs(3);
 const CHUNK_BYTES: u64 = if cfg!(test) {
     1024 * 1024
 } else {
@@ -22,6 +33,26 @@ const MAX_CHUNK_RETRIES: u32 = if cfg!(test) { 1 } else { 8 };
 const WAIT_ROUNDS: u32 = 40;
 const WAIT_STEPS: u32 = 100;
 
+static CONNECTIONS: AtomicUsize = AtomicUsize::new(0);
+static LIMIT: AtomicU64 = AtomicU64::new(0);
+static OPEN: AtomicUsize = AtomicUsize::new(0);
+static BUCKET: Mutex<Option<(f64, Instant)>> = Mutex::new(None);
+
+pub fn configure(connections: usize, bytes_per_second: u64) {
+    CONNECTIONS.store(connections.min(MAX_CONNECTIONS), Ordering::Relaxed);
+    LIMIT.store(bytes_per_second, Ordering::Relaxed);
+}
+
+#[derive(Clone, Default)]
+pub struct Handle {
+    pub downloaded: Arc<AtomicU64>,
+    pub total: Arc<AtomicU64>,
+    pub connections: Arc<AtomicUsize>,
+    pub waiting: Arc<AtomicBool>,
+    pub stop: Arc<AtomicBool>,
+    pub keep: Arc<AtomicBool>,
+}
+
 #[derive(Debug, Clone)]
 pub struct DownloadProgress {
     pub model: ModelId,
@@ -32,6 +63,7 @@ pub struct DownloadProgress {
     pub speed_bps: u64,
     pub cancelled: bool,
     pub waiting: bool,
+    pub connections: usize,
 }
 
 impl DownloadProgress {
@@ -60,7 +92,7 @@ fn lost(at: u64, failure: Failure) -> String {
     }
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct Resume {
     url: String,
     len: u64,
@@ -104,38 +136,38 @@ impl Resume {
     }
 }
 
-pub fn download_model(
-    model: &ModelInfo,
-    progress: Arc<AtomicU64>,
-    total: Arc<AtomicU64>,
-    cancel: Arc<AtomicBool>,
-    waiting: &AtomicBool,
-) -> Result<PathBuf, String> {
+fn partial_path(model: &ModelInfo) -> PathBuf {
+    paths::models_dir().join(format!("{}.partial", safe_filename(&model.filename)))
+}
+
+fn state_path(partial: &Path) -> PathBuf {
+    let mut name = partial.as_os_str().to_os_string();
+    name.push(".json");
+    PathBuf::from(name)
+}
+
+pub fn resumable(model: &ModelInfo) -> bool {
+    let partial = partial_path(model);
+    partial.exists() && state_path(&partial).exists()
+}
+
+pub fn download_model(model: &ModelInfo, handle: &Handle) -> Result<PathBuf, String> {
     let dest = crate::models::local_path(model);
-    let partial = paths::models_dir().join(format!("{}.partial", safe_filename(&model.filename)));
+    let partial = partial_path(model);
     let mut rounds = 0;
     loop {
-        waiting.store(false, Ordering::Relaxed);
-        let result = download_to(
-            &model.url,
-            model.size_bytes,
-            &dest,
-            &partial,
-            progress.clone(),
-            total.clone(),
-            cancel.clone(),
-        );
-        match result {
+        handle.waiting.store(false, Ordering::Relaxed);
+        match download_to(&model.url, model.size_bytes, &dest, &partial, handle) {
             Err(err) if err.starts_with(LOST) && rounds < WAIT_ROUNDS => rounds += 1,
             other => return other,
         }
-        waiting.store(true, Ordering::Relaxed);
+        handle.waiting.store(true, Ordering::Relaxed);
         for _ in 0..WAIT_STEPS {
-            if cancel.load(Ordering::Relaxed) {
-                let _ = std::fs::remove_file(&partial);
-                let mut state = partial.as_os_str().to_os_string();
-                state.push(".json");
-                let _ = std::fs::remove_file(state);
+            if handle.stop.load(Ordering::Relaxed) {
+                if !handle.keep.load(Ordering::Relaxed) {
+                    let _ = std::fs::remove_file(&partial);
+                    let _ = std::fs::remove_file(state_path(&partial));
+                }
                 return Err("Cancelled".into());
             }
             std::thread::sleep(Duration::from_millis(150));
@@ -148,10 +180,15 @@ fn download_to(
     size_hint: Option<u64>,
     dest: &Path,
     partial: &Path,
-    progress: Arc<AtomicU64>,
-    total: Arc<AtomicU64>,
-    cancel: Arc<AtomicBool>,
+    handle: &Handle,
 ) -> Result<PathBuf, String> {
+    let Handle {
+        downloaded: progress,
+        total,
+        stop: cancel,
+        keep,
+        ..
+    } = handle;
     if let Ok(meta) = dest.metadata()
         && meta.len() > 0
     {
@@ -168,11 +205,7 @@ fn download_to(
         .ok_or_else(|| "Could not determine file size".to_string())?;
     total.store(len, Ordering::Relaxed);
 
-    let state_path = {
-        let mut name = partial.as_os_str().to_os_string();
-        name.push(".json");
-        PathBuf::from(name)
-    };
+    let state_path = state_path(partial);
     let discard = || {
         let _ = std::fs::remove_file(partial);
         let _ = std::fs::remove_file(&state_path);
@@ -213,27 +246,24 @@ fn download_to(
     };
 
     if cancel.load(Ordering::Relaxed) {
-        discard();
+        if !(ranged && keep.load(Ordering::Relaxed)) {
+            discard();
+        }
         return Err("Cancelled".into());
     }
 
     let expected_sha = resume.sha256.clone().or(sha256);
     let result = if ranged {
         resume.save(&state_path)?;
-        download_chunked_parallel(
-            url,
-            partial,
-            &state_path,
-            resume,
-            progress.clone(),
-            cancel.clone(),
-        )
+        download_parallel(url, partial, &state_path, resume, handle)
     } else {
         download_resumable_single(url, partial, len, progress.clone(), cancel.clone())
     };
 
     if cancel.load(Ordering::Relaxed) {
-        discard();
+        if !(ranged && keep.load(Ordering::Relaxed)) {
+            discard();
+        }
         return Err("Cancelled".into());
     }
     if let Err(err) = result {
@@ -256,7 +286,15 @@ fn download_to(
     }
 
     if let Some(expected) = &expected_sha {
-        let actual = file_sha256(partial, &cancel)?;
+        let actual = match file_sha256(partial, cancel) {
+            Ok(actual) => actual,
+            Err(err) => {
+                if cancel.load(Ordering::Relaxed) && !keep.load(Ordering::Relaxed) {
+                    discard();
+                }
+                return Err(err);
+            }
+        };
         if actual != *expected {
             discard();
             return Err("Checksum mismatch · the download was corrupted, try again".into());
@@ -399,194 +437,364 @@ fn probe_range(agent: &ureq::Agent, url: &str) -> Result<bool, String> {
     }
 }
 
-fn download_chunked_parallel(
-    url: &str,
-    dest: &Path,
-    state_path: &Path,
-    resume: Resume,
-    progress: Arc<AtomicU64>,
-    cancel: Arc<AtomicBool>,
-) -> Result<(), String> {
-    let len = resume.len;
-    progress.store(resume.done_bytes(), Ordering::Relaxed);
-    let pending: Vec<usize> = (0..len.div_ceil(CHUNK_BYTES) as usize)
-        .filter(|i| !resume.done.contains(i))
-        .collect();
-    let total_chunks = pending.len();
-    let pending = &pending;
-    let resume = parking_lot::Mutex::new(resume);
-    let resume = &resume;
-    let next_chunk = Arc::new(AtomicUsize::new(0));
-    let failed = Arc::new(AtomicBool::new(false));
-    let error_slot = Arc::new(parking_lot::Mutex::new(None::<String>));
-    let worker_count = WORKERS.min(total_chunks.max(1));
+#[cfg(unix)]
+fn write_at(file: &File, bytes: &[u8], at: u64) -> std::io::Result<()> {
+    std::os::unix::fs::FileExt::write_all_at(file, bytes, at)
+}
 
-    std::thread::scope(|scope| {
-        for _ in 0..worker_count {
-            let url = url.to_string();
-            let dest = dest.to_path_buf();
-            let next_chunk = next_chunk.clone();
-            let failed = failed.clone();
-            let error_slot = error_slot.clone();
-            let progress = progress.clone();
-            let cancel = cancel.clone();
-
-            scope.spawn(move || {
-                let mut agent = build_agent();
-                let mut file = match std::fs::OpenOptions::new().write(true).open(&dest) {
-                    Ok(f) => f,
-                    Err(e) => {
-                        failed.store(true, Ordering::Relaxed);
-                        let mut slot = error_slot.lock();
-                        if slot.is_none() {
-                            *slot = Some(format!("Cannot open file: {e}"));
-                        }
-                        return;
-                    }
-                };
-                let mut buf = vec![0u8; BUF];
-
-                loop {
-                    if cancel.load(Ordering::Relaxed) || failed.load(Ordering::Relaxed) {
-                        break;
-                    }
-                    let slot = next_chunk.fetch_add(1, Ordering::Relaxed);
-                    let Some(&idx) = pending.get(slot) else {
-                        break;
-                    };
-                    let start = idx as u64 * CHUNK_BYTES;
-                    let end = (start + CHUNK_BYTES - 1).min(len - 1);
-
-                    if let Err(err) = download_chunk_with_retries(
-                        &mut agent, &url, &mut file, &mut buf, start, end, &progress, &cancel,
-                        &failed,
-                    ) {
-                        failed.store(true, Ordering::Relaxed);
-                        let mut slot = error_slot.lock();
-                        if slot.is_none() {
-                            *slot = Some(err);
-                        }
-                        break;
-                    }
-                    if file.sync_data().is_ok() {
-                        let mut state = resume.lock();
-                        state.done.insert(idx);
-                        let _ = state.save(state_path);
-                    }
-                }
-                let _ = file.flush();
-            });
+#[cfg(windows)]
+fn write_at(file: &File, mut bytes: &[u8], mut at: u64) -> std::io::Result<()> {
+    while !bytes.is_empty() {
+        let written = std::os::windows::fs::FileExt::seek_write(file, bytes, at)?;
+        if written == 0 {
+            return Err(std::io::ErrorKind::WriteZero.into());
         }
-    });
-
-    if cancel.load(Ordering::Relaxed) {
-        return Err("Cancelled".into());
-    }
-    if let Some(err) = error_slot.lock().clone() {
-        return Err(err);
+        bytes = &bytes[written..];
+        at += written as u64;
     }
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
-fn download_chunk_with_retries(
-    agent: &mut ureq::Agent,
-    url: &str,
-    file: &mut std::fs::File,
-    buf: &mut [u8],
-    start: u64,
-    end: u64,
-    progress: &Arc<AtomicU64>,
-    cancel: &Arc<AtomicBool>,
-    failed: &Arc<AtomicBool>,
-) -> Result<(), String> {
-    let expected = end - start + 1;
-    let mut got: u64 = 0;
-    let mut attempt: u32 = 0;
+fn throttle(bytes: usize, stopped: impl Fn() -> bool) {
+    let limit = LIMIT.load(Ordering::Relaxed);
+    if limit == 0 {
+        return;
+    }
+    let rate = limit as f64;
+    let mut wait = {
+        let mut bucket = BUCKET.lock();
+        let now = Instant::now();
+        let (credit, at) = bucket.get_or_insert((0.0, now));
+        let earned = now.duration_since(*at).as_secs_f64() * rate;
+        *credit = (*credit + earned).min(rate * 0.25) - bytes as f64;
+        *at = now;
+        (-*credit / rate).max(0.0)
+    };
+    while wait > 0.0 && !stopped() && LIMIT.load(Ordering::Relaxed) == limit {
+        let step = wait.min(0.1);
+        std::thread::sleep(Duration::from_secs_f64(step));
+        wait -= step;
+    }
+    if LIMIT.load(Ordering::Relaxed) != limit {
+        *BUCKET.lock() = None;
+    }
+}
 
-    while got < expected {
-        if cancel.load(Ordering::Relaxed) {
-            return Err("Cancelled".into());
-        }
-        if failed.load(Ordering::Relaxed) {
-            return Err("Stopped".into());
-        }
+struct Tuner {
+    target: usize,
+    previous: usize,
+    best: f64,
+    bytes: u64,
+    at: Instant,
+    hold: Option<Instant>,
+}
 
-        let cur_start = start + got;
-        let range = format!("bytes={cur_start}-{end}");
-        let req_res = agent.get(url).set("Range", &range).call();
-
-        let resp = match req_res {
-            Ok(r) => r,
-            Err(e) => {
-                let failure = Failure::from(e);
-                attempt += 1;
-                if !failure.temporary() || attempt > MAX_CHUNK_RETRIES {
-                    return Err(lost(cur_start, failure));
-                }
-                *agent = build_agent();
-                sleep_backoff(attempt, cancel);
-                continue;
-            }
-        };
-
-        let status = resp.status();
-        if status != 206 && !(status == 200 && cur_start == 0) {
-            attempt += 1;
-            if attempt > MAX_CHUNK_RETRIES {
-                return Err(format!("HTTP {status} for range {range}"));
-            }
-            *agent = build_agent();
-            sleep_backoff(attempt, cancel);
-            continue;
-        }
-
-        if let Err(e) = file.seek(SeekFrom::Start(cur_start)) {
-            return Err(format!("Seek failed: {e}"));
-        }
-
-        let mut reader = resp.into_reader();
-        let mut read_failed = false;
-
-        while got < expected {
-            if cancel.load(Ordering::Relaxed) {
-                return Err("Cancelled".into());
-            }
-            if failed.load(Ordering::Relaxed) {
-                return Err("Stopped".into());
-            }
-            let remain = (expected - got) as usize;
-            let want = remain.min(buf.len());
-            match reader.read(&mut buf[..want]) {
-                Ok(0) => {
-                    read_failed = true;
-                    break;
-                }
-                Ok(n) => {
-                    file.write_all(&buf[..n])
-                        .map_err(|e| format!("Write failed: {e}"))?;
-                    got += n as u64;
-                    progress.fetch_add(n as u64, Ordering::Relaxed);
-                    attempt = 0;
-                }
-                Err(_) => {
-                    read_failed = true;
-                    break;
-                }
-            }
-        }
-
-        if got < expected && read_failed {
-            attempt += 1;
-            if attempt > MAX_CHUNK_RETRIES {
-                return Err(lost(start + got, Failure::Offline));
-            }
-            *agent = build_agent();
-            sleep_backoff(attempt, cancel);
+impl Tuner {
+    fn new(bytes: u64) -> Self {
+        Self {
+            target: START_CONNECTIONS,
+            previous: START_CONNECTIONS,
+            best: 0.0,
+            bytes,
+            at: Instant::now(),
+            hold: None,
         }
     }
 
-    Ok(())
+    fn back_off(&mut self, active: usize) {
+        self.target = active.max(1);
+        self.previous = self.target;
+        self.best = 0.0;
+        self.hold = Some(Instant::now() + TUNE_HOLD);
+    }
+
+    fn target(&mut self, bytes: u64) -> usize {
+        let holding = self.hold.is_some_and(|until| Instant::now() < until);
+        let fixed = CONNECTIONS.load(Ordering::Relaxed);
+        let limit = LIMIT.load(Ordering::Relaxed);
+        let ceiling = if limit == 0 {
+            MAX_CONNECTIONS
+        } else {
+            ((limit / LIMITED_SHARE) as usize).clamp(1, MAX_CONNECTIONS)
+        };
+        if fixed > 0 {
+            let wanted = if holding { self.target } else { fixed };
+            return wanted.min(ceiling);
+        }
+        let elapsed = self.at.elapsed();
+        if elapsed >= TUNE_EVERY {
+            let rate = bytes.saturating_sub(self.bytes) as f64 / elapsed.as_secs_f64();
+            self.bytes = bytes;
+            self.at = Instant::now();
+            if rate > 0.0 && !holding {
+                self.step(rate);
+            }
+        }
+        self.target.min(ceiling)
+    }
+
+    fn step(&mut self, rate: f64) {
+        if self.hold.take().is_some() || rate > self.best * TUNE_GAIN {
+            self.best = rate;
+            self.previous = self.target;
+            self.target = (self.target * 2).min(MAX_CONNECTIONS);
+        } else {
+            self.target = self.previous;
+            self.hold = Some(Instant::now() + TUNE_HOLD);
+        }
+    }
+}
+
+struct Pool<'a> {
+    url: &'a str,
+    file: File,
+    len: u64,
+    state_path: &'a Path,
+    state: Mutex<(Resume, Instant)>,
+    queue: Mutex<VecDeque<usize>>,
+    active: AtomicUsize,
+    target: AtomicUsize,
+    troubled: AtomicBool,
+    failed: AtomicBool,
+    error: Mutex<Option<String>>,
+    handle: &'a Handle,
+}
+
+impl Pool<'_> {
+    fn stopped(&self) -> bool {
+        self.handle.stop.load(Ordering::Relaxed) || self.failed.load(Ordering::Relaxed)
+    }
+
+    fn fail(&self, error: String) {
+        self.error.lock().get_or_insert(error);
+        self.failed.store(true, Ordering::Relaxed);
+    }
+
+    fn leave(&self) -> bool {
+        OPEN.fetch_sub(1, Ordering::Relaxed);
+        self.active.fetch_sub(1, Ordering::AcqRel) == 1
+    }
+
+    fn surplus(&self) -> bool {
+        let target = self.target.load(Ordering::Relaxed);
+        let left = self
+            .active
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |active| {
+                (active > target).then(|| active - 1)
+            })
+            .is_ok();
+        if left {
+            OPEN.fetch_sub(1, Ordering::Relaxed);
+        }
+        left
+    }
+
+    fn work(&self) {
+        let mut agent = build_agent();
+        let mut buf = vec![0u8; BUF];
+        let mut direct = None;
+        loop {
+            if self.stopped() {
+                self.leave();
+                return;
+            }
+            if self.surplus() {
+                return;
+            }
+            let Some(idx) = self.queue.lock().pop_front() else {
+                self.leave();
+                return;
+            };
+            let start = idx as u64 * CHUNK_BYTES;
+            let end = (start + CHUNK_BYTES - 1).min(self.len - 1);
+            let mut got = 0;
+            if let Err(error) = self.fetch(&mut agent, &mut direct, &mut buf, start, end, &mut got)
+            {
+                self.handle.downloaded.fetch_sub(got, Ordering::Relaxed);
+                self.queue.lock().push_front(idx);
+                if self.stopped() {
+                    self.leave();
+                } else if !error.starts_with(LOST) {
+                    self.fail(error);
+                    self.leave();
+                } else {
+                    self.troubled.store(true, Ordering::Relaxed);
+                    if self.leave() {
+                        self.fail(error);
+                    }
+                }
+                return;
+            }
+            let due = {
+                let (state, saved) = &mut *self.state.lock();
+                state.done.insert(idx);
+                (saved.elapsed() >= SAVE_EVERY).then(|| {
+                    *saved = Instant::now();
+                    state.clone()
+                })
+            };
+            if let Some(state) = due
+                && self.file.sync_data().is_ok()
+            {
+                let _ = state.save(self.state_path);
+            }
+        }
+    }
+
+    fn fetch(
+        &self,
+        agent: &mut ureq::Agent,
+        direct: &mut Option<String>,
+        buf: &mut [u8],
+        start: u64,
+        end: u64,
+        got: &mut u64,
+    ) -> Result<(), String> {
+        let expected = end - start + 1;
+        let mut attempt: u32 = 0;
+        while *got < expected {
+            if self.stopped() {
+                return Err("Stopped".into());
+            }
+            let from = start + *got;
+            let range = format!("bytes={from}-{end}");
+            let target = direct.as_deref().unwrap_or(self.url);
+            let failure = match agent.get(target).set("Range", &range).call() {
+                Ok(resp) if resp.status() == 206 || resp.status() == 200 && from == 0 => {
+                    if direct.is_none() && resp.get_url() != self.url {
+                        *direct = Some(resp.get_url().to_string());
+                    }
+                    let before = *got;
+                    self.read(resp, buf, start, expected, got)?;
+                    if *got >= expected {
+                        break;
+                    }
+                    if *got > before {
+                        attempt = 0;
+                    }
+                    Failure::Offline
+                }
+                _ if direct.take().is_some() => continue,
+                Ok(resp) => return Err(format!("HTTP {} for range {range}", resp.status())),
+                Err(error) => Failure::from(error),
+            };
+            attempt += 1;
+            let tries = if self.active.load(Ordering::Relaxed) > 1 {
+                MAX_CHUNK_RETRIES.min(2)
+            } else {
+                MAX_CHUNK_RETRIES
+            };
+            if !failure.temporary() || attempt > tries {
+                return Err(lost(start + *got, failure));
+            }
+            *agent = build_agent();
+            sleep_backoff(attempt, || self.stopped());
+        }
+        Ok(())
+    }
+
+    fn read(
+        &self,
+        resp: ureq::Response,
+        buf: &mut [u8],
+        start: u64,
+        expected: u64,
+        got: &mut u64,
+    ) -> Result<(), String> {
+        let mut reader = resp.into_reader();
+        while *got < expected {
+            if self.stopped() {
+                return Err("Stopped".into());
+            }
+            let want = ((expected - *got) as usize).min(buf.len());
+            let n = match reader.read(&mut buf[..want]) {
+                Ok(0) | Err(_) => return Ok(()),
+                Ok(n) => n,
+            };
+            write_at(&self.file, &buf[..n], start + *got)
+                .map_err(|e| format!("Write failed: {e}"))?;
+            *got += n as u64;
+            self.handle
+                .downloaded
+                .fetch_add(n as u64, Ordering::Relaxed);
+            throttle(n, || self.stopped());
+        }
+        Ok(())
+    }
+}
+
+fn download_parallel(
+    url: &str,
+    partial: &Path,
+    state_path: &Path,
+    resume: Resume,
+    handle: &Handle,
+) -> Result<(), String> {
+    let len = resume.len;
+    handle
+        .downloaded
+        .store(resume.done_bytes(), Ordering::Relaxed);
+    let queue = (0..len.div_ceil(CHUNK_BYTES) as usize)
+        .filter(|i| !resume.done.contains(i))
+        .collect();
+    let file = File::options()
+        .write(true)
+        .open(partial)
+        .map_err(|e| format!("Cannot open file: {e}"))?;
+    let pool = Pool {
+        url,
+        file,
+        len,
+        state_path,
+        state: Mutex::new((resume, Instant::now())),
+        queue: Mutex::new(queue),
+        active: AtomicUsize::new(0),
+        target: AtomicUsize::new(1),
+        troubled: AtomicBool::new(false),
+        failed: AtomicBool::new(false),
+        error: Mutex::new(None),
+        handle,
+    };
+    let mut tuner = Tuner::new(handle.downloaded.load(Ordering::Relaxed));
+
+    std::thread::scope(|scope| {
+        while !pool.stopped() {
+            let active = pool.active.load(Ordering::Acquire);
+            let left = pool.queue.lock().len();
+            if left == 0 && active == 0 {
+                break;
+            }
+            if pool.troubled.swap(false, Ordering::Relaxed) {
+                tuner.back_off(active);
+            }
+            let target = tuner.target(handle.downloaded.load(Ordering::Relaxed));
+            pool.target.store(target, Ordering::Relaxed);
+            for added in 0..target.saturating_sub(active).min(left) {
+                if active + added > 0 && OPEN.load(Ordering::Relaxed) >= MAX_OPEN {
+                    break;
+                }
+                OPEN.fetch_add(1, Ordering::Relaxed);
+                pool.active.fetch_add(1, Ordering::AcqRel);
+                scope.spawn(|| pool.work());
+            }
+            handle
+                .connections
+                .store(pool.active.load(Ordering::Relaxed), Ordering::Relaxed);
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    });
+    handle.connections.store(0, Ordering::Relaxed);
+
+    if pool.file.sync_data().is_ok() {
+        let _ = pool.state.lock().0.save(state_path);
+    }
+    if handle.stop.load(Ordering::Relaxed) {
+        return Err("Cancelled".into());
+    }
+    match pool.error.into_inner() {
+        Some(error) => Err(error),
+        None => Ok(()),
+    }
 }
 
 fn download_resumable_single(
@@ -624,7 +832,7 @@ fn download_resumable_single(
                     return Err(lost(downloaded, failure));
                 }
                 agent = build_agent();
-                sleep_backoff(attempt, &cancel);
+                sleep_backoff(attempt, || cancel.load(Ordering::Relaxed));
                 continue;
             }
         };
@@ -635,7 +843,7 @@ fn download_resumable_single(
                 return Err(format!("HTTP {status} from download host"));
             }
             agent = build_agent();
-            sleep_backoff(attempt, &cancel);
+            sleep_backoff(attempt, || cancel.load(Ordering::Relaxed));
             continue;
         }
         if status == 200 && downloaded > 0 {
@@ -657,6 +865,7 @@ fn download_resumable_single(
                     file.write_all(&buf[..n]).map_err(|e| e.to_string())?;
                     downloaded += n as u64;
                     progress.store(downloaded, Ordering::Relaxed);
+                    throttle(n, || cancel.load(Ordering::Relaxed));
                     attempt = 0;
                 }
                 Err(_) => {
@@ -674,17 +883,17 @@ fn download_resumable_single(
             return Err(lost(downloaded, Failure::Offline));
         }
         agent = build_agent();
-        sleep_backoff(attempt, &cancel);
+        sleep_backoff(attempt, || cancel.load(Ordering::Relaxed));
     }
 
     file.flush().map_err(|e| e.to_string())
 }
 
-fn sleep_backoff(attempt: u32, cancel: &Arc<AtomicBool>) {
+fn sleep_backoff(attempt: u32, stopped: impl Fn() -> bool) {
     let ms = (attempt as u64 * 1500).min(10_000);
     let steps = (ms / 150).max(1);
     for _ in 0..steps {
-        if cancel.load(Ordering::Relaxed) {
+        if stopped() {
             return;
         }
         std::thread::sleep(Duration::from_millis(150));
@@ -775,9 +984,7 @@ mod tests {
             None,
             &dir.join("model.gguf"),
             &dir.join("model.gguf.partial"),
-            Arc::default(),
-            Arc::default(),
-            Arc::default(),
+            &Handle::default(),
         )
     }
 

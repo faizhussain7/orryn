@@ -230,12 +230,15 @@ impl CatalogQuery {
         if self.saved_only {
             return status == ModelStatus::Downloaded;
         }
+        let saved = status == ModelStatus::Downloaded;
         let fit_ok = match self.fit {
             CatalogFilter::All => true,
             CatalogFilter::Compatible => model.compatible,
             CatalogFilter::PhoneFriendly => model.recommended,
         };
-        fit_ok && self.series.matches(&model.series) && self.category.matches(&model.category)
+        (fit_ok || saved)
+            && self.series.matches(&model.series)
+            && self.category.matches(&model.category)
     }
 }
 
@@ -524,8 +527,53 @@ pub fn sanitize_model(info: &mut ModelInfo, device: &DeviceProfile) {
     if info.params_b.is_none() && info.size_bytes == Some(1_687_500_000) {
         info.size_bytes = None;
     }
-    info.name = display_title(&info.repo, &info.quant, info.params_b);
+    info.name = if info.repo.is_empty() {
+        local_title(&info.filename, &info.quant)
+    } else {
+        display_title(&info.repo, &info.quant, info.params_b)
+    };
     refresh_compat(info, device);
+}
+
+fn local_title(filename: &str, quant: &str) -> String {
+    let stem = filename
+        .strip_suffix(".gguf")
+        .or_else(|| filename.strip_suffix(".GGUF"))
+        .unwrap_or(filename);
+    let clean = stem
+        .strip_suffix(quant)
+        .map_or(stem, |s| s.trim_end_matches(['.', '-', '_']));
+    format!("{clean} · {quant}")
+}
+
+pub fn local_model(repo: &str, filename: &str, size: u64, device: &DeviceProfile) -> ModelInfo {
+    let quant = detect_quant(filename);
+    let mut info = ModelInfo {
+        id: make_id(repo, filename),
+        repo: repo.to_string(),
+        name: String::new(),
+        filename: filename.to_string(),
+        url: if repo.is_empty() {
+            String::new()
+        } else {
+            resolve_url(repo, filename)
+        },
+        size_bytes: Some(size),
+        size_label: String::new(),
+        quant,
+        params_b: None,
+        downloads: 0,
+        likes: 0,
+        compatible: false,
+        recommended: false,
+        description: String::new(),
+        series: detect_series(repo, filename).to_string(),
+        category: detect_category(repo, filename, &[]).to_string(),
+        author: repo.split('/').next().unwrap_or_default().to_string(),
+        tags_label: "gguf".into(),
+    };
+    sanitize_model(&mut info, device);
+    info
 }
 
 pub fn fallback_catalog(device: &DeviceProfile) -> Vec<ModelInfo> {
