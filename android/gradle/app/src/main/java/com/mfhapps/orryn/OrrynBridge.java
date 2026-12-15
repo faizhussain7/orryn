@@ -109,6 +109,7 @@ public final class OrrynBridge {
                 return start(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
                         Uri.fromParts("package", app.getPackageName(), null)));
             case "openUrl": return openUrl(args.getString("url"));
+            case "openOutside": return openOutside(args.getString("url"));
             case "openPage":
                 PageActivity.prepare(args.getString("title"), args.getString("html"),
                         args.getString("policy"), args.getBoolean("dark"));
@@ -341,6 +342,12 @@ public final class OrrynBridge {
             default: action = Intent.ACTION_VIEW;
         }
         return start(new Intent(action, uri));
+    }
+
+    private static boolean openOutside(String url) {
+        Uri uri = Uri.parse(url);
+        boolean mail = "mailto".equals(uri.getScheme());
+        return start(new Intent(mail ? Intent.ACTION_SENDTO : Intent.ACTION_VIEW, uri));
     }
 
     private static boolean share(String text, String subject) {

@@ -123,6 +123,11 @@ pub mod intents {
     }
 
     #[cfg(any(target_os = "android", target_os = "ios"))]
+    pub fn open_outside(url: &str) -> bool {
+        call("openOutside", json!({ "url": url })).unwrap_or(false)
+    }
+
+    #[cfg(any(target_os = "android", target_os = "ios"))]
     pub fn open_file(path: &str) -> bool {
         call("openFile", json!({ "path": path })).unwrap_or(false)
     }

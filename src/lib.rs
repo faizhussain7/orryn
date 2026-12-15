@@ -22,6 +22,7 @@ pub mod reasoning;
 pub mod state;
 pub mod storage;
 pub mod suggest;
+pub mod support;
 pub mod surface;
 #[cfg(test)]
 mod testutil;
