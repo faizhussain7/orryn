@@ -7,6 +7,7 @@ use std::time::Instant;
 use hf_chat_template::{ChatTemplate, Content, Message, RenderInput};
 use llama_cpp_2::context::LlamaContext;
 use llama_cpp_2::context::params::{KvCacheType, LlamaContextParams};
+use llama_cpp_2::context::session::LlamaStateSeqFlags;
 use llama_cpp_2::llama_backend::LlamaBackend;
 use llama_cpp_2::llama_batch::LlamaBatch;
 use llama_cpp_2::model::params::LlamaModelParams;
@@ -17,11 +18,13 @@ use serde_json::{Map, Value, json};
 
 use super::{ChatMsg, GenerationStats, InferenceEngine};
 
-const N_CTX: u32 = if cfg!(target_os = "android") {
+const START_CTX: u32 = if cfg!(target_os = "android") {
     6144
 } else {
     8192
 };
+const SMALLEST_CTX: u32 = 1024;
+const RUNTIME_MEMORY: u64 = 300 * 1024 * 1024;
 const REPLY_RESERVE: usize = 1024;
 const N_BATCH: usize = 512;
 const N_UBATCH: u32 = 256;
@@ -38,6 +41,8 @@ struct CachedRuntime {
     path: PathBuf,
     ctx: Option<LlamaContext<'static>>,
     model: *mut LlamaModel,
+    n_ctx: u32,
+    ctx_limit: u32,
     cached_tokens: Vec<LlamaToken>,
     jinja_tmpl: Option<ChatTemplate>,
     tmpl_supports_tools: bool,
@@ -114,12 +119,124 @@ fn special_token_text(model: &LlamaModel, token: LlamaToken) -> String {
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
+fn context_limit(model: &LlamaModel) -> u32 {
+    let trained = match model.n_ctx_train() {
+        0 => START_CTX,
+        n => n,
+    };
+    let heads = u64::from(model.n_head().max(1));
+    let kv_heads = match model.n_head_kv() {
+        0 => heads,
+        n => u64::from(n),
+    };
+    let arch = model
+        .meta_val_str("general.architecture")
+        .unwrap_or_default();
+    let width = |name: &str| {
+        model
+            .meta_val_str(&format!("{arch}.attention.{name}"))
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok())
+            .unwrap_or(model.n_embd().max(1) as u64 / heads)
+    };
+    let cells =
+        u64::from(model.n_layer()) * kv_heads * (width("key_length") + width("value_length"));
+    let per_token = cells * 17 / 16 + 1024;
+    let weights = model.size();
+    let spare =
+        crate::device::model_memory().saturating_sub(weights + weights / 10 + RUNTIME_MEMORY);
+    let fits = u32::try_from(spare / per_token).unwrap_or(u32::MAX) / 256 * 256;
+    trained.min(fits.max(START_CTX))
+}
+
+fn open_context(
+    model: &'static LlamaModel,
+    size: u32,
+) -> Result<(LlamaContext<'static>, bool), String> {
+    let be = backend()?;
+    let n_threads = std::thread::available_parallelism()
+        .map(|n| n.get().clamp(2, 4) as i32)
+        .unwrap_or(4);
+    let base = || {
+        LlamaContextParams::default()
+            .with_n_ctx(NonZeroU32::new(size))
+            .with_n_batch(N_BATCH as u32)
+            .with_n_ubatch(N_UBATCH)
+            .with_n_threads(n_threads)
+            .with_n_threads_batch(n_threads)
+    };
+    let compact = base()
+        .with_type_k(KvCacheType::Q8_0)
+        .with_type_v(KvCacheType::Q8_0)
+        .with_flash_attention_policy(1);
+    if let Ok(ctx) = model.new_context(be, compact) {
+        return Ok((ctx, true));
+    }
+    model
+        .new_context(be, base())
+        .map(|ctx| (ctx, false))
+        .map_err(|e| format!("Failed to create inference context: {e}"))
+}
+
+fn grow(rt: &mut CachedRuntime, needed: u32) -> Result<bool, String> {
+    let needed = needed.min(rt.ctx_limit);
+    if needed <= rt.n_ctx {
+        return Ok(false);
+    }
+    let model: &'static LlamaModel = unsafe { &*rt.model };
+    let old = rt.n_ctx;
+    let state = match rt.ctx.as_ref() {
+        Some(ctx) if !rt.cached_tokens.is_empty() => {
+            ctx.state_seq_get(0, LlamaStateSeqFlags::empty()).ok()
+        }
+        _ => None,
+    };
+    rt.ctx = None;
+    let roomy = old.saturating_mul(2).max(needed).min(rt.ctx_limit);
+    let mut opened = open_context(model, roomy);
+    if opened.is_err() && needed < roomy {
+        opened = open_context(model, needed);
+    }
+    let grown = opened.is_ok();
+    let mut ctx = match opened {
+        Ok((ctx, _)) => ctx,
+        Err(_) => {
+            rt.ctx_limit = old;
+            open_context(model, old)?.0
+        }
+    };
+    rt.n_ctx = ctx.n_ctx();
+    let restored = state.is_some_and(|state| ctx.state_seq_set(&state, 0).is_ok());
+    if !restored {
+        ctx.clear_kv_cache();
+        let mut batch = LlamaBatch::new(N_BATCH, 1);
+        let mut pos = 0;
+        for chunk in rt.cached_tokens.chunks(N_BATCH) {
+            batch.clear();
+            for (i, &token) in chunk.iter().enumerate() {
+                batch
+                    .add(token, pos + i as i32, &[0], i + 1 == chunk.len())
+                    .map_err(|e| format!("Batch add failed: {e}"))?;
+            }
+            if let Err(e) = ctx.decode(&mut batch) {
+                ctx.clear_kv_cache();
+                rt.cached_tokens.clear();
+                rt.ctx = Some(ctx);
+                return Err(format!("Prompt decode failed: {e}"));
+            }
+            pos += chunk.len() as i32;
+        }
+    }
+    rt.ctx = Some(ctx);
+    Ok(grown)
+}
+
 fn ensure_runtime<'a>(
     guard: &'a mut Option<CachedRuntime>,
     path: &Path,
 ) -> Result<&'a mut CachedRuntime, String> {
     let need_load = match guard.as_ref() {
-        Some(rt) => rt.path != path,
+        Some(rt) => rt.path != path || rt.ctx.is_none(),
         None => true,
     };
     if need_load {
@@ -131,39 +248,27 @@ fn ensure_runtime<'a>(
                 .map_err(|e| format!("Failed to load GGUF model: {e}"))?,
         );
         let model_ptr = Box::into_raw(boxed);
-        let n_threads = std::thread::available_parallelism()
-            .map(|n| (n.get().min(4).max(2)) as i32)
-            .unwrap_or(4);
         let model_ref: &'static LlamaModel = unsafe { &*model_ptr };
-        let ctx_params = LlamaContextParams::default()
-            .with_n_ctx(NonZeroU32::new(N_CTX))
-            .with_n_batch(N_BATCH as u32)
-            .with_n_ubatch(N_UBATCH)
-            .with_n_threads(n_threads)
-            .with_n_threads_batch(n_threads)
-            .with_type_k(KvCacheType::Q8_0)
-            .with_type_v(KvCacheType::Q8_0)
-            .with_flash_attention_policy(1);
-        let ctx = match model_ref.new_context(be, ctx_params) {
-            Ok(c) => c,
-            Err(_) => {
-                let fallback_params = LlamaContextParams::default()
-                    .with_n_ctx(NonZeroU32::new(N_CTX))
-                    .with_n_batch(N_BATCH as u32)
-                    .with_n_ubatch(N_UBATCH)
-                    .with_n_threads(n_threads)
-                    .with_n_threads_batch(n_threads);
-                match model_ref.new_context(be, fallback_params) {
-                    Ok(c) => c,
-                    Err(e) => {
-                        unsafe {
-                            drop(Box::from_raw(model_ptr));
-                        }
-                        return Err(format!("Failed to create inference context: {e}"));
+        let mut ctx_limit = context_limit(model_ref);
+        let mut size = START_CTX.min(ctx_limit);
+        let (ctx, compact) = loop {
+            match open_context(model_ref, size) {
+                Ok(opened) => break opened,
+                Err(_) if size / 2 >= SMALLEST_CTX => {
+                    size /= 2;
+                    ctx_limit = size;
+                }
+                Err(e) => {
+                    unsafe {
+                        drop(Box::from_raw(model_ptr));
                     }
+                    return Err(e);
                 }
             }
         };
+        if !compact {
+            ctx_limit = (ctx_limit / 2).max(size);
+        }
 
         let raw_tmpl = model_ref
             .chat_template(None)
@@ -183,6 +288,8 @@ fn ensure_runtime<'a>(
 
         *guard = Some(CachedRuntime {
             path: path.to_path_buf(),
+            n_ctx: ctx.n_ctx(),
+            ctx_limit,
             ctx: Some(ctx),
             model: model_ptr,
             cached_tokens: Vec::new(),
@@ -243,7 +350,9 @@ impl LlamaEngine {
         let mut guard = runtime_slot()
             .lock()
             .map_err(|_| "Inference lock poisoned".to_string())?;
-        let tools = ensure_runtime(&mut guard, path)?.tmpl_supports_tools;
+        let rt = ensure_runtime(&mut guard, path)?;
+        let tools = rt.tmpl_supports_tools;
+        super::note_context(rt.cached_tokens.len() as u32, rt.ctx_limit);
         Ok(Self {
             label: name.to_string(),
             path: path.to_path_buf(),
@@ -266,15 +375,12 @@ impl LlamaEngine {
         }
         let system_text = system_parts.join("\n\n");
 
-        let start = messages.len().saturating_sub(14);
-        let slice = &messages[start..];
-
         if let Some(ref tmpl) = rt.jinja_tmpl {
-            let mut hf_msgs: Vec<Message> = Vec::with_capacity(slice.len() + 1);
+            let mut hf_msgs: Vec<Message> = Vec::with_capacity(messages.len() + 1);
             if !system_text.is_empty() {
                 hf_msgs.push(Message::system(system_text.clone()));
             }
-            for m in slice {
+            for m in messages {
                 match m {
                     ChatMsg::User(text) => hf_msgs.push(Message::user(text.clone())),
                     ChatMsg::Assistant {
@@ -355,7 +461,7 @@ impl LlamaEngine {
                 msgs.push(m);
             }
         }
-        for m in slice {
+        for m in messages {
             match m {
                 ChatMsg::User(text) => {
                     if let Ok(lm) = LlamaChatMessage::new("user".into(), text.clone()) {
@@ -401,7 +507,7 @@ impl LlamaEngine {
             out.push_str(&system_text);
             out.push_str("<|im_end|>\n");
         }
-        for m in slice {
+        for m in messages {
             match m {
                 ChatMsg::User(text) => {
                     out.push_str("<|im_start|>user\n");
@@ -470,7 +576,7 @@ impl InferenceEngine for LlamaEngine {
             _ => (messages, ""),
         };
         let vocab = model.vocab();
-        let max_prompt = (N_CTX as usize).saturating_sub(REPLY_RESERVE);
+        let reserve = REPLY_RESERVE.min(rt.ctx_limit as usize / 4);
         let mut first = 0;
         let (tokens, thought_opened) = loop {
             let (mut prompt, add_bos) = Self::render_prompt(
@@ -487,6 +593,8 @@ impl InferenceEngine for LlamaEngine {
                 _ => prompt.push_str(opening),
             }
             let mut tokens = vocab.tokenize(prompt.as_bytes(), add_bos, true);
+            grow(rt, (tokens.len() + reserve) as u32)?;
+            let max_prompt = (rt.n_ctx as usize).saturating_sub(reserve);
             if tokens.len() <= max_prompt {
                 break (tokens, opened);
             }
@@ -587,7 +695,8 @@ impl InferenceEngine for LlamaEngine {
         }
         let started = Instant::now();
 
-        while (pos as u32) < N_CTX {
+        loop {
+            super::note_context(pos as u32, rt.ctx_limit);
             if cancel.load(Ordering::Relaxed) {
                 finished = true;
                 break;
@@ -642,6 +751,10 @@ impl InferenceEngine for LlamaEngine {
             }
 
             generated += 1;
+            if pos as u32 >= rt.n_ctx && !grow(rt, pos as u32 + 1)? {
+                break;
+            }
+            let ctx = rt.ctx.as_mut().ok_or("Inference context missing")?;
             batch.clear();
             batch
                 .add(token, pos, &[0], true)

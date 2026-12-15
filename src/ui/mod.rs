@@ -59,7 +59,7 @@ const FONTS: &[&[u8]] = &[
     include_bytes!("../../assets/fonts/Marcellus-Regular.ttf"),
 ];
 const MAX_ATTACHMENT: u64 = 200 * 1024;
-const ATTACHMENT_CHARS: usize = 8000;
+const ATTACHMENT_CHARS: usize = if MOBILE { 8000 } else { usize::MAX };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
