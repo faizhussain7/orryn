@@ -20,6 +20,7 @@ import android.net.Uri;
 import android.os.BatteryManager;
 import android.os.Build;
 import android.os.CancellationSignal;
+import android.os.Environment;
 import android.os.Looper;
 import android.os.PowerManager;
 import android.provider.CalendarContract;
@@ -42,6 +43,7 @@ public final class OrrynBridge {
     private static Context app;
     private static WeakReference<Activity> activity = new WeakReference<>(null);
     private static volatile CountDownLatch pendingPermission;
+    private static volatile CountDownLatch pendingReturn;
 
     private OrrynBridge() {}
 
@@ -62,6 +64,13 @@ public final class OrrynBridge {
     static void clearActivity(Activity gone) {
         if (activity.get() == gone) {
             activity = new WeakReference<>(null);
+        }
+    }
+
+    static void returned() {
+        CountDownLatch waiting = pendingReturn;
+        if (waiting != null) {
+            waiting.countDown();
         }
     }
 
@@ -179,6 +188,9 @@ public final class OrrynBridge {
     }
 
     private static boolean granted(String key) {
+        if (key.equals("files")) {
+            return Environment.isExternalStorageManager();
+        }
         String[] wanted = permissionsFor(key);
         if (wanted.length == 0) {
             return true;
@@ -199,6 +211,9 @@ public final class OrrynBridge {
         if (granted(key) || current == null) {
             return granted(key);
         }
+        if (key.equals("files")) {
+            return requestFiles(current);
+        }
         CountDownLatch latch = new CountDownLatch(1);
         pendingPermission = latch;
         current.runOnUiThread(() -> current.requestPermissions(permissionsFor(key), PERMISSION_REQUEST));
@@ -207,6 +222,24 @@ public final class OrrynBridge {
         }
         pendingPermission = null;
         return granted(key);
+    }
+
+    private static boolean requestFiles(Activity current) throws InterruptedException {
+        CountDownLatch latch = new CountDownLatch(1);
+        pendingReturn = latch;
+        current.runOnUiThread(() -> {
+            boolean opened = start(new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                    Uri.fromParts("package", app.getPackageName(), null)))
+                    || start(new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION));
+            if (!opened) {
+                latch.countDown();
+            }
+        });
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            latch.await(5, TimeUnit.MINUTES);
+        }
+        pendingReturn = null;
+        return granted("files");
     }
 
     private static boolean start(Intent intent) {

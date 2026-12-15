@@ -59,6 +59,8 @@ const FONTS: &[&[u8]] = &[
     include_bytes!("../../assets/fonts/Inter-SemiBold.ttf"),
     include_bytes!("../../assets/fonts/Marcellus-Regular.ttf"),
 ];
+type Picked = Arc<Mutex<Option<(String, Option<String>)>>>;
+
 const MAX_ATTACHMENT: u64 = 200 * 1024;
 const ATTACHMENT_CHARS: usize = if MOBILE { 8000 } else { usize::MAX };
 
@@ -162,8 +164,10 @@ pub struct App {
     pub frozen: bool,
     pub update: Updater,
     pub login: Arc<AtomicBool>,
+    pub access: Arc<Mutex<desktop::Access>>,
     splash: Option<Instant>,
     placed: Option<(desktop::Frame, Instant)>,
+    picked: Picked,
 }
 
 impl App {
@@ -215,8 +219,10 @@ impl App {
             frozen,
             update: Updater::default(),
             login: Arc::default(),
+            access: Arc::default(),
             splash: (!MOBILE && !frozen).then(|| Instant::now() + SPLASH),
             placed: None,
+            picked: Picked::default(),
         };
         if !frozen {
             app.refresh_disk();
@@ -325,6 +331,8 @@ impl App {
                 self.state.write().refresh_device();
                 if MOBILE {
                     self.permissions = tools::check_all_permissions();
+                } else {
+                    self.read_access();
                 }
             }
             _ => {}
@@ -408,14 +416,16 @@ impl App {
             .map_or_else(|| "file".into(), |n| n.to_string_lossy().into_owned());
         let small = std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() <= MAX_ATTACHMENT);
         match small.then(|| std::fs::read_to_string(path).ok()).flatten() {
-            Some(text) => {
-                let text = text.chars().take(ATTACHMENT_CHARS).collect();
-                self.chat.attachment = Some((name, text));
-                self.go(Tab::Chat, tx);
-                tx.focus("composer", false);
-            }
+            Some(text) => self.attach_text(name, text, tx),
             None => self.say("Only text files up to 200 KB can be attached", tx),
         }
+    }
+
+    fn attach_text(&mut self, name: String, text: String, tx: &mut Tx) {
+        let text = text.chars().take(ATTACHMENT_CHARS).collect();
+        self.chat.attachment = Some((name, text));
+        self.go(Tab::Chat, tx);
+        tx.focus("composer", false);
     }
 
     pub fn picture(&self, key: &str, bytes: &Arc<[u8]>) -> Option<Image> {
@@ -721,6 +731,15 @@ impl App {
             } else {
                 tx.wake_after(left);
             }
+        }
+
+        let picked = self.picked.lock().take();
+        if let Some((name, text)) = picked {
+            match text {
+                Some(text) => self.attach_text(name, text, tx),
+                None => self.say("Only text files up to 200 KB can be attached", tx),
+            }
+            changed = true;
         }
 
         let notices = std::mem::take(&mut *self.notices.lock());

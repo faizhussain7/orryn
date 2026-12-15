@@ -1,3 +1,4 @@
+use std::io::Read;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
@@ -7,7 +8,7 @@ use rune::{
 };
 
 use super::theme::{Pal, display, label, strong};
-use super::{App, Notice, Sheet, Tab, chat, logo};
+use super::{App, MAX_ATTACHMENT, Notice, Sheet, Tab, chat, logo};
 use crate::update::Phase;
 
 const FRAME_FILE: &str = "window.json";
@@ -53,7 +54,80 @@ fn file_name(title: &str) -> String {
     name.trim().to_string()
 }
 
+#[derive(Default)]
+pub struct Access {
+    pub alerts: Option<rune_notify::Permission>,
+    pub blocked: Option<Vec<&'static str>>,
+}
+
 impl App {
+    pub(super) fn read_access(&self) {
+        let (access, wake) = (self.access.clone(), self.wake());
+        let asked = self.state.read().settings.files_asked;
+        std::thread::spawn(move || {
+            let (alerts, woken) = (access.clone(), wake.clone());
+            rune_notify::permission(move |now| {
+                alerts.lock().alerts = Some(now);
+                woken();
+            });
+            if asked {
+                let blocked = crate::files::blocked();
+                access.lock().blocked = Some(blocked);
+                wake();
+            }
+        });
+    }
+
+    pub(super) fn allow_files(&mut self, tx: &mut Tx) {
+        let again = self.state.read().settings.files_asked;
+        self.flip(|s| s.files_asked = true, tx);
+        let (access, notices, wake) = (self.access.clone(), self.notices.clone(), self.wake());
+        std::thread::spawn(move || {
+            let blocked = crate::files::blocked();
+            let message = if blocked.is_empty() {
+                "Orryn can open your Desktop, Documents and Downloads".to_string()
+            } else if again && crate::tools::open_system("files") {
+                format!(
+                    "Switch on {} for Orryn in the page that opened",
+                    blocked.join(", ")
+                )
+            } else {
+                format!("macOS does not let Orryn open {}", blocked.join(", "))
+            };
+            access.lock().blocked = Some(blocked);
+            notices.lock().push(Notice {
+                message,
+                permissions: None,
+            });
+            wake();
+        });
+    }
+
+    pub(super) fn allow_alerts(&mut self, tx: &mut Tx) {
+        self.tap(tx);
+        let (access, notices, wake) = (self.access.clone(), self.notices.clone(), self.wake());
+        let refused = self.access.lock().alerts == Some(rune_notify::Permission::Denied);
+        if refused {
+            if !crate::tools::open_system("notifications") {
+                self.say("Open your system settings to allow notifications", tx);
+            }
+            return;
+        }
+        rune_notify::request_permission(move |now| {
+            access.lock().alerts = Some(now);
+            notices.lock().push(Notice {
+                message: if now.is_allowed() {
+                    "Notifications allowed"
+                } else {
+                    "Notifications are off for Orryn"
+                }
+                .into(),
+                permissions: None,
+            });
+            wake();
+        });
+    }
+
     pub(super) fn read_login(&self) {
         let (login, wake) = (self.login.clone(), self.wake());
         std::thread::spawn(move || {
@@ -130,12 +204,39 @@ impl App {
     }
 
     pub fn pick_attachment(&mut self, tx: &mut Tx) {
+        if super::MOBILE {
+            self.pick_document(tx);
+            return;
+        }
         let options = FileDialogOptions {
             title: "Attach a text file".into(),
             ..Default::default()
         };
         tx.open_file(options, |app: &mut App, answer, tx| match answer {
             Ok(Some(path)) => app.attach_files(&[path], tx),
+            Ok(None) => {}
+            Err(error) => app.say(format!("Could not open the file picker: {error}"), tx),
+        });
+    }
+
+    fn pick_document(&mut self, tx: &mut Tx) {
+        let options = FileDialogOptions::default();
+        tx.pick_file(options, |app: &mut App, answer, tx| match answer {
+            Ok(Some(file)) => {
+                let (picked, wake) = (app.picked.clone(), app.wake());
+                std::thread::spawn(move || {
+                    let mut bytes = Vec::new();
+                    let read = file
+                        .reader()
+                        .and_then(|from| from.take(MAX_ATTACHMENT + 1).read_to_end(&mut bytes));
+                    let text = read
+                        .is_ok_and(|size| size as u64 <= MAX_ATTACHMENT)
+                        .then(|| String::from_utf8(bytes).ok())
+                        .flatten();
+                    *picked.lock() = Some((file.name().to_string(), text));
+                    wake();
+                });
+            }
             Ok(None) => {}
             Err(error) => app.say(format!("Could not open the file picker: {error}"), tx),
         });
