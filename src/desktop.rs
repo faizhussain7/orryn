@@ -1,3 +1,4 @@
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use orryn::ui::{self, App, Tab};
@@ -60,6 +61,19 @@ fn tray(handle: AppHandle<App>) -> Option<Tray> {
     .ok()
 }
 
+fn files_in(
+    args: impl IntoIterator<Item = std::ffi::OsString>,
+    folder: Option<&Path>,
+) -> Vec<PathBuf> {
+    args.into_iter()
+        .map(|arg| match folder {
+            Some(folder) => folder.join(arg),
+            None => PathBuf::from(arg),
+        })
+        .filter(|path| path.is_file())
+        .collect()
+}
+
 pub fn run() {
     rune::set_app_id(APP_ID);
     if !rune::is_headless() && !rune::single_instance(APP_ID) {
@@ -68,6 +82,28 @@ pub fn run() {
 
     let menus = [
         item("New Chat", "File", "mod+n", |app, tx| app.new_chat(tx)),
+        item("Attach File…", "File", "mod+o", |app, tx| {
+            app.go(Tab::Chat, tx);
+            app.pick_attachment(tx);
+        }),
+        item("Add Model File…", "File", "mod+shift+o", |app, tx| {
+            app.pick_model(tx)
+        }),
+        item("Export Chat…", "File", "mod+shift+e", |app, tx| {
+            app.export_current(tx)
+        }),
+        item("Delete Chat", "File", "", |app, tx| app.delete_current(tx)),
+        item("Show Models Folder", "File", "", |app, tx| {
+            if tx.open_path(orryn::paths::models_dir()).is_err() {
+                app.say("Could not open the models folder", tx);
+            }
+        }),
+        MenuItem::new("New Chat", |app: &mut App, tx| app.new_chat(tx))
+            .id("dock-new-chat")
+            .dock(),
+        item("All Chats", "View", "mod+shift+h", |app, _| {
+            app.show_history()
+        }),
         item("Command Palette", "View", "mod+k", |app, tx| {
             app.open_palette(tx)
         }),
@@ -85,6 +121,13 @@ pub fn run() {
         item("Check for Updates…", "Help", "", |app, tx| {
             app.check_updates(tx)
         }),
+        #[cfg(target_os = "macos")]
+        MenuItem::about("About Orryn", |_: &mut App, _| {
+            let _ = rune::AboutPanel::new()
+                .build("")
+                .credits("Runs AI models privately on this Mac. Made by MFH Apps.")
+                .show();
+        }),
     ];
     let app = menus
         .into_iter()
@@ -98,9 +141,30 @@ pub fn run() {
             summon();
             app.go(Tab::Chat, tx);
             tx.focus("composer", false);
+        })
+        .on_open_files(|app, paths, tx| app.attach_files(paths, tx))
+        .on_open_args(|app: &mut App, launch, tx| {
+            summon();
+            let paths = files_in(launch.args, launch.cwd.as_deref());
+            if !paths.is_empty() {
+                app.attach_files(&paths, tx);
+            }
+        })
+        .on_placement(|app, placement, tx| {
+            app.window_placed(placement, tx);
+            false
         });
+    let app = match ui::saved_frame().filter(|_| !rune::is_headless()) {
+        Some(frame) => app.window_placement(frame),
+        None => app,
+    };
 
     let _ = HANDLE.set(app.handle());
     let _tray = (!rune::is_headless()).then(|| tray(app.handle())).flatten();
+    let opened = files_in(std::env::args_os().skip(1), None);
+    if cfg!(target_os = "windows") && !rune::is_headless() && !opened.is_empty() {
+        app.handle()
+            .update(move |app, tx| app.attach_files(&opened, tx));
+    }
     app.run();
 }

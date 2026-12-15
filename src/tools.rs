@@ -117,6 +117,9 @@ pub fn open_system(screen: &str) -> bool {
             "x-apple.systempreferences:com.apple.preference.notifications".into()
         }
         "notifications" if cfg!(target_os = "windows") => "ms-settings:notifications".into(),
+        "files" if cfg!(target_os = "macos") => {
+            "x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders".into()
+        }
         _ => return false,
     };
     let program = if cfg!(target_os = "macos") {

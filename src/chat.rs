@@ -339,22 +339,7 @@ impl Chat {
     }
 
     pub fn to_markdown(&self) -> String {
-        self.messages
-            .iter()
-            .filter(|m| !m.body.trim().is_empty())
-            .map(|m| {
-                format!(
-                    "**{}**\n\n{}",
-                    if m.user { "You" } else { "Orryn" },
-                    if m.user {
-                        m.body.trim()
-                    } else {
-                        reasoning::answer(&m.body).trim()
-                    }
-                )
-            })
-            .collect::<Vec<_>>()
-            .join("\n\n---\n\n")
+        transcript(self.messages.iter().map(|m| (m.user, m.body.as_str())))
     }
 
     fn history(&self) -> Vec<ChatMsg> {
@@ -517,6 +502,21 @@ pub fn active_model_name(state: &OrrynState) -> Option<String> {
     state
         .engine_ready
         .then(|| short_model_name(state.engine_label.trim_end_matches(" ready")))
+}
+
+pub fn transcript<'a>(messages: impl Iterator<Item = (bool, &'a str)>) -> String {
+    messages
+        .filter(|(_, body)| !body.trim().is_empty())
+        .map(|(user, body)| {
+            let (who, text) = if user {
+                ("You", body)
+            } else {
+                ("Orryn", reasoning::answer(body))
+            };
+            format!("**{who}**\n\n{}", text.trim())
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n---\n\n")
 }
 
 #[cfg(test)]
