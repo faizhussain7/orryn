@@ -40,7 +40,7 @@
 
 ## Replies that take shape
 
-Tables, code, diagrams and math are drawn as part of the reply. Ask for a calculator, game, chart or tool, or press the create button, and the model writes a working page: live inside the chat on macOS and Windows, full screen on Android. Pages cannot reach the internet, your files or your memories.
+Tables, code, diagrams and math are drawn as part of the reply. Ask for a calculator, game, chart or tool and the model writes a working page: live inside the chat on macOS and Windows, full screen on Android. Pages cannot reach the internet, your files or your memories.
 
 The model gets a short note about the tools and layouts it can use, and picks what suits your question. With device tools, Web and Rich replies all off, there is no built-in system prompt. Saved memories and anything you attach or search for are added only when you use them.
 
@@ -93,8 +93,9 @@ One interface adapts to portrait, landscape and desktop windows, in dark or ligh
 - **Web lookups, page reading and image search**, off until you switch Web on. The model searches only when a question needs it, and leaves the web alone when you say so.
 - **Live links**: a map, video or page opens inside the chat on macOS and Windows, ready to use. On Android it opens in the built-in browser.
 - **Your device**: ask in your own words and the model picks a tool by itself. It can read battery, storage, network, location, photos, Bluetooth, clipboard, contacts and calendar, add events, show notifications and open apps. Each private source needs your permission first. Windows has no contacts or calendar access.
-- **Your files**: find and open them, read text, PDF, Word, Excel and PowerPoint files, and save new text files after you approve.
-- **The terminal**: for anything else, the model can use zsh on macOS, PowerShell on Windows or the Android shell, one step at a time. A short list of commands that only look runs straight away. Everything else waits until you read it and press **Run**.
+- **Your files**: find and open them, read text, PDF, Word, Excel and PowerPoint files, and save text files.
+- **The terminal**: for anything else, the model can use zsh on macOS, PowerShell on Windows or the Android shell, step by step. It reads each result, corrects its mistakes and carries on until the task is done.
+- **You set the pace**: the mode button in the message box switches between **Ask first**, **Auto edits** (saves new files by itself) and **Auto run** (runs commands by itself). Commands that only look always run. Commands known to delete, stop or send things always ask, and so does any action after the reply has read a file, an attachment or a web page.
 
 ## Privacy
 

@@ -1,4 +1,4 @@
-use crate::agent::{AgentStep, Progress, Request, StepKind, StepStatus, Turn, Wake};
+use crate::agent::{AgentStep, Answer, Progress, Request, StepKind, StepStatus, Turn, Wake};
 use crate::background;
 use crate::genui::UiBlock;
 use crate::llm::ChatMsg;
@@ -26,6 +26,7 @@ pub struct Message {
     pub context: Option<(u32, u32)>,
     pub interrupted: bool,
     pub guarded: bool,
+    pub ask: Option<tools::Approval>,
     pub resumes: u8,
 }
 
@@ -37,7 +38,7 @@ pub struct Chat {
     pub session_id: String,
     pub messages: Vec<Message>,
     pub attachment: Option<(String, String)>,
-    pub create: bool,
+    create: bool,
     backup: Option<(u64, String)>,
     next_id: u64,
     turn: Option<(u64, Turn)>,
@@ -96,6 +97,12 @@ impl Chat {
         crate::llm::context()
             .map(|(_, size)| (used.min(size), size))
             .or_else(|| self.messages.iter().rev().find_map(|m| m.context))
+    }
+
+    pub fn answer(&self, id: u64, answer: Answer) {
+        if let Some((_, turn)) = &self.turn {
+            turn.answer(id, answer);
+        }
     }
 
     pub fn pending(&self) -> bool {
@@ -499,6 +506,7 @@ impl Chat {
         let partial = turn.snapshot().text;
         if let Some(message) = self.messages.iter_mut().find(|m| m.id == reply_id) {
             message.streaming = false;
+            message.ask = None;
             for step in &mut message.steps {
                 if step.status == StepStatus::Running {
                     step.status = StepStatus::Done;
@@ -554,6 +562,7 @@ fn apply(message: &mut Message, progress: Progress, stream: bool) {
     if progress.context.is_some() {
         message.context = progress.context;
     }
+    message.ask = progress.ask;
     let Some(result) = progress.finished else {
         if stream {
             message.body = progress.text;

@@ -30,6 +30,11 @@ Only the latest release on `main` receives security fixes.
   outside your files are blocked for the rest of that reply. Once it has read
   private content, such as a file, contacts or the clipboard, the model can no
   longer search the web in that reply.
+- Commands and files follow the mode you choose: Ask first, Auto edits or Auto
+  run. Replacing a file, commands on a list of risky ones, and any action after
+  a file, attachment or web page was read always ask. The list is a safeguard,
+  not a sandbox: in Auto run, a script or an unusual command can still change or
+  delete your files without asking.
 - The model can only read web pages that you linked or that a search returned.
 - Downloaded model files are checked against their published SHA-256.
 

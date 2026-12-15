@@ -32,6 +32,8 @@ pub struct AppSettings {
     pub use_memory: bool,
     #[serde(default = "enabled")]
     pub use_tools: bool,
+    #[serde(default)]
+    pub access: crate::access::Access,
     #[serde(default = "enabled")]
     pub show_cards: bool,
     #[serde(default)]
@@ -79,6 +81,7 @@ impl Default for AppSettings {
             web_search: false,
             use_memory: true,
             use_tools: true,
+            access: crate::access::Access::Ask,
             show_cards: true,
             thinking: Thinking::Auto,
             thinking_limit: 0,
