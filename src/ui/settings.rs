@@ -62,10 +62,10 @@ fn switch_line(
 }
 
 fn assistant(app: &App, pal: &Pal, kit: &Kit, settings: &AppSettings) -> El {
-    let tools_hint = if app.tools_available() {
+    let tools_hint = if app.tools_built_in() {
         "Let the model use this device when you ask"
     } else {
-        "The active model cannot call tools"
+        "The active model was not made for tools, so it may miss some requests"
     };
     panel(pal)
         .shrink()
@@ -302,7 +302,13 @@ fn permissions(app: &App, pal: &Pal) -> El {
         .child(line(
             pal,
             "Enable all agent tools",
-            "Grant Android access once. Your data stays on this device.",
+            if cfg!(target_os = "windows") {
+                "Windows asks once. Your data stays on this device."
+            } else if MOBILE {
+                "Android asks for each one. Your data stays on this device."
+            } else {
+                "macOS asks for each one. Your data stays on this device."
+            },
             button(
                 pal,
                 "perm-all",
@@ -335,71 +341,16 @@ fn permissions(app: &App, pal: &Pal) -> El {
         });
     }
     let chevron = icon(&icons::NEXT, 18.0).color(pal.muted);
-    let manage = line(
-        pal,
-        "Android app settings",
-        "Change denied permissions there.",
-        chevron,
-    );
-    card.child(divider(pal))
-        .child(
-            pressable(pal, manage, "Android app settings").on_press(|_: &mut App| {
-                tools::open_app_settings();
-            }),
-        )
-}
-
-fn access(app: &App, pal: &Pal, settings: &AppSettings) -> El {
-    let (alerts, blocked) = {
-        let access = app.access.lock();
-        (access.alerts, access.blocked.clone())
-    };
-    let allowed = || chip("Allowed", pal.success, pal.success.alpha(0.14));
-    let mut card = panel(pal).shrink();
-    card = if cfg!(target_os = "macos") {
-        let blocked = blocked.filter(|_| settings.files_asked);
-        let hint = match &blocked {
-            Some(names) if names.is_empty() => {
-                "Orryn can read Desktop, Documents and Downloads when you ask. It never changes them"
-                    .to_string()
-            }
-            Some(names) => format!("macOS is blocking {}", names.join(", ")),
-            None => "macOS asks once each for Desktop, Documents and Downloads".to_string(),
-        };
-        let control = match &blocked {
-            Some(names) if names.is_empty() => allowed(),
-            Some(_) => button(pal, "allow-files", "Open settings", Kind::Primary)
-                .on_press(|app: &mut App, tx: &mut Tx| app.allow_files(tx)),
-            None => button(pal, "allow-files", "Allow", Kind::Primary)
-                .on_press(|app: &mut App, tx: &mut Tx| app.allow_files(tx)),
-        };
-        card.child(line(pal, "Files", hint, control))
+    let title = if MOBILE {
+        "Android app settings"
     } else {
-        card.child(line(
-            pal,
-            "Files",
-            "This system does not ask. Orryn reads your files only when you ask, and never changes them",
-            allowed(),
-        ))
+        "System privacy settings"
     };
-    let control = match alerts {
-        Some(now) if now.is_allowed() => allowed(),
-        Some(rune_notify::Permission::Denied) => {
-            button(pal, "allow-alerts", "Open settings", Kind::Secondary)
-                .on_press(|app: &mut App, tx: &mut Tx| app.allow_alerts(tx))
-        }
-        Some(rune_notify::Permission::Unavailable) => {
-            chip("Not available", pal.secondary, pal.raised)
-        }
-        _ => button(pal, "allow-alerts", "Allow", Kind::Primary)
-            .on_press(|app: &mut App, tx: &mut Tx| app.allow_alerts(tx)),
-    };
-    card.child(line(
-        pal,
-        "Notifications",
-        "Tells you when a reply or a model is ready",
-        control,
-    ))
+    let manage = line(pal, title, "Change denied permissions there.", chevron);
+    card.child(divider(pal))
+        .child(pressable(pal, manage, title).on_press(|_: &mut App| {
+            tools::open_app_settings();
+        }))
 }
 
 fn desktop(app: &App, pal: &Pal, kit: &Kit, settings: &AppSettings) -> El {
@@ -543,15 +494,9 @@ pub fn view(app: &App, pal: &Pal, kit: &Kit, layout: Layout) -> El {
             )),
     );
 
-    if MOBILE {
-        page = page
-            .child(section_title(pal, "Device permissions"))
-            .child(permissions(app, pal));
-    } else {
-        page = page
-            .child(section_title(pal, "Permissions"))
-            .child(access(app, pal, &settings));
-    }
+    page = page
+        .child(section_title(pal, "Device permissions"))
+        .child(permissions(app, pal));
     page = page.child(section_title(pal, "System")).child(system(pal));
     if !MOBILE {
         page = page

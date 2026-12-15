@@ -42,6 +42,37 @@ pub struct Chat {
     turn: Option<(u64, Turn)>,
 }
 
+fn with_files(answer: &str, blocks: &[UiBlock]) -> String {
+    let paths: Vec<&str> = blocks
+        .iter()
+        .filter_map(|block| match block {
+            UiBlock::Files { rows, .. } => Some(rows),
+            _ => None,
+        })
+        .flatten()
+        .map(|(path, _)| path.as_str())
+        .take(5)
+        .collect();
+    let named = |path: &&str| {
+        path.rsplit('/')
+            .next()
+            .is_some_and(|name| answer.contains(name))
+    };
+    if paths.is_empty() || paths.iter().any(named) {
+        answer.to_string()
+    } else {
+        format!("{answer}\n\nFiles shown: {}", paths.join(", "))
+    }
+}
+
+pub fn remembered(state: &crate::state::OrrynState) -> (String, usize) {
+    if !state.settings.use_memory {
+        return (String::new(), 0);
+    }
+    let facts: Vec<&str> = state.memories.iter().map(|m| m.text.as_str()).collect();
+    (facts.join("\n"), facts.len())
+}
+
 impl Chat {
     pub fn restore(state: &SharedState) -> Self {
         let mut chat = Chat::default();
@@ -293,18 +324,11 @@ impl Chat {
     fn request(&self, prompt: String, history: Vec<ChatMsg>, state: &SharedState) -> Request {
         let (web_on, device_tools, memory_context, memory_count) = {
             let g = state.read();
-            let facts: Vec<&str> = if g.settings.use_memory {
-                g.memories.iter().map(|m| m.text.as_str()).collect()
-            } else {
-                Vec::new()
-            };
-            (
-                g.settings.web_search,
-                g.settings.use_tools,
-                facts.join("\n"),
-                facts.len(),
-            )
+            let (facts, count) = remembered(&g);
+            (g.settings.web_search, g.settings.use_tools, facts, count)
         };
+        let ran = prompt.starts_with(tools::RAN);
+        let web_on = web_on && !ran;
         let slash_tool = tools::parse_slash_tool(&prompt);
         let wants_image = web_on && slash_tool.is_none() && web::wants_image(&prompt);
         let image = wants_image.then(|| self.image_subject()).flatten();
@@ -315,13 +339,14 @@ impl Chat {
         };
         let do_web = (web_on
             && web::should_auto_search(&prompt)
-            && !(device_tools && crate::files::wanted(&prompt))
+            && !(device_tools && tools::about_device(&prompt))
             && slash_tool.is_none()
             && image.is_none()
             && links.is_empty())
             || prompt.to_ascii_lowercase().starts_with("/web ");
         let search_query = do_web.then(|| web::contextual_query(&prompt, self.previous_question()));
-        let page = slash_tool.is_none()
+        let page = !ran
+            && slash_tool.is_none()
             && image.is_none()
             && (self.create || page::wanted(&prompt) || self.shows_page() && page::edits(&prompt));
         Request {
@@ -334,6 +359,7 @@ impl Chat {
             links,
             device_tools: device_tools && !page,
             page,
+            ran,
             image,
             attachment: None,
             session: self.session_id.clone(),
@@ -431,7 +457,7 @@ impl Chat {
                     ChatMsg::User(m.body.clone())
                 } else {
                     ChatMsg::Assistant {
-                        content: reasoning::answer(&m.body).to_string(),
+                        content: with_files(reasoning::answer(&m.body), &m.blocks),
                         tool_calls: Vec::new(),
                     }
                 }

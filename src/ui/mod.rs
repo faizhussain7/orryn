@@ -59,6 +59,7 @@ const FONTS: &[&[u8]] = &[
     include_bytes!("../../assets/fonts/Inter-SemiBold.ttf"),
     include_bytes!("../../assets/fonts/Marcellus-Regular.ttf"),
 ];
+type Ran = Arc<Mutex<Option<(String, String)>>>;
 type Picked = Arc<Mutex<Option<(String, Option<String>)>>>;
 
 const MAX_ATTACHMENT: u64 = 200 * 1024;
@@ -164,10 +165,11 @@ pub struct App {
     pub frozen: bool,
     pub update: Updater,
     pub login: Arc<AtomicBool>,
-    pub access: Arc<Mutex<desktop::Access>>,
     splash: Option<Instant>,
     placed: Option<(desktop::Frame, Instant)>,
     picked: Picked,
+    ran: Ran,
+    running: Arc<AtomicBool>,
 }
 
 impl App {
@@ -212,17 +214,18 @@ impl App {
             sheet: None,
             toast: None,
             copied: None,
-            permissions: DevicePerm::ALL.iter().map(|&p| (p, false)).collect(),
+            permissions: DevicePerm::HERE.iter().map(|&p| (p, false)).collect(),
             disk: (0, 0),
             notices: Arc::default(),
             waker: Arc::default(),
             frozen,
             update: Updater::default(),
             login: Arc::default(),
-            access: Arc::default(),
             splash: (!MOBILE && !frozen).then(|| Instant::now() + SPLASH),
             placed: None,
             picked: Picked::default(),
+            ran: Ran::default(),
+            running: Arc::default(),
         };
         if !frozen {
             app.refresh_disk();
@@ -231,7 +234,9 @@ impl App {
             let _ = std::thread::Builder::new()
                 .name("orryn-warmup".into())
                 .spawn(move || {
-                    let _ = crate::llm::build_engine(&state, false, false);
+                    let engine = crate::llm::build_engine(&state, false, false);
+                    let (tools, context) = crate::agent::opening(&state);
+                    engine.warm(&tools, &context);
                 });
         }
         app
@@ -332,14 +337,14 @@ impl App {
                 if MOBILE {
                     self.permissions = tools::check_all_permissions();
                 } else {
-                    self.read_access();
+                    self.background(|| (String::new(), Some(tools::check_all_permissions())));
                 }
             }
             _ => {}
         }
     }
 
-    pub fn tools_available(&self) -> bool {
+    pub fn tools_built_in(&self) -> bool {
         let active = {
             let state = self.state.read();
             state
@@ -516,13 +521,35 @@ impl App {
 
     pub fn grant(&mut self, perm: DevicePerm, tx: &mut Tx) {
         self.say(format!("Requesting {}…", perm.label()), tx);
-        self.background(move || {
-            let ok = tools::request_permission(perm);
-            let verdict = if ok { "allowed" } else { "denied" };
-            (
-                format!("{} {verdict}", perm.label()),
-                Some(tools::check_all_permissions()),
-            )
+        let (notices, wake) = (self.notices.clone(), self.wake());
+        std::thread::spawn(move || {
+            let tell = |message: String| {
+                let permissions = Some(tools::check_all_permissions());
+                notices.lock().push(Notice {
+                    message,
+                    permissions,
+                });
+                wake();
+            };
+            let name = perm.label();
+            let refused = !MOBILE && tools::permission_refused(perm);
+            if tools::request_permission(perm) {
+                tell(format!("{name} allowed"));
+                return;
+            }
+            let asked = perm == DevicePerm::Control;
+            if !asked && !(refused && tools::open_system(perm.key())) {
+                tell(format!("{name} not allowed"));
+                return;
+            }
+            tell(format!("Switch on {name} for Orryn in System Settings"));
+            for _ in 0..90 {
+                std::thread::sleep(Duration::from_secs(1));
+                if tools::check_permission(perm) {
+                    tell(format!("{name} allowed"));
+                    return;
+                }
+            }
         });
     }
 
@@ -535,6 +562,22 @@ impl App {
                 format!("{granted}/{} permissions allowed", all.len()),
                 Some(all),
             )
+        });
+    }
+
+    fn run_command(&mut self, command: String, tx: &mut Tx) {
+        if self.chat.pending() || self.running.swap(true, Ordering::AcqRel) {
+            self.say("Wait for the current task to finish", tx);
+            return;
+        }
+        self.say("Running the command…", tx);
+        let (ran, running, wake) = (self.ran.clone(), self.running.clone(), self.wake());
+        let session = self.chat.session_id.clone();
+        std::thread::spawn(move || {
+            let message = tools::run_command(&command);
+            *ran.lock() = Some((session, message));
+            running.store(false, Ordering::Release);
+            wake();
         });
     }
 
@@ -602,6 +645,10 @@ impl App {
             }
             GenUiAction::GrantPermission(perm) => self.grant(perm, tx),
             GenUiAction::GrantAllPermissions => self.grant_all(tx),
+            GenUiAction::RunCommand(command) => self.run_command(command, tx),
+            GenUiAction::WriteFile { path, text } => {
+                report(self, crate::files::write(&path, &text), tx)
+            }
             GenUiAction::CreateCalendarEvent {
                 title,
                 start_ms,
@@ -742,12 +789,31 @@ impl App {
             changed = true;
         }
 
+        let ran = if self.chat.pending() {
+            None
+        } else {
+            self.ran
+                .lock()
+                .take_if(|(session, _)| *session == self.chat.session_id)
+        };
+        if let Some((_, message)) = ran {
+            self.suggest.stop();
+            self.follow.stop();
+            let wake = self.wake();
+            if self.chat.send(&message, &self.state, wake) {
+                tx.scroll_to_bottom("transcript");
+            }
+            changed = true;
+        }
+
         let notices = std::mem::take(&mut *self.notices.lock());
         for notice in notices {
             if let Some(permissions) = notice.permissions {
                 self.permissions = permissions;
             }
-            self.say(notice.message, tx);
+            if !notice.message.is_empty() {
+                self.say(notice.message, tx);
+            }
             changed = true;
         }
 

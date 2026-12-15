@@ -19,6 +19,11 @@ pub enum NativeAction {
     },
     OpenUrl(String),
     ShareText(String),
+    RunCommand(String),
+    WriteFile {
+        path: String,
+        text: String,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -37,6 +42,11 @@ pub enum GenUiAction {
     ShareText(String),
     GrantPermission(DevicePerm),
     GrantAllPermissions,
+    RunCommand(String),
+    WriteFile {
+        path: String,
+        text: String,
+    },
     CreateCalendarEvent {
         title: String,
         start_ms: i64,
@@ -146,6 +156,10 @@ pub enum UiBlock {
         items: Vec<ChecklistItem>,
     },
     KeyValue {
+        title: String,
+        rows: Vec<(String, String)>,
+    },
+    Files {
         title: String,
         rows: Vec<(String, String)>,
     },

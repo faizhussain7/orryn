@@ -15,7 +15,7 @@ use crate::state::SharedState;
 use crate::tools::{self, ToolCall};
 use crate::web;
 
-const MAX_TOOL_ROUNDS: usize = 5;
+const MAX_TOOL_ROUNDS: usize = 8;
 const PHONE: bool = cfg!(any(target_os = "android", target_os = "ios"));
 const WEB_RESULTS: usize = if PHONE { 4 } else { 5 };
 const WEB_PAGES: usize = if PHONE { 2 } else { 4 };
@@ -86,6 +86,7 @@ pub struct Request {
     pub links: Vec<String>,
     pub device_tools: bool,
     pub page: bool,
+    pub ran: bool,
     pub image: Option<String>,
     pub attachment: Option<(String, String)>,
     pub session: String,
@@ -94,6 +95,17 @@ pub struct Request {
 }
 
 const CHECKPOINT: Duration = Duration::from_secs(2);
+
+pub fn opening(state: &SharedState) -> (Vec<serde_json::Value>, String) {
+    let state = state.read();
+    let tools = if state.settings.use_tools {
+        tools::openai_tool_schemas()
+    } else {
+        Vec::new()
+    };
+    let context = system_prompt(&chat::remembered(&state).0, !tools.is_empty());
+    (tools, context)
+}
 
 pub type Wake = Arc<dyn Fn() + Send + Sync>;
 
@@ -179,12 +191,12 @@ impl Worker {
             links,
             device_tools,
             page,
+            ran,
             image,
             attachment,
             partial,
             ..
         } = request;
-        let context = system_prompt(&memory_context);
         let think = self.state.read().settings.thinking.wanted(
             &prompt,
             page && crate::page::wanted(&prompt),
@@ -283,15 +295,12 @@ impl Worker {
         let engine = llm::build_engine(&self.state, think, page);
         let load_ms = load_start.elapsed().as_millis() as u64;
         let label = engine.label().to_string();
-        let schemas = if device_tools
-            && engine.supports_tools()
-            && !untrusted
-            && tools::wants_device(&prompt)
-        {
+        let schemas = if device_tools && engine.supports_tools() && !untrusted {
             tools::openai_tool_schemas()
         } else {
             Vec::new()
         };
+        let context = system_prompt(&memory_context, !schemas.is_empty());
         self.publish(|p| {
             p.step(StepKind::Model, |s| {
                 s.label = "Model ready".into();
@@ -322,7 +331,10 @@ impl Worker {
         let mut fallbacks: Vec<String> = Vec::new();
         let mut seen_calls: HashSet<String> = HashSet::new();
         let mut force_synthesis = false;
-        let mut opened_files = false;
+        let mut read_contents = ran;
+        let shown = messages
+            .iter()
+            .any(|m| matches!(m, ChatMsg::User(text) if text.starts_with(tools::RAN)));
         let mut truncated = false;
 
         for round in 0..MAX_TOOL_ROUNDS {
@@ -437,7 +449,8 @@ impl Worker {
             let had_calls = !requested.is_empty();
             let calls: Vec<_> = requested
                 .into_iter()
-                .filter(|(_, call)| !opened_files || call.reads_files())
+                .filter(|(_, call)| !read_contents || call.safe_after_contents())
+                .filter(|(_, call)| !shown || !matches!(call, ToolCall::OpenMaps { .. }))
                 .filter(|(_, call)| seen_calls.insert(format!("{call:?}")))
                 .collect();
 
@@ -461,7 +474,7 @@ impl Worker {
                     break;
                 }
                 let out = self.run_tool_step(&call, Some("On-device tool"), false);
-                opened_files |= call.reads_files();
+                read_contents |= call.reads_contents();
                 let payload = if !out.llm_context.is_empty() {
                     out.llm_context
                 } else if !out.fallback_reply.is_empty() {
@@ -833,12 +846,18 @@ fn social_network(prompt: &str) -> Option<&'static str> {
     .find_map(|(name, cues)| mentions_any(prompt, &cues).then_some(name))
 }
 
-fn system_prompt(memories: &str) -> String {
-    if memories.trim().is_empty() {
-        String::new()
-    } else {
-        format!("What the user told you about themselves:\n{memories}")
+fn system_prompt(memories: &str, tools: bool) -> String {
+    let mut context = String::new();
+    if tools {
+        context.push_str(tools::GUIDE);
     }
+    if !memories.trim().is_empty() {
+        append(
+            &mut context,
+            &format!("What the user told you about themselves:\n{memories}"),
+        );
+    }
+    context
 }
 
 fn append(context: &mut String, more: &str) {
