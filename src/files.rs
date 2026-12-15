@@ -55,12 +55,12 @@ pub struct Text {
 }
 
 #[cfg(any(target_os = "android", target_os = "ios"))]
-fn home() -> Option<PathBuf> {
+pub fn home() -> Option<PathBuf> {
     Some(PathBuf::from("/storage/emulated/0"))
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-fn home() -> Option<PathBuf> {
+pub fn home() -> Option<PathBuf> {
     dirs::home_dir()
 }
 
@@ -105,14 +105,37 @@ fn resolve(root: &Path, asked: &str) -> Result<PathBuf, String> {
                 .join(asked[9..].trim_start_matches('/'));
         }
     }
-    let path = path.canonicalize().map_err(|_| {
-        format!("\"{asked}\" was not found, or the system does not let Orryn open it")
-    })?;
+    let path = path
+        .canonicalize()
+        .or_else(|_| named(root, asked))
+        .map_err(|_| {
+            format!("\"{asked}\" was not found, or the system does not let Orryn open it")
+        })?;
     if allowed(root, &path) {
         Ok(path)
     } else {
         Err("That location is private, so Orryn does not open it".into())
     }
+}
+
+fn named(root: &Path, asked: &str) -> std::io::Result<PathBuf> {
+    let name = asked.rsplit(['/', '\\']).next().unwrap_or(asked);
+    let missing = || std::io::Error::from(std::io::ErrorKind::NotFound);
+    if name.trim().is_empty() {
+        return Err(missing());
+    }
+    let found = find(name).map_err(|_| missing())?;
+    let exact = found.iter().find(|hit| {
+        hit.path
+            .rsplit('/')
+            .next()
+            .is_some_and(|last| last.to_lowercase() == name.to_lowercase())
+    });
+    let hit = match (exact, &found[..]) {
+        (Some(hit), _) | (None, [hit]) => hit,
+        _ => return Err(missing()),
+    };
+    root.join(&hit.path).canonicalize()
 }
 
 fn entry(root: &Path, item: &std::fs::DirEntry) -> Option<Entry> {
@@ -197,12 +220,23 @@ pub fn read(asked: &str) -> Result<Text, String> {
     if !meta.is_file() {
         return Err("That is a folder. List it instead".into());
     }
+    if let Some(found) = crate::documents::text(&path, READ_CHARS) {
+        let (body, cut) = found?;
+        return Ok(Text {
+            path: shown(&root, &path),
+            cut,
+            body,
+        });
+    }
     let mut bytes = Vec::new();
     std::fs::File::open(&path)
         .and_then(|file| file.take(READ_BYTES).read_to_end(&mut bytes))
         .map_err(|e| format!("Could not read that file: {e}"))?;
-    if bytes.contains(&0) || bytes.starts_with(b"%PDF") {
-        return Err("Only plain text files can be read, and this is another kind of file".into());
+    if bytes.contains(&0) {
+        return Err(
+            "This kind of file has no text to read. Text, PDF, Word, Excel and PowerPoint files can be read"
+                .into(),
+        );
     }
     let text = String::from_utf8_lossy(&bytes);
     let body: String = text.chars().take(READ_CHARS).collect();
@@ -211,6 +245,69 @@ pub fn read(asked: &str) -> Result<Text, String> {
         cut: body.len() < text.len() || meta.len() > READ_BYTES,
         body,
     })
+}
+
+fn writable(asked: &str) -> Result<(PathBuf, String), String> {
+    let root = root()?;
+    let asked = asked.trim().trim_matches('"').replace('\\', "/");
+    let (folder, name) = asked.rsplit_once('/').unwrap_or(("", &asked));
+    let folder = resolve(&root, folder)?;
+    let bad = |c: char| c.is_control() || ":*?\"<>|".contains(c);
+    if name.is_empty() || name.contains(bad) || private(name) || !folder.is_dir() {
+        return Err(format!("\"{asked}\" is not a place Orryn can save to"));
+    }
+    let path = folder.join(name);
+    match std::fs::symlink_metadata(&path) {
+        Ok(meta) if !meta.is_file() => Err(format!("\"{asked}\" is not a file")),
+        _ => {
+            let shown = shown(&root, &path);
+            Ok((path, shown))
+        }
+    }
+}
+
+pub fn target(asked: &str) -> Result<(String, bool), String> {
+    writable(asked).map(|(path, shown)| (shown, path.exists()))
+}
+
+pub fn write(asked: &str, text: &str) -> Result<String, String> {
+    let (path, shown) = writable(asked)?;
+    std::fs::write(path, text).map_err(|e| format!("Could not save that file: {e}"))?;
+    Ok(format!("Saved {shown}"))
+}
+
+pub fn open(asked: &str) -> Result<String, String> {
+    const KINDS: &[&str] = &[
+        "pdf", "txt", "md", "csv", "rtf", "doc", "docx", "odt", "pages", "xls", "xlsx", "ods",
+        "numbers", "ppt", "pptx", "odp", "key", "epub", "png", "jpg", "jpeg", "gif", "webp",
+        "heic", "bmp", "tif", "tiff", "mp3", "m4a", "wav", "flac", "aac", "ogg", "mp4", "mov",
+        "m4v", "mkv", "avi", "webm",
+    ];
+    let path = resolve(&root()?, asked)?;
+    let kind = path
+        .extension()
+        .map(|end| end.to_string_lossy().to_lowercase());
+    let safe = match kind {
+        Some(kind) => path.is_file() && KINDS.contains(&kind.as_str()),
+        None => path.is_dir() && !cfg!(target_os = "android"),
+    };
+    if !safe {
+        return Err(
+            "Orryn opens documents, pictures, sound, video and folders. This is something else"
+                .into(),
+        );
+    }
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    if !crate::platform::intents::open_file(&path.to_string_lossy()) {
+        return Err("No app on this phone can open that file".into());
+    }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    open::that_detached(&path).map_err(|e| format!("Could not open that file: {e}"))?;
+    Ok(path
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned())
 }
 
 pub fn wanted(prompt: &str) -> bool {
