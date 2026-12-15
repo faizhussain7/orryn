@@ -142,6 +142,8 @@ pub struct SavedMessage {
     pub context: Option<(u32, u32)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unfinished: Option<u8>,
+    #[serde(default)]
+    pub guarded: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

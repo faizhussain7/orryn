@@ -225,6 +225,105 @@ pub fn split(body: &str) -> Vec<Part> {
     parts
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LiveLink {
+    pub title: String,
+    pub url: String,
+    pub map: bool,
+}
+
+const LIVE_PAGES: usize = 2;
+
+fn is_map(url: &str) -> bool {
+    let rest = url.strip_prefix("https://").unwrap_or_default();
+    let rest = rest.strip_prefix("www.").unwrap_or(rest);
+    [
+        "google.com/maps",
+        "maps.google.com/",
+        "maps.app.goo.gl/",
+        "maps.apple.com/",
+        "openstreetmap.org/",
+        "bing.com/maps",
+    ]
+    .iter()
+    .any(|start| rest.starts_with(start))
+}
+
+fn markdown_link(text: &str) -> Option<(&str, &str)> {
+    let (title, rest) = text.strip_prefix('[')?.split_once("](")?;
+    Some((title, rest.split_once(')')?.0))
+}
+
+pub fn live_links(answer: &str) -> Vec<LiveLink> {
+    let mut found: Vec<LiveLink> = Vec::new();
+    let mut code = false;
+    for line in answer.lines() {
+        let line = line.trim();
+        if line.starts_with("```") {
+            code = !code;
+        }
+        if code || line.starts_with("Sources:") {
+            continue;
+        }
+        let bare = line.trim_matches(['<', '>', '*']);
+        let alone = match markdown_link(bare) {
+            Some((title, url)) if bare.ends_with(')') && bare.matches("](").count() == 1 => {
+                Some((title, url))
+            }
+            _ if bare.starts_with("https://") && !bare.contains(char::is_whitespace) => {
+                Some(("", bare))
+            }
+            _ => None,
+        };
+        let mut links: Vec<(&str, &str, bool)> = alone
+            .into_iter()
+            .map(|(title, url)| (title, url, true))
+            .collect();
+        if links.is_empty() {
+            links = line
+                .match_indices("https://")
+                .map(|(at, _)| {
+                    let end = line[at..]
+                        .find(|c: char| c.is_whitespace() || ")>]\"`".contains(c))
+                        .map_or(line.len(), |end| at + end);
+                    ("", line[at..end].trim_end_matches(['.', ',', ';']), false)
+                })
+                .collect();
+        }
+        for (title, url, alone) in links {
+            let map = is_map(url);
+            let full = if map {
+                found.iter().any(|link| link.map)
+            } else {
+                !alone || found.iter().filter(|link| !link.map).count() >= LIVE_PAGES
+            };
+            if full
+                || !url.starts_with("https://")
+                || !crate::reader::is_public(url)
+                || invented(url)
+                || found.iter().any(|link| link.url == url)
+            {
+                continue;
+            }
+            let host = url["https://".len()..]
+                .split(['/', '?', '#'])
+                .next()
+                .unwrap_or_default();
+            let named = title.chars().any(char::is_alphabetic) && !title.starts_with("http");
+            found.push(LiveLink {
+                title: match (named, map) {
+                    (true, _) => title.to_string(),
+                    (false, true) => "Map".to_string(),
+                    (false, false) => host.trim_start_matches("www.").to_string(),
+                },
+                url: url.to_string(),
+                map,
+            });
+        }
+    }
+    found
+}
+
 pub fn places_pictures(body: &str, count: usize) -> bool {
     fn any(nodes: &[Node], count: usize) -> bool {
         nodes.iter().any(|node| {
@@ -797,6 +896,20 @@ mod tests {
             panic!("no surface");
         };
         assert!(nodes[0].children.is_empty());
+    }
+
+    #[test]
+    fn maps_and_lone_links_open_in_the_chat() {
+        let map = "https://www.google.com/maps/search/?api=1&query=Riyadh";
+        let links = live_links(&format!(
+            "Here it is:\n{map}\n\nSee [docs](https://a.com) too."
+        ));
+        assert_eq!(links.len(), 1);
+        assert!(links[0].map && links[0].url == map);
+        let links = live_links("[Guide](https://rust-lang.org/learn)\nSources: https://b.com");
+        assert_eq!(links.len(), 1);
+        assert_eq!((links[0].title.as_str(), links[0].map), ("Guide", false));
+        assert!(live_links("```\nhttps://rust-lang.org\n```").is_empty());
     }
 
     #[test]

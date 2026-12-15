@@ -90,7 +90,7 @@ fn assistant(app: &App, pal: &Pal, kit: &Kit, settings: &AppSettings) -> El {
             pal,
             kit,
             "Web search",
-            "Questions may be sent to the internet",
+            "The model searches when it needs to, and links can open live in the chat",
             settings.web_search,
             |s| s.web_search = !s.web_search,
         ))
@@ -105,7 +105,7 @@ fn assistant(app: &App, pal: &Pal, kit: &Kit, settings: &AppSettings) -> El {
         .child(choice(
             pal,
             "Thinking",
-            "Auto thinks only for harder questions, code, files and pages",
+            "Auto thinks when a request needs more than a quick answer",
             &[("Auto", 0), ("Always", 1), ("Never", 2)],
             settings.thinking as u64,
             |s, value| {

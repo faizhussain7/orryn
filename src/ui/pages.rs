@@ -14,7 +14,7 @@ use super::{App, Tab, icons};
 use crate::chat::{Chat, Message};
 use crate::page;
 use crate::reasoning;
-use crate::surface::{Part, split};
+use crate::surface::{LiveLink, Part, live_links, split};
 
 pub const INLINE: bool = cfg!(any(target_os = "macos", target_os = "windows"));
 
@@ -60,6 +60,7 @@ struct Page {
     message: u64,
     html: String,
     document: Arc<Mutex<String>>,
+    link: bool,
     draft: bool,
     fresh: bool,
     failed: bool,
@@ -74,6 +75,8 @@ struct Wanted {
     message: u64,
     html: String,
     streaming: bool,
+    link: bool,
+    auto: bool,
 }
 
 #[derive(Default)]
@@ -106,9 +109,9 @@ impl Pages {
         self.live.iter().find(|page| page.key == key)
     }
 
-    fn arrange(&mut self, chat: &Chat, dark: bool) -> bool {
+    fn arrange(&mut self, chat: &Chat, dark: bool, web: bool) -> bool {
         let mut hasher = DefaultHasher::new();
-        (&chat.session_id, dark, &self.opened).hash(&mut hasher);
+        (&chat.session_id, dark, web, &self.opened).hash(&mut hasher);
         for message in &chat.messages {
             (message.id, message.body.len(), message.streaming).hash(&mut hasher);
         }
@@ -117,13 +120,15 @@ impl Pages {
             return false;
         }
         self.seen = seen;
-        let all = wanted(chat);
+        let all = wanted(chat, web);
         self.visible = !all.is_empty();
         let recent = all.len().saturating_sub(LIVE);
         let shown: Vec<Wanted> = all
             .into_iter()
             .enumerate()
-            .filter(|(index, page)| *index >= recent || self.opened.contains(&page.key))
+            .filter(|(index, page)| {
+                page.auto && *index >= recent || self.opened.contains(&page.key)
+            })
             .map(|(_, page)| page)
             .collect();
         self.live
@@ -139,6 +144,7 @@ impl Pages {
                         key: want.key.clone(),
                         message: want.message,
                         html: String::new(),
+                        link: want.link,
                         document: Arc::default(),
                         draft: false,
                         fresh: false,
@@ -152,7 +158,9 @@ impl Pages {
                 }
             };
             let page = &mut self.live[at];
-            if want.streaming {
+            if want.link {
+                page.html = want.html;
+            } else if want.streaming {
                 if !page.draft {
                     page.draft = true;
                     page.fresh = true;
@@ -196,6 +204,7 @@ impl Pages {
                 &page.slot,
                 &mut self.context,
                 page.document.clone(),
+                page.link.then(|| page.html.clone()),
                 page.size,
                 move |message| {
                     events.lock().push((key.clone(), message));
@@ -226,10 +235,26 @@ fn page_key(session: &str, message: u64, index: usize) -> String {
     format!("msg-{session}-{message}-page{index}")
 }
 
-fn wanted(chat: &Chat) -> Vec<Wanted> {
+fn link_key(session: &str, message: u64, index: usize) -> String {
+    format!("msg-{session}-{message}-link{index}")
+}
+
+fn wanted(chat: &Chat, web: bool) -> Vec<Wanted> {
     let mut all = Vec::new();
     for message in chat.messages.iter().filter(|m| !m.user) {
         let answer = reasoning::answer(&message.body);
+        if !message.streaming {
+            for (index, link) in live_links(answer).into_iter().enumerate() {
+                all.push(Wanted {
+                    key: link_key(&chat.session_id, message.id, index),
+                    message: message.id,
+                    html: link.url,
+                    streaming: false,
+                    link: true,
+                    auto: web && !message.guarded,
+                });
+            }
+        }
         if !answer.contains('<') {
             continue;
         }
@@ -240,6 +265,8 @@ fn wanted(chat: &Chat) -> Vec<Wanted> {
                     message: message.id,
                     html,
                     streaming: message.streaming,
+                    link: false,
+                    auto: true,
                 });
             }
         }
@@ -258,8 +285,12 @@ impl App {
         if INLINE && self.tab == Tab::Chat {
             let (dark, wake) = (self.dark(), self.wake());
             let mut pages = std::mem::take(&mut self.pages);
-            if self.state.read().settings.show_cards {
-                changed |= pages.arrange(&self.chat, dark);
+            let (cards, web) = {
+                let state = self.state.read();
+                (state.settings.show_cards, state.settings.web_search)
+            };
+            if cards {
+                changed |= pages.arrange(&self.chat, dark, web);
                 changed |= pages.open(&wake, tx);
             } else if !pages.live.is_empty() {
                 pages.live.clear();
@@ -322,14 +353,18 @@ impl App {
         }
     }
 
+    fn keep_open(&mut self, key: &str, tx: &mut Tx) {
+        self.pages.opened.retain(|opened| opened != key);
+        self.pages.opened.push(key.to_string());
+        if self.pages.opened.len() > OPENED {
+            self.pages.opened.remove(0);
+        }
+        tx.request_poll();
+    }
+
     fn show_page(&mut self, key: &str, html: &str, tx: &mut Tx) {
         if INLINE {
-            self.pages.opened.retain(|opened| opened != key);
-            self.pages.opened.push(key.to_string());
-            if self.pages.opened.len() > OPENED {
-                self.pages.opened.remove(0);
-            }
-            tx.request_poll();
+            self.keep_open(key, tx);
             return;
         }
         self.pages.errors.remove(key);
@@ -348,6 +383,98 @@ fn toggle(set: &mut HashSet<String>, key: &str) {
     if !set.remove(key) {
         set.insert(key.to_string());
     }
+}
+
+fn frame(app: &App, page: &Page, title: &str, width: f32, height: f32) -> El {
+    let covered = app.menu.is_some()
+        || app.chat_menu.is_some()
+        || app.sheet.is_some()
+        || app.viewer.is_some()
+        || app.dropping
+        || app.splash.is_some();
+    let mut frame = el()
+        .key(format!("{}-view", page.key))
+        .w(width - 2.0)
+        .h(height)
+        .shrink()
+        .label(title.to_string());
+    if !covered {
+        frame = frame.native_view(&page.slot);
+    }
+    if cfg!(target_os = "windows") {
+        let at = page.key.clone();
+        frame = frame.on_layout_tx(move |app: &mut App, [_, _, width, height], tx| {
+            let Some(page) = app.pages.live.iter_mut().find(|page| page.key == at) else {
+                return;
+            };
+            if page.size == [width, height] {
+                tx.live_only();
+                return;
+            }
+            page.size = [width, height];
+            if let Some(web) = &page.web {
+                web.resize(page.size);
+            }
+        });
+    }
+    frame
+}
+
+pub fn link(
+    app: &App,
+    pal: &Pal,
+    message: &Message,
+    index: usize,
+    link: &LiveLink,
+    width: f32,
+) -> El {
+    let key = link_key(&app.chat.session_id, message.id, index);
+    let live = app.pages.find(&key).filter(|page| !page.failed);
+    let failed = live.is_none() && app.pages.find(&key).is_some();
+    let url = link.url.clone();
+    let mut head = row()
+        .w_full()
+        .min_h(46.0)
+        .pl(14.0)
+        .pr(8.0)
+        .py(6.0)
+        .gap(8.0)
+        .center_y()
+        .shrink()
+        .child(icon(&icons::WEB, 15.0).color(pal.accent).shrink())
+        .child(
+            strong(link.title.clone(), 13.0, pal.text)
+                .truncate()
+                .grow(1.0)
+                .min_w(0.0),
+        );
+    if INLINE && !failed && live.is_none() {
+        let at = key.clone();
+        head = head.child(
+            pill(pal, format!("{key}-show"), "Show here", true)
+                .on_press(move |app: &mut App, tx: &mut Tx| app.keep_open(&at, tx)),
+        );
+    }
+    head = head.child(
+        pill(pal, format!("{key}-open"), "Open", !INLINE || failed).on_press(
+            move |app: &mut App, tx: &mut Tx| {
+                app.card_action(crate::genui::GenUiAction::OpenUrl(url.clone()), tx)
+            },
+        ),
+    );
+    let mut card = col()
+        .key(key)
+        .w_full()
+        .shrink()
+        .radius(18.0)
+        .clip_rounded(18.0)
+        .fill(pal.card)
+        .border(1.0, pal.border)
+        .child(head);
+    if let Some(page) = live {
+        card = card.child(frame(app, page, &link.title, width, START_HEIGHT));
+    }
+    card
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -421,12 +548,6 @@ pub fn view(
         }
     }
 
-    let covered = app.menu.is_some()
-        || app.chat_menu.is_some()
-        || app.sheet.is_some()
-        || app.viewer.is_some()
-        || app.dropping
-        || app.splash.is_some();
     let body = if code {
         col()
             .w_full()
@@ -439,32 +560,7 @@ pub fn view(
         } else {
             HEIGHT
         };
-        let mut frame = el()
-            .key(format!("{key}-view"))
-            .w(width - 2.0)
-            .h(page.height.min(limit))
-            .shrink()
-            .label(title.clone());
-        if !covered {
-            frame = frame.native_view(&page.slot);
-        }
-        if cfg!(target_os = "windows") {
-            let at = key.clone();
-            frame = frame.on_layout_tx(move |app: &mut App, [_, _, width, height], tx| {
-                let Some(page) = app.pages.live.iter_mut().find(|page| page.key == at) else {
-                    return;
-                };
-                if page.size == [width, height] {
-                    tx.live_only();
-                    return;
-                }
-                page.size = [width, height];
-                if let Some(web) = &page.web {
-                    web.resize(page.size);
-                }
-            });
-        }
-        frame
+        frame(app, page, &title, width, page.height.min(limit))
     } else if message.streaming {
         let lines = html.lines().count();
         row().w_full().px(14.0).pb(14.0).child(label(
@@ -580,44 +676,55 @@ mod host {
             slot: &NativeView,
             context: &mut Context,
             document: Arc<Mutex<String>>,
+            link: Option<String>,
             size: [f32; 2],
             heard: impl Fn(String) + 'static,
         ) -> Option<Self> {
             let context = context.0.get_or_insert_with(|| {
                 WebContext::new(Some(crate::paths::data_dir().join("pages")))
             });
-            WebViewBuilder::new_with_web_context(context)
+            let view = WebViewBuilder::new_with_web_context(context)
                 .with_incognito(true)
                 .with_bounds(bounds(size))
                 .with_focused(false)
                 .with_accept_first_mouse(true)
-                .with_custom_protocol(SCHEME.into(), move |_, request| {
-                    let found = matches!(request.uri().path(), "/" | "");
-                    let body = if found {
-                        document.lock().clone().into_bytes()
-                    } else {
-                        Vec::new()
-                    };
-                    Response::builder()
-                        .status(if found {
-                            StatusCode::OK
-                        } else {
-                            StatusCode::NOT_FOUND
-                        })
-                        .header("Content-Type", "text/html; charset=utf-8")
-                        .header("Content-Security-Policy", crate::page::POLICY)
-                        .header("Cache-Control", "no-store")
-                        .body(Cow::Owned(body))
-                        .unwrap_or_default()
-                })
-                .with_navigation_handler(|url| ours(&url))
                 .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
-                .with_download_started_handler(|_, _| false)
-                .with_ipc_handler(move |request| heard(request.into_body()))
-                .with_url(format!("{SCHEME}://localhost/"))
-                .build_as_child(slot)
-                .ok()
-                .map(Self)
+                .with_download_started_handler(|_, _| false);
+            if let Some(link) = link {
+                return view
+                    .with_navigation_handler(|url| {
+                        url.starts_with("https://") || url.starts_with("about:")
+                    })
+                    .with_url(link)
+                    .build_as_child(slot)
+                    .ok()
+                    .map(Self);
+            }
+            view.with_custom_protocol(SCHEME.into(), move |_, request| {
+                let found = matches!(request.uri().path(), "/" | "");
+                let body = if found {
+                    document.lock().clone().into_bytes()
+                } else {
+                    Vec::new()
+                };
+                Response::builder()
+                    .status(if found {
+                        StatusCode::OK
+                    } else {
+                        StatusCode::NOT_FOUND
+                    })
+                    .header("Content-Type", "text/html; charset=utf-8")
+                    .header("Content-Security-Policy", crate::page::POLICY)
+                    .header("Cache-Control", "no-store")
+                    .body(Cow::Owned(body))
+                    .unwrap_or_default()
+            })
+            .with_navigation_handler(|url| ours(&url))
+            .with_ipc_handler(move |request| heard(request.into_body()))
+            .with_url(format!("{SCHEME}://localhost/"))
+            .build_as_child(slot)
+            .ok()
+            .map(Self)
         }
 
         pub fn reload(&self) {
@@ -655,6 +762,7 @@ mod host {
             _: &NativeView,
             _: &mut Context,
             _: Arc<Mutex<String>>,
+            _: Option<String>,
             _: [f32; 2],
             _: impl Fn(String) + 'static,
         ) -> Option<Self> {

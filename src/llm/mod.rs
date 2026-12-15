@@ -83,17 +83,20 @@ pub fn unload_cached_model(path: Option<&std::path::Path>) {
     }
 }
 
-pub fn build_engine(state: &SharedState, think: bool, page: bool) -> Box<dyn InferenceEngine> {
+pub fn build_engine(
+    state: &SharedState,
+    think: Option<usize>,
+    page: bool,
+) -> Box<dyn InferenceEngine> {
     engine(state, think, page)
 }
 
 pub fn build_quiet_engine(state: &SharedState) -> Box<dyn InferenceEngine> {
-    engine(state, false, false)
+    engine(state, None, false)
 }
 
-fn engine(state: &SharedState, think: bool, page: bool) -> Box<dyn InferenceEngine> {
+fn engine(state: &SharedState, think: Option<usize>, page: bool) -> Box<dyn InferenceEngine> {
     let guard = state.read();
-    let budget = guard.settings.thinking_limit;
     let active = guard.settings.active_model.clone();
     let info = active.as_ref().and_then(|id| guard.find_model(id));
     let ready = active
@@ -126,7 +129,8 @@ fn engine(state: &SharedState, think: bool, page: bool) -> Box<dyn InferenceEngi
 
     #[cfg(feature = "llm")]
     {
-        match llama::LlamaEngine::load(&path, &info.name, think, page, budget) {
+        match llama::LlamaEngine::load(&path, &info.name, think.is_some(), page, think.unwrap_or(0))
+        {
             Ok(engine) => return Box::new(engine),
             Err(err) => {
                 return Box::new(EchoEngine::download_only(&info.name, &err));
@@ -136,7 +140,7 @@ fn engine(state: &SharedState, think: bool, page: bool) -> Box<dyn InferenceEngi
 
     #[cfg(not(feature = "llm"))]
     {
-        let _ = (path, think, page, budget);
+        let _ = (path, think, page);
         Box::new(EchoEngine::download_only(
             &info.name,
             "Model file is on disk, but this build was compiled without the `llm` feature.",

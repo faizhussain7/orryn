@@ -190,3 +190,19 @@ pub enum UiBlock {
         notes: Option<String>,
     },
 }
+
+impl UiBlock {
+    pub fn is_evidence(&self) -> bool {
+        matches!(
+            self,
+            Self::Metrics { .. }
+                | Self::Chart { .. }
+                | Self::Table { .. }
+                | Self::Timeline { .. }
+                | Self::Progress { .. }
+                | Self::Checklist { .. }
+                | Self::KeyValue { .. }
+                | Self::Files { .. }
+        )
+    }
+}
