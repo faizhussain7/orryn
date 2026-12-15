@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use crate::agent::{AgentStep, Answer, Progress, Request, StepKind, StepStatus, Turn, Wake};
 use crate::background;
 use crate::genui::UiBlock;
@@ -22,12 +24,24 @@ pub struct Message {
     pub steps: Vec<AgentStep>,
     pub steps_open: bool,
     pub thought_open: bool,
+    pub opened: HashSet<usize>,
     pub blocks: Vec<UiBlock>,
     pub context: Option<(u32, u32)>,
     pub interrupted: bool,
     pub guarded: bool,
     pub ask: Option<tools::Approval>,
     pub resumes: u8,
+}
+
+impl Message {
+    pub fn worked(&self) -> bool {
+        self.steps.iter().any(AgentStep::work)
+    }
+}
+
+fn settled(mut steps: Vec<AgentStep>) -> Vec<AgentStep> {
+    steps.retain(|step| step.status != StepStatus::Running);
+    steps
 }
 
 pub const INTERRUPTED: &str =
@@ -136,6 +150,7 @@ impl Chat {
                 model_tag: m.model_tag,
                 speed_tag: m.speed_tag,
                 blocks: restore_pictures(m.blocks),
+                steps: settled(m.steps),
                 context: m.context,
                 guarded: m.guarded,
                 ..Message::default()
@@ -204,11 +219,14 @@ impl Chat {
         reply.streaming = true;
         reply.interrupted = false;
         reply.resumes = reply.resumes.saturating_add(1);
-        reply.steps = vec![AgentStep::running(
+        reply.steps = settled(std::mem::take(&mut reply.steps));
+        reply.steps.retain(AgentStep::work);
+        request.steps.clone_from(&reply.steps);
+        reply.steps.push(AgentStep::running(
             StepKind::Model,
             "Continuing the reply…",
             reply.model_tag.clone(),
-        )];
+        ));
         let reply_id = reply.id;
         self.messages.push(reply);
         self.persist(state);
@@ -268,6 +286,7 @@ impl Chat {
                 model_tag: m.model_tag.clone(),
                 speed_tag: m.speed_tag.clone(),
                 blocks: m.blocks.clone(),
+                steps: m.steps.clone(),
                 context: m.context,
                 guarded: m.guarded,
                 unfinished: (m.streaming || m.interrupted).then_some(m.resumes),
@@ -380,6 +399,7 @@ impl Chat {
             session: self.session_id.clone(),
             reply: 0,
             partial: String::new(),
+            steps: Vec::new(),
         }
     }
 
@@ -572,7 +592,7 @@ fn apply(message: &mut Message, progress: Progress, stream: bool) {
         return;
     };
     message.streaming = false;
-    message.steps_open |= progress.bare;
+    message.steps_open |= progress.bare && !message.worked();
     message.guarded |= progress.guarded;
     let text = progress.text;
     match result {
@@ -605,6 +625,7 @@ pub fn checkpoint(state: &SharedState, session: &str, id: u64, progress: Progres
         let mut message = Message {
             body: saved.body.clone(),
             blocks: saved.blocks.clone(),
+            steps: saved.steps.clone(),
             context: saved.context,
             guarded: saved.guarded,
             model_tag: saved.model_tag.clone(),
@@ -621,6 +642,7 @@ pub fn checkpoint(state: &SharedState, session: &str, id: u64, progress: Progres
         }
         saved.body = message.body;
         saved.blocks = message.blocks;
+        saved.steps = message.steps;
         saved.context = message.context;
         saved.guarded = message.guarded;
         saved.model_tag = message.model_tag;

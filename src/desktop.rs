@@ -107,6 +107,9 @@ pub fn run() {
         item("Command Palette", "View", "mod+k", |app, tx| {
             app.open_palette(tx)
         }),
+        item("Toggle Sidebar", "View", "mod+b", |app, tx| {
+            app.toggle_sidebar(tx)
+        }),
         item("Chat", "View", "mod+1", |app, tx| app.go(Tab::Chat, tx)),
         item("Models", "View", "mod+2", |app, tx| app.go(Tab::Models, tx)),
         item("Memory Vault", "View", "mod+3", |app, tx| {

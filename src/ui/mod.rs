@@ -47,6 +47,7 @@ const MOBILE: bool = cfg!(any(target_os = "android", target_os = "ios"));
 const TOAST: Duration = Duration::from_millis(1900);
 const SPLASH: Duration = Duration::from_millis(1200);
 const SIDEBAR_W: f32 = 244.0;
+const SLIM_W: f32 = 64.0;
 const WIDE_AT: f32 = 760.0;
 const COLUMN: f32 = 760.0;
 const TOP_BAR: f32 = 56.0;
@@ -876,6 +877,10 @@ impl App {
                 self.open_palette(tx);
                 true
             }
+            Key::Command('b') if !MOBILE => {
+                self.toggle_sidebar(tx);
+                true
+            }
             Key::Command('n') => {
                 self.new_chat(tx);
                 true
@@ -956,7 +961,8 @@ fn view(app: &App, cx: &mut Cx<App>) -> El {
     let wide = width >= WIDE_AT && height >= SHORT;
     let rail = !wide && width > height && width >= 560.0;
     let nav_w = if wide {
-        SIDEBAR_W + 8.0
+        let slim = app.state.read().settings.slim_sidebar;
+        (if slim { SLIM_W } else { SIDEBAR_W }) + 8.0
     } else if rail {
         RAIL_W
     } else {
@@ -1063,9 +1069,11 @@ fn view(app: &App, cx: &mut Cx<App>) -> El {
             .pl(left)
             .pr(right)
             .pb(bottom.max(keyboard))
-            .child(sidebar(app, &pal))
+            .child(sidebar(app, &pal, &kit))
             .child(
                 col()
+                    .key("stage")
+                    .motion(kit.motion.disclosure)
                     .grow(1.0)
                     .min_w(0.0)
                     .h_full()
@@ -1074,6 +1082,8 @@ fn view(app: &App, cx: &mut Cx<App>) -> El {
                     .pr(8.0)
                     .child(
                         col()
+                            .key("stage-card")
+                            .motion(kit.motion.disclosure)
                             .w_full()
                             .h_full()
                             .radius(22.0)
@@ -1225,8 +1235,12 @@ fn engine_chip(app: &App, pal: &Pal) -> El {
         .child(icon(&icons::DOWN, 12.0).color(pal.muted))
 }
 
-fn sidebar(app: &App, pal: &Pal) -> El {
+fn sidebar(app: &App, pal: &Pal, kit: &rune_kit::Kit) -> El {
     const ROW: f32 = 40.0;
+    let slim = app.state.read().settings.slim_sidebar;
+    let width = if slim { SLIM_W } else { SIDEBAR_W };
+    let spring = kit.motion.disclosure;
+    let fade = || Transition::offset(-10.0, 0.0).combined(Transition::opacity());
     let current = Tab::ALL.iter().position(|t| *t == app.tab).unwrap_or(0);
     let mut nav = col()
         .w_full()
@@ -1235,35 +1249,47 @@ fn sidebar(app: &App, pal: &Pal) -> El {
         .child(
             el().key("nav-marker")
                 .absolute(0.0, ROW * current as f32)
-                .size(SIDEBAR_W - 24.0, ROW)
+                .size(width - 24.0, ROW)
+                .motion(spring)
                 .radius(14.0)
                 .fill(pal.accent_soft),
         );
     for (index, tab) in Tab::ALL.into_iter().enumerate() {
         let on = app.tab == tab;
-        nav = nav.child(
-            row()
-                .key(format!("nav-{index}"))
-                .role("tab")
-                .a11y_selected(on)
-                .press_fill(pal.raised)
-                .label(tab.title())
-                .focusable(true)
-                .w_full()
-                .h(ROW)
-                .px(14.0)
-                .gap(12.0)
-                .radius(14.0)
-                .center_y()
-                .hover_brightness(1.15)
-                .on_press(move |app: &mut App, tx: &mut Tx| app.go(tab, tx))
-                .child(icon(tab.mark(on), 18.0).color(if on { pal.accent } else { pal.secondary }))
-                .child(label(
-                    tab.title(),
-                    13.5,
-                    if on { pal.text } else { pal.secondary },
-                )),
-        );
+        let mut line = row()
+            .key(format!("nav-{index}"))
+            .role("tab")
+            .a11y_selected(on)
+            .press_fill(pal.raised)
+            .label(tab.title())
+            .focusable(true)
+            .w_full()
+            .h(ROW)
+            .motion(spring)
+            .px(if slim { 11.0 } else { 14.0 })
+            .gap(12.0)
+            .radius(14.0)
+            .center_y()
+            .hover_brightness(1.15)
+            .on_press(move |app: &mut App, tx: &mut Tx| app.go(tab, tx))
+            .child(icon(tab.mark(on), 18.0).shrink().color(if on {
+                pal.accent
+            } else {
+                pal.secondary
+            }));
+        if !slim {
+            line = line.child(
+                row()
+                    .key(format!("nav-name-{index}"))
+                    .transition(fade())
+                    .child(label(
+                        tab.title(),
+                        13.5,
+                        if on { pal.text } else { pal.secondary },
+                    )),
+            );
+        }
+        nav = nav.child(line);
     }
 
     let mut recent = col()
@@ -1330,48 +1356,80 @@ fn sidebar(app: &App, pal: &Pal) -> El {
         );
     }
 
-    col()
-        .w(SIDEBAR_W)
+    let toggle = theme::icon_button(
+        pal,
+        "sidebar-toggle",
+        &icons::SIDEBAR,
+        if slim { "Show sidebar" } else { "Hide sidebar" },
+    )
+    .on_press(|app: &mut App, tx: &mut Tx| app.toggle_sidebar(tx));
+    let search = theme::icon_button(pal, "palette-open", &icons::SEARCH, "Command palette")
+        .on_press(|app: &mut App, tx: &mut Tx| app.open_palette(tx));
+    let history = theme::icon_button(pal, "all-chats", &icons::HISTORY, "All chats")
+        .on_press(|app: &mut App| app.sheet = Some(Sheet::History));
+    let side = col()
+        .key("sidebar")
+        .w(width)
         .h_full()
         .shrink()
+        .motion(spring)
+        .clip_x()
         .padding(12.0)
-        .gap(14.0)
-        .child(
-            row()
-                .w_full()
-                .h(36.0)
-                .px(6.0)
-                .gap(10.0)
-                .center_y()
-                .child(logo::mark(pal, "brand", 22.0, false))
-                .child(display("Orryn", 22.0, pal.text).grow(1.0))
-                .child(
-                    theme::icon_button(pal, "palette-open", &icons::SEARCH, "Command palette")
-                        .on_press(|app: &mut App, tx: &mut Tx| app.open_palette(tx)),
+        .gap(14.0);
+    if slim {
+        return side
+            .child(row().w_full().h(36.0).shrink().center().child(toggle))
+            .child(
+                row().w_full().h(40.0).shrink().center().child(
+                    theme::icon_button(pal, "new-chat", &icons::PLUS, "New chat")
+                        .fill(pal.accent_soft)
+                        .on_press(|app: &mut App, tx: &mut Tx| app.new_chat(tx)),
                 ),
-        )
-        .child(
-            button(pal, "new-chat", "New chat", Kind::Primary)
-                .w_full()
-                .on_press(|app: &mut App, tx: &mut Tx| app.new_chat(tx)),
-        )
-        .child(nav)
-        .child(
-            row()
-                .w_full()
-                .h(28.0)
-                .pl(14.0)
-                .center_y()
-                .child(display("Recent", 15.0, pal.muted).grow(1.0))
-                .child(
-                    theme::icon_button(pal, "all-chats", &icons::HISTORY, "All chats")
-                        .size(28.0, 28.0)
-                        .radius(10.0)
-                        .on_press(|app: &mut App| app.sheet = Some(Sheet::History)),
-                ),
-        )
-        .child(recent.grow(1.0).min_h(0.0))
-        .child(engine_chip(app, pal))
+            )
+            .child(nav)
+            .child(
+                col()
+                    .key("slim-tools")
+                    .w_full()
+                    .items_center()
+                    .gap(4.0)
+                    .transition(Transition::opacity())
+                    .child(search)
+                    .child(history),
+            );
+    }
+    side.child(
+        row()
+            .w_full()
+            .h(36.0)
+            .shrink()
+            .pl(6.0)
+            .gap(8.0)
+            .center_y()
+            .child(logo::mark(pal, "brand", 22.0, false))
+            .child(display("Orryn", 22.0, pal.text).grow(1.0))
+            .child(search)
+            .child(toggle),
+    )
+    .child(
+        button(pal, "new-chat", "New chat", Kind::Primary)
+            .w_full()
+            .on_press(|app: &mut App, tx: &mut Tx| app.new_chat(tx)),
+    )
+    .child(nav)
+    .child(
+        row()
+            .key("recent-head")
+            .transition(fade())
+            .w_full()
+            .h(28.0)
+            .pl(14.0)
+            .center_y()
+            .child(display("Recent", 15.0, pal.muted).grow(1.0))
+            .child(history.size(28.0, 28.0).radius(10.0)),
+    )
+    .child(recent.grow(1.0).min_h(0.0).transition(fade()))
+    .child(engine_chip(app, pal).transition(fade()))
 }
 
 fn rail_bar(app: &App, pal: &Pal) -> El {

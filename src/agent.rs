@@ -4,6 +4,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use parking_lot::{Condvar, Mutex};
+use serde::{Deserialize, Serialize};
 
 use crate::background;
 use crate::chat;
@@ -24,8 +25,10 @@ const KEPT_RESULTS: usize = if PHONE { 8_000 } else { 30_000 };
 const CONTROL_WAIT: Duration = Duration::from_secs(120);
 const PAGE_CHARS: usize = if PHONE { 700 } else { 1800 };
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum StepKind {
+    Thought,
+    Note,
     Vault,
     Tool,
     Web,
@@ -34,20 +37,22 @@ pub enum StepKind {
     Generate,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum StepStatus {
     Running,
     Done,
     Failed,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AgentStep {
     pub kind: StepKind,
     pub label: String,
     pub detail: Option<String>,
     pub status: StepStatus,
     pub elapsed_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output: Option<String>,
 }
 
 impl AgentStep {
@@ -58,7 +63,51 @@ impl AgentStep {
             detail,
             status: StepStatus::Running,
             elapsed_ms: None,
+            output: None,
         }
+    }
+
+    pub fn work(&self) -> bool {
+        matches!(
+            self.kind,
+            StepKind::Thought | StepKind::Note | StepKind::Tool | StepKind::Web | StepKind::File
+        )
+    }
+
+    fn told(kind: StepKind, label: String, text: &str, elapsed_ms: Option<u64>) -> Self {
+        Self {
+            kind,
+            label,
+            detail: None,
+            status: StepStatus::Done,
+            elapsed_ms,
+            output: Some(kept(text)),
+        }
+    }
+}
+
+fn kept(text: &str) -> String {
+    const MOST: usize = 8_000;
+    let text = text.trim();
+    let mut start: String = text.chars().take(MOST).collect();
+    if start.len() < text.len() {
+        start.push_str("\n[…]");
+    }
+    start
+}
+
+fn result(call: &ToolCall, out: &ToolOutput) -> String {
+    if call.on_screen() {
+        let listed = out.llm_context.split_once('\n').map(|(_, rest)| rest);
+        return match listed.filter(|_| out.ok) {
+            Some(listed) => format!("```text\n{}\n```", listed.replace("```", "")),
+            None => out.llm_context.clone(),
+        };
+    }
+    if out.fallback_reply.is_empty() {
+        out.detail.clone()
+    } else {
+        out.fallback_reply.clone()
     }
 }
 
@@ -99,6 +148,7 @@ pub struct Request {
     pub session: String,
     pub reply: u64,
     pub partial: String,
+    pub steps: Vec<AgentStep>,
 }
 
 const CHECKPOINT: Duration = Duration::from_secs(2);
@@ -140,7 +190,11 @@ impl Turn {
             cancel: Arc::default(),
             answer: Arc::default(),
         };
-        turn.progress.lock().text = request.partial.clone();
+        {
+            let mut progress = turn.progress.lock();
+            progress.text = request.partial.clone();
+            progress.steps = request.steps.clone();
+        }
         let worker = Worker {
             turn: turn.clone(),
             state,
@@ -249,6 +303,7 @@ impl Worker {
                     )),
                     status: StepStatus::Done,
                     elapsed_ms: Some(1),
+                    output: None,
                 })
             });
         }
@@ -294,6 +349,7 @@ impl Worker {
                     detail: Some(name.clone()),
                     status: StepStatus::Done,
                     elapsed_ms: None,
+                    output: None,
                 })
             });
             append(
@@ -403,17 +459,17 @@ impl Worker {
 
             self.publish(|p| {
                 p.text = opening.to_string();
-                p.step(StepKind::Generate, |s| {
-                    s.label = if round == 0 {
-                        "Generating response…"
-                    } else {
-                        "Composing answer…"
-                    }
-                    .into();
-                    s.status = StepStatus::Running;
-                });
+                p.steps.retain(|s| s.kind != StepKind::Generate);
+                let label = if round == 0 {
+                    "Generating response…"
+                } else {
+                    "Deciding what to do next…"
+                };
+                p.steps
+                    .push(AgentStep::running(StepKind::Generate, label, None));
             });
 
+            let round_start = Instant::now();
             let mut raw = opening.to_string();
             let mut chunks = 0usize;
             let mut saw_tool_tag = false;
@@ -502,6 +558,30 @@ impl Worker {
                 .filter(|(_, call)| seen_calls.insert(format!("{call:?}")))
                 .collect();
 
+            let keep = |whole: bool| {
+                let parts = reasoning::split(&cleaned);
+                let took = round_start.elapsed();
+                self.publish(|p| {
+                    p.steps.retain(|s| s.kind != StepKind::Generate);
+                    if !parts.thought.is_empty() {
+                        p.steps.push(AgentStep::told(
+                            StepKind::Thought,
+                            format!("Thought for {:.0}s", took.as_secs_f32().max(1.0)),
+                            parts.thought,
+                            None,
+                        ));
+                    }
+                    if whole && !parts.answer.trim().is_empty() {
+                        p.steps.push(AgentStep::told(
+                            StepKind::Note,
+                            "Orryn".into(),
+                            parts.answer,
+                            None,
+                        ));
+                    }
+                    p.text.clear();
+                });
+            };
             if calls.is_empty() {
                 let answer = reasoning::answer(&cleaned);
                 let push = ((device_tools || web_tools) && !had_calls && !nudged)
@@ -509,6 +589,7 @@ impl Worker {
                     .flatten();
                 if let Some(push) = push {
                     nudged = true;
+                    keep(false);
                     messages.push(ChatMsg::Assistant {
                         content: answer.to_string(),
                         tool_calls: Vec::new(),
@@ -522,12 +603,14 @@ impl Worker {
                 }
                 if !force_synthesis && (!had_calls || !fallbacks.is_empty() || round == 0) {
                     force_synthesis = true;
+                    keep(false);
                     continue;
                 }
                 self.publish(|p| use_fallbacks(p, &fallbacks));
                 break;
             }
 
+            keep(true);
             let mut records = Vec::with_capacity(calls.len());
             let mut results = Vec::with_capacity(calls.len());
             let mut moved = false;
@@ -739,7 +822,7 @@ impl Worker {
                 tools::run_action(call, &self.turn.cancel)
             }
         };
-        self.close_step(&mut out, start);
+        self.close_step(call, &mut out, start);
         out
     }
 
@@ -752,10 +835,12 @@ impl Worker {
         });
     }
 
-    fn close_step(&self, out: &mut ToolOutput, start: Instant) {
+    fn close_step(&self, call: &ToolCall, out: &mut ToolOutput, start: Instant) {
+        let output = kept(&result(call, out));
         let blocks = std::mem::take(&mut out.ui_blocks);
         self.publish(|p| {
             p.step(StepKind::Tool, |s| {
+                s.output = Some(output.clone()).filter(|text| !text.is_empty());
                 s.label = out.summary_label.clone();
                 s.status = if out.ok {
                     StepStatus::Done
@@ -836,7 +921,7 @@ impl Worker {
                 }
             }
         };
-        self.close_step(&mut out, start);
+        self.close_step(call, &mut out, start);
         out
     }
 
@@ -862,9 +947,11 @@ impl Worker {
             tools::run_model_tool(call, &self.state)
         };
         let elapsed = start.elapsed().as_millis() as u64;
+        let output = kept(&result(call, &out));
         let blocks = std::mem::take(&mut out.ui_blocks);
         self.publish(|p| {
             p.step(StepKind::Tool, |s| {
+                s.output = Some(output.clone()).filter(|text| !text.is_empty() && !direct);
                 s.label = out.summary_label.clone();
                 s.detail = Some(out.detail.clone());
                 s.status = if out.ok {
@@ -942,6 +1029,13 @@ impl Worker {
             material,
             &web::format_web_context(&results, &pages, cited.len()),
         );
+        let found: Vec<String> = results
+            .iter()
+            .map(|r| format!("- [{}]({})", r.title.replace(['[', ']'], ""), r.url))
+            .collect();
+        self.publish(|p| {
+            p.step(StepKind::Web, |s| s.output = Some(kept(&found.join("\n"))));
+        });
         cited.extend(results.into_iter().map(|r| r.url));
     }
 
@@ -967,6 +1061,7 @@ impl Worker {
                     StepStatus::Failed
                 },
                 elapsed_ms: Some(start.elapsed().as_millis() as u64),
+                output: None,
             });
         });
         match page {

@@ -50,6 +50,11 @@ icon!(
     "o-settings-on",
     r#"<path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle fill="currentColor" cx="16" cy="7" r="2.8"/><circle fill="currentColor" cx="8" cy="17" r="2.8"/>"#
 );
+icon!(
+    SIDEBAR,
+    "o-sidebar",
+    r#"<rect x="4" y="5" width="16" height="14" rx="3"/><path d="M10 5v14"/>"#
+);
 icon!(SEND, "o-send", r#"<path d="M12 19V5M6 11l6-6 6 6"/>"#);
 icon!(
     STOP,

@@ -237,6 +237,16 @@ impl App {
         chat::delete_chat(self, &id, tx);
     }
 
+    pub fn toggle_sidebar(&mut self, tx: &mut Tx) {
+        {
+            let mut state = self.state.write();
+            state.settings.slim_sidebar = !state.settings.slim_sidebar;
+            state.save_settings();
+        }
+        tx.animated();
+        self.tap(tx);
+    }
+
     pub fn show_history(&mut self) {
         self.sheet = Some(Sheet::History);
     }
