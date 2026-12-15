@@ -45,10 +45,11 @@ jobs:
           cat release/SHA256SUMS.txt
       - name: Write the notes
         run: |
-          cat >notes.md <<'NOTES'
+          cat >intro.md <<'NOTES'
           Orryn is a private AI companion that runs the model on your own device.
 
-          This is an early build. Please [report problems](https://github.com/faizhussain7/orryn/issues).
+          NOTES
+          cat >install.md <<'NOTES'
 
           ## Download
 
@@ -68,7 +69,11 @@ jobs:
 
           On macOS and Windows, later versions install from **Settings > Startup and updates**. Checksums are in `SHA256SUMS.txt`.
           NOTES
-          sed -i "s/^          //; s/@VERSION@/$VERSION/g" notes.md
+          cat intro.md >notes.md
+          if [ -f "docs/releases/$VERSION.md" ]; then cat "docs/releases/$VERSION.md" >>notes.md; fi
+          cat install.md >>notes.md
+          printf '\nFound a problem? [Report it](https://github.com/faizhussain7/orryn/issues).\n' >>notes.md
+          sed -i "s/@VERSION@/$VERSION/g" notes.md
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}

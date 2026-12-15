@@ -107,7 +107,7 @@ Details and limits are in [SECURITY.md](SECURITY.md).
 
 ## Get started
 
-**[Download Orryn](https://github.com/faizhussain7/orryn/releases)** for Android 12 or later (64-bit ARM), Apple silicon Macs or 64-bit Windows. These are early builds, and the desktop ones are not signed with a developer certificate.
+**[Download Orryn](https://github.com/faizhussain7/orryn/releases)** for Android 12 or later (64-bit ARM), Apple silicon Macs or 64-bit Windows. The desktop builds are not signed with a developer certificate.
 
 From 0.7.0 the Mac and Windows apps update themselves: **Settings > Startup and updates** checks GitHub, downloads the new version, checks its SHA-256 and restarts.
 
