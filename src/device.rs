@@ -102,6 +102,11 @@ fn limit_of(ram_bytes: u64) -> u64 {
     ram_bytes / 100 * if PHONE { 50 } else { 75 }
 }
 
+#[cfg_attr(not(feature = "llm"), allow(dead_code))]
+pub fn model_memory() -> u64 {
+    read_mem_total().unwrap_or(6 * GB) / 100 * if PHONE { 38 } else { 75 }
+}
+
 fn snap_ram_tier_gb(bytes: u64) -> u64 {
     let gib = bytes as f64 / (GB as f64);
     for tier in [2u64, 3, 4, 6, 8, 12, 16, 24, 32] {
