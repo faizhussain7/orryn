@@ -1,0 +1,262 @@
+use std::collections::VecDeque;
+use std::io::Read;
+use std::path::{Component, Path, PathBuf};
+use std::time::{Duration, Instant, SystemTime};
+
+const SEARCH_TIME: Duration = Duration::from_secs(5);
+const MAX_VISITED: usize = 250_000;
+const MAX_FOUND: usize = 20;
+const MAX_LISTED: usize = 60;
+const READ_BYTES: u64 = 256 * 1024;
+const READ_CHARS: usize = if cfg!(target_os = "android") {
+    8_000
+} else {
+    24_000
+};
+const PRIVATE: &[&str] = &[
+    "library",
+    "appdata",
+    "application data",
+    "$recycle.bin",
+    "node_modules",
+    "lost.dir",
+];
+
+#[cfg(target_os = "macos")]
+const ASKED: &[&str] = &["Desktop", "Documents", "Downloads"];
+#[cfg(not(target_os = "macos"))]
+const ASKED: &[&str] = &[];
+
+pub fn blocked() -> Vec<&'static str> {
+    let Some(home) = home() else {
+        return Vec::new();
+    };
+    ASKED
+        .iter()
+        .copied()
+        .filter(|name| {
+            std::fs::read_dir(home.join(name))
+                .is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied)
+        })
+        .collect()
+}
+
+pub struct Entry {
+    pub path: String,
+    pub folder: bool,
+    pub size: u64,
+    pub changed: Option<SystemTime>,
+}
+
+pub struct Text {
+    pub path: String,
+    pub body: String,
+    pub cut: bool,
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn home() -> Option<PathBuf> {
+    Some(PathBuf::from("/storage/emulated/0"))
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn home() -> Option<PathBuf> {
+    dirs::home_dir()
+}
+
+fn root() -> Result<PathBuf, String> {
+    home()
+        .and_then(|path| path.canonicalize().ok())
+        .ok_or_else(|| "Files on this device could not be opened".to_string())
+}
+
+fn private(name: &str) -> bool {
+    name.starts_with('.') || PRIVATE.contains(&name.to_lowercase().as_str())
+}
+
+fn shown(root: &Path, path: &Path) -> String {
+    path.strip_prefix(root)
+        .unwrap_or(path)
+        .components()
+        .map(|part| part.as_os_str().to_string_lossy())
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+fn allowed(root: &Path, path: &Path) -> bool {
+    path.strip_prefix(root).is_ok_and(|inner| {
+        inner.components().all(
+            |part| matches!(part, Component::Normal(name) if !private(&name.to_string_lossy())),
+        )
+    })
+}
+
+fn resolve(root: &Path, asked: &str) -> Result<PathBuf, String> {
+    let asked = asked.trim().trim_matches('"');
+    let asked = asked
+        .strip_prefix('~')
+        .map_or(asked, |rest| rest.trim_start_matches(['/', '\\']));
+    let mut path = root.join(asked);
+    if cfg!(target_os = "android") && !path.exists() {
+        let lower = asked.to_lowercase();
+        if lower == "downloads" || lower.starts_with("downloads/") {
+            path = root
+                .join("Download")
+                .join(asked[9..].trim_start_matches('/'));
+        }
+    }
+    let path = path.canonicalize().map_err(|_| {
+        format!("\"{asked}\" was not found, or the system does not let Orryn open it")
+    })?;
+    if allowed(root, &path) {
+        Ok(path)
+    } else {
+        Err("That location is private, so Orryn does not open it".into())
+    }
+}
+
+fn entry(root: &Path, item: &std::fs::DirEntry) -> Option<Entry> {
+    let kind = item.file_type().ok()?;
+    if private(&item.file_name().to_string_lossy()) || kind.is_symlink() {
+        return None;
+    }
+    let meta = item.metadata().ok()?;
+    Some(Entry {
+        path: shown(root, &item.path()),
+        folder: kind.is_dir(),
+        size: meta.len(),
+        changed: meta.modified().ok(),
+    })
+}
+
+pub fn list(asked: &str) -> Result<(String, Vec<Entry>, usize), String> {
+    let root = root()?;
+    let folder = resolve(&root, asked)?;
+    let mut found: Vec<Entry> = std::fs::read_dir(&folder)
+        .map_err(|e| format!("Could not open that folder: {e}"))?
+        .flatten()
+        .filter_map(|item| entry(&root, &item))
+        .collect();
+    found.sort_by(|a, b| {
+        b.folder
+            .cmp(&a.folder)
+            .then_with(|| b.changed.cmp(&a.changed))
+    });
+    let total = found.len();
+    found.truncate(MAX_LISTED);
+    Ok((shown(&root, &folder), found, total))
+}
+
+pub fn find(query: &str) -> Result<Vec<Entry>, String> {
+    let root = root()?;
+    std::fs::read_dir(&root).map_err(|e| format!("Could not open your files: {e}"))?;
+    let query = query.to_lowercase();
+    let words: Vec<&str> = query.split_whitespace().collect();
+    let started = Instant::now();
+    let mut folders = VecDeque::from([root.clone()]);
+    let mut found = Vec::new();
+    let mut visited = 0usize;
+    while let Some(folder) = folders.pop_front() {
+        if visited > MAX_VISITED || started.elapsed() > SEARCH_TIME {
+            break;
+        }
+        let Ok(items) = std::fs::read_dir(&folder) else {
+            continue;
+        };
+        for item in items.flatten() {
+            visited += 1;
+            let name = item.file_name().to_string_lossy().to_lowercase();
+            let Ok(kind) = item.file_type() else {
+                continue;
+            };
+            if private(&name) || kind.is_symlink() {
+                continue;
+            }
+            if kind.is_dir() {
+                folders.push_back(item.path());
+            }
+            let fits = if words.is_empty() {
+                kind.is_file()
+            } else {
+                words.iter().all(|word| name.contains(word))
+            };
+            if fits && let Some(hit) = entry(&root, &item) {
+                found.push(hit);
+            }
+        }
+    }
+    found.sort_by_key(|hit| std::cmp::Reverse(hit.changed));
+    found.truncate(MAX_FOUND);
+    Ok(found)
+}
+
+pub fn read(asked: &str) -> Result<Text, String> {
+    let root = root()?;
+    let path = resolve(&root, asked)?;
+    let meta = std::fs::metadata(&path).map_err(|e| format!("Could not open that file: {e}"))?;
+    if !meta.is_file() {
+        return Err("That is a folder. List it instead".into());
+    }
+    let mut bytes = Vec::new();
+    std::fs::File::open(&path)
+        .and_then(|file| file.take(READ_BYTES).read_to_end(&mut bytes))
+        .map_err(|e| format!("Could not read that file: {e}"))?;
+    if bytes.contains(&0) || bytes.starts_with(b"%PDF") {
+        return Err("Only plain text files can be read, and this is another kind of file".into());
+    }
+    let text = String::from_utf8_lossy(&bytes);
+    let body: String = text.chars().take(READ_CHARS).collect();
+    Ok(Text {
+        path: shown(&root, &path),
+        cut: body.len() < text.len() || meta.len() > READ_BYTES,
+        body,
+    })
+}
+
+pub fn wanted(prompt: &str) -> bool {
+    const THINGS: &[&str] = &[
+        "file",
+        "files",
+        "folder",
+        "folders",
+        "document",
+        "documents",
+        "download",
+        "downloads",
+        "pdf",
+        "pdfs",
+        "desktop",
+        "storage",
+        "screenshot",
+        "screenshots",
+    ];
+    const DEVICES: &[&str] = &[
+        "system", "computer", "phone", "mobile", "mac", "macbook", "pc", "laptop", "device",
+        "storage", "disk",
+    ];
+    const ACTIONS: &[&str] = &[
+        "my", "find", "open", "read", "list", "show", "search", "access", "check", "look",
+        "recent", "latest",
+    ];
+    let lower = prompt.to_lowercase();
+    let words: Vec<&str> = lower
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .collect();
+    let has = |list: &[&str]| words.iter().any(|word| list.contains(word));
+    let teaching = words
+        .windows(2)
+        .any(|pair| matches!(pair, ["how", "to" | "do" | "can"]))
+        || has(&[
+            "code",
+            "function",
+            "script",
+            "python",
+            "rust",
+            "javascript",
+            "java",
+        ]);
+    !teaching
+        && (has(THINGS) && has(ACTIONS)
+            || has(DEVICES) && has(&["access", "browse", "explore", "search"]))
+}

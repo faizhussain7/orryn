@@ -91,6 +91,7 @@ One interface adapts to portrait, landscape and desktop windows, in dark or ligh
 - **A download engine** written in Rust that adds connections while they help, with a queue, pause and resume, and an optional speed limit.
 - **Replies that keep going** on Android when you leave the app.
 - **Web lookups, page reading and image search**, off until you switch Web on.
+- **Your own files**: ask Orryn to find, list or read plain text files on your phone or computer. It never changes them, and Android and macOS ask for your permission first.
 - **Device tools** on Android: status, calendar, contacts and sharing.
 
 ## Privacy

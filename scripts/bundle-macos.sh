@@ -41,10 +41,10 @@ cat >"$APP/Contents/Info.plist" <<PLIST
   <key>NSHighResolutionCapable</key><true/>
   <key>LSMinimumSystemVersion</key><string>$MACOSX_DEPLOYMENT_TARGET</string>
   <key>NSAppTransportSecurity</key><dict><key>NSAllowsArbitraryLoadsInWebContent</key><true/></dict>
-  <key>NSDesktopFolderUsageDescription</key><string>Orryn opens files on your Desktop that you attach to a chat or add as a model.</string>
-  <key>NSDocumentsFolderUsageDescription</key><string>Orryn opens files in Documents that you attach to a chat or add as a model.</string>
-  <key>NSDownloadsFolderUsageDescription</key><string>Orryn opens files in Downloads that you attach to a chat or add as a model.</string>
-  <key>NSRemovableVolumesUsageDescription</key><string>Orryn opens files on external drives that you attach to a chat or add as a model.</string>
+  <key>NSDesktopFolderUsageDescription</key><string>Orryn opens files on your Desktop that you attach, add as a model or ask about.</string>
+  <key>NSDocumentsFolderUsageDescription</key><string>Orryn opens files in Documents that you attach, add as a model or ask about.</string>
+  <key>NSDownloadsFolderUsageDescription</key><string>Orryn opens files in Downloads that you attach, add as a model or ask about.</string>
+  <key>NSRemovableVolumesUsageDescription</key><string>Orryn opens files on external drives that you attach, add as a model or ask about.</string>
   <key>UTImportedTypeDeclarations</key>
   <array><dict>
     <key>UTTypeIdentifier</key><string>org.ggml.gguf</string>

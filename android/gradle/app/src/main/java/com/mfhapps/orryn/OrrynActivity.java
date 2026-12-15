@@ -20,6 +20,12 @@ public final class OrrynActivity extends RuneActivity {
     }
 
     @Override
+    protected void onResume() {
+        super.onResume();
+        OrrynBridge.returned();
+    }
+
+    @Override
     protected void onStop() {
         visible = false;
         super.onStop();

@@ -315,6 +315,7 @@ impl Chat {
         };
         let do_web = (web_on
             && web::should_auto_search(&prompt)
+            && !(device_tools && crate::files::wanted(&prompt))
             && slash_tool.is_none()
             && image.is_none()
             && links.is_empty())

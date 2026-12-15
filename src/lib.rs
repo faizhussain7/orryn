@@ -5,6 +5,7 @@ pub mod browser;
 pub mod chat;
 pub mod crypto;
 pub mod device;
+pub mod files;
 pub mod genui;
 pub mod library;
 pub mod llm;

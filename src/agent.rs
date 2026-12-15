@@ -322,6 +322,7 @@ impl Worker {
         let mut fallbacks: Vec<String> = Vec::new();
         let mut seen_calls: HashSet<String> = HashSet::new();
         let mut force_synthesis = false;
+        let mut opened_files = false;
         let mut truncated = false;
 
         for round in 0..MAX_TOOL_ROUNDS {
@@ -436,6 +437,7 @@ impl Worker {
             let had_calls = !requested.is_empty();
             let calls: Vec<_> = requested
                 .into_iter()
+                .filter(|(_, call)| !opened_files || call.reads_files())
                 .filter(|(_, call)| seen_calls.insert(format!("{call:?}")))
                 .collect();
 
@@ -459,6 +461,7 @@ impl Worker {
                     break;
                 }
                 let out = self.run_tool_step(&call, Some("On-device tool"), false);
+                opened_files |= call.reads_files();
                 let payload = if !out.llm_context.is_empty() {
                     out.llm_context
                 } else if !out.fallback_reply.is_empty() {
