@@ -1,0 +1,13 @@
+@layer orryn {
+  html, body { background: var(--bg); color: var(--text); }
+  h1, h2, h3, h4 { line-height: 1.25; margin: 0 0 .5em; font-weight: 600; }
+  a { color: var(--accent); }
+  button { padding: 9px 16px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); color: var(--text); cursor: pointer; }
+  button:hover { border-color: var(--accent); }
+  button:active { transform: scale(.98); }
+  input, select, textarea { padding: 9px 12px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); color: var(--text); accent-color: var(--accent); }
+  input[type=range], input[type=checkbox], input[type=radio] { padding: 0; }
+  table { border-collapse: collapse; width: 100%; }
+  th, td { padding: 8px 10px; border-bottom: 1px solid var(--border); text-align: left; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+}

@@ -5,6 +5,7 @@ mod icons;
 mod logo;
 mod memory;
 mod models;
+mod pages;
 mod palette;
 mod scenes;
 mod settings;
@@ -141,6 +142,8 @@ pub struct App {
     pub suggest: Suggestions,
     pub follow: FollowUps,
     pub viewer: Option<viewer::Viewer>,
+    pub pages: pages::Pages,
+    pub meter: crate::meter::Meter,
     system_dark: AtomicBool,
     bars: AtomicU8,
     tool_cache: Mutex<HashMap<String, bool>>,
@@ -192,6 +195,8 @@ impl App {
             suggest: Suggestions::default(),
             follow: FollowUps::default(),
             viewer: None,
+            pages: pages::Pages::default(),
+            meter: Default::default(),
             system_dark: AtomicBool::new(true),
             bars: AtomicU8::new(0),
             tool_cache: Mutex::default(),
@@ -617,7 +622,10 @@ impl App {
         let (Some(reply), Some(question)) = (latest.next(), latest.find(|m| m.user)) else {
             return;
         };
-        if reply.user || reply.speed_tag.is_none() {
+        if reply.user
+            || reply.speed_tag.is_none()
+            || crate::surface::has_page(crate::reasoning::answer(&reply.body))
+        {
             return;
         }
         let wake = self.wake();
@@ -661,6 +669,13 @@ impl App {
             self.suggest_follow_ups();
         }
         changed |= self.follow.changed();
+        changed |= self.sync_pages(tx);
+        if !self.frozen && self.tab == Tab::Chat && self.state.read().settings.show_usage {
+            if !MOBILE || self.chat.pending() {
+                self.meter.watch(self.chat.pending(), self.wake());
+            }
+            changed |= self.meter.changed();
+        }
 
         let downloads = self.library.active_downloads();
         changed |= self.library.sync(&self.state);

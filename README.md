@@ -40,7 +40,7 @@
 
 ## Replies that take shape
 
-Tables, code, diagrams and math are drawn as part of the reply. With **Interactive cards** switched on in Settings, the model can also build timelines, charts, checklists and live controls.
+Tables, code, diagrams and math are drawn as part of the reply. Ask for a calculator, game, chart or tool, or press the create button, and the model writes a working page: live inside the chat on macOS and Windows, full screen on Android. Pages cannot reach the internet, your files or your memories.
 
 Your messages go to the model without a built-in system prompt. Saved memories and anything you attach or search for are added only when you use them.
 

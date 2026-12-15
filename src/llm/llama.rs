@@ -304,7 +304,7 @@ fn ensure_runtime<'a>(
         .ok_or_else(|| "Model runtime unavailable".to_string())
 }
 
-fn sampler(model: &LlamaModel, seed: u32) -> LlamaSampler {
+fn sampler(model: &LlamaModel, seed: u32, page: bool) -> LlamaSampler {
     let read = |key: &str, fallback: f32| {
         model
             .meta_val_str(&format!("general.sampling.{key}"))
@@ -318,7 +318,11 @@ fn sampler(model: &LlamaModel, seed: u32) -> LlamaSampler {
         LlamaSampler::penalties(
             model.n_vocab(),
             read("penalty_last_n", 64.0) as i32,
-            read("penalty_repeat", 1.05),
+            if page {
+                1.0
+            } else {
+                read("penalty_repeat", 1.05)
+            },
             0.0,
             0.0,
         ),
@@ -683,7 +687,7 @@ impl InferenceEngine for LlamaEngine {
             .map(|d| d.subsec_nanos())
             .unwrap_or(42);
 
-        let mut sampler = sampler(model, seed);
+        let mut sampler = sampler(model, seed, self.page);
 
         let mut generated = 0usize;
         let mut pending_bytes: Vec<u8> = Vec::new();

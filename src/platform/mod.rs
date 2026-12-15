@@ -56,6 +56,42 @@ pub mod replies {
     }
 }
 
+pub mod pages {
+    use crate::agent::Wake;
+
+    #[cfg(target_os = "android")]
+    pub fn open(
+        key: &str,
+        title: &str,
+        document: &str,
+        policy: &str,
+        dark: bool,
+        wake: Wake,
+    ) -> bool {
+        super::android::listen(key, wake);
+        super::call(
+            "openPage",
+            super::json!({ "title": title, "html": document, "policy": policy, "dark": dark }),
+        )
+        .unwrap_or(false)
+    }
+
+    #[cfg(target_os = "android")]
+    pub fn events() -> Vec<(String, String)> {
+        super::android::heard()
+    }
+
+    #[cfg(not(target_os = "android"))]
+    pub fn open(_: &str, _: &str, _: &str, _: &str, _: bool, _: Wake) -> bool {
+        false
+    }
+
+    #[cfg(not(target_os = "android"))]
+    pub fn events() -> Vec<(String, String)> {
+        Vec::new()
+    }
+}
+
 pub mod intents {
     use super::*;
 

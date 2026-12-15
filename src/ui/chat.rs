@@ -29,14 +29,17 @@ fn greeting(hour: u32) -> &'static str {
 pub fn view(app: &App, pal: &Pal, kit: &Kit, layout: Layout) -> El {
     let width = (layout.content_w - 28.0).min(COLUMN);
 
+    let below = app.footer_height + layout.over_dock;
+    let solid = super::pages::INLINE && app.pages.visible() && !app.chat.messages.is_empty();
+
     let body = if app.chat.messages.is_empty() {
         welcome(app, pal, width, layout)
     } else {
         let mut list = col()
             .w(width)
             .gap(18.0)
-            .pt(16.0 + layout.under_bar)
-            .pb(app.footer_height + layout.over_dock + 12.0)
+            .pt(16.0 + if solid { 0.0 } else { layout.under_bar })
+            .pb(12.0 + if solid { 0.0 } else { below })
             .shrink();
         let last = app.chat.messages.last().map(|m| m.id);
         for message in &app.chat.messages {
@@ -63,7 +66,16 @@ pub fn view(app: &App, pal: &Pal, kit: &Kit, layout: Layout) -> El {
         .min_h(0.0)
         .items_center()
         .scroll(follow)
+        .on_scroll_offset(app.pages.follow_scroll())
         .child(body);
+    let transcript = col()
+        .key("transcript-area")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .pt(if solid { layout.under_bar } else { 0.0 })
+        .pb(if solid { below } else { 0.0 })
+        .child(transcript);
 
     let mut footer = col().w(width).gap(8.0).shrink().pb(8.0);
     if let Some(strip) = download_strip(app, pal) {
@@ -73,7 +85,7 @@ pub fn view(app: &App, pal: &Pal, kit: &Kit, layout: Layout) -> El {
         footer = footer.child(attachment_chip(pal, name));
     }
     footer = footer
-        .child(composer(app, pal, kit))
+        .child(composer(app, pal, kit, width))
         .children(super::toast_line(app, pal, width));
 
     let footer = col()
@@ -327,6 +339,9 @@ fn bubble(app: &App, pal: &Pal, kit: &Kit, message: &Message, width: f32, last: 
                         surface::view(app, pal, kit, &nodes, &scope, width, &pictures)
                             .transition(arrive())
                     }
+                    Part::Page(html) => {
+                        super::pages::view(app, pal, kit, message, index, &html, width, last)
+                    }
                 });
             }
         } else {
@@ -576,7 +591,11 @@ fn composer(app: &App, pal: &Pal, kit: &Kit) -> El {
     let pending = app.chat.pending();
 
     let field = TextArea::new(&app.composer)
-        .placeholder("Ask anything")
+        .placeholder(if app.chat.create {
+            "Describe what to create"
+        } else {
+            "Ask anything"
+        })
         .label("Message")
         .plain()
         .auto_grow(1, 6)

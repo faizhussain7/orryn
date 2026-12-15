@@ -47,6 +47,8 @@ public final class OrrynBridge {
 
     private static native void nativeAttach(Context context);
 
+    static native void nativePage(String message);
+
     static void attach(Context context) {
         app = context.getApplicationContext();
         nativeAttach(app);
@@ -94,6 +96,10 @@ public final class OrrynBridge {
                 return start(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
                         Uri.fromParts("package", app.getPackageName(), null)));
             case "openUrl": return openUrl(args.getString("url"));
+            case "openPage":
+                PageActivity.prepare(args.getString("title"), args.getString("html"),
+                        args.getString("policy"), args.getBoolean("dark"));
+                return start(new Intent(app, PageActivity.class));
             case "openSystem": return openSystem(args.getString("screen"));
             case "replyStart":
                 OrrynReplyService.begin(app);

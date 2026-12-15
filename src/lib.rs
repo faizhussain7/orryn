@@ -11,6 +11,7 @@ pub mod llm;
 pub mod models;
 pub mod net;
 pub mod notify;
+pub mod page;
 pub mod paths;
 pub mod platform;
 pub mod reader;
