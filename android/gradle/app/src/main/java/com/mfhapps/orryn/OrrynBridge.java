@@ -4,16 +4,20 @@ import android.Manifest;
 import android.app.Activity;
 import android.content.ClipData;
 import android.content.ClipboardManager;
+import android.content.ComponentName;
 import android.content.ContentResolver;
 import android.content.ContentUris;
 import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
 import android.database.Cursor;
 import android.location.Location;
 import android.location.LocationManager;
+import android.media.MediaScannerConnection;
 import android.net.ConnectivityManager;
 import android.net.NetworkCapabilities;
 import android.net.Uri;
@@ -123,6 +127,8 @@ public final class OrrynBridge {
                 }
                 return true;
             case "systemBars": return OrrynBars.set(activity.get(), args.getBoolean("dark"));
+            case "openFile": return openFile(args.getString("path"));
+            case "openApp": return openApp(args.getString("name"));
             case "openMaps":
                 return start(new Intent(Intent.ACTION_VIEW,
                         Uri.parse("geo:0,0?q=" + Uri.encode(args.getString("query")))));
@@ -274,6 +280,45 @@ public final class OrrynBridge {
             default:
                 return false;
         }
+    }
+
+    private static boolean openFile(String path) throws InterruptedException {
+        CountDownLatch done = new CountDownLatch(1);
+        AtomicReference<Uri> found = new AtomicReference<>();
+        MediaScannerConnection.scanFile(app, new String[]{path}, null, (scanned, uri) -> {
+            found.set(uri);
+            done.countDown();
+        });
+        if (!done.await(8, TimeUnit.SECONDS) || found.get() == null) {
+            return false;
+        }
+        String type = app.getContentResolver().getType(found.get());
+        try {
+            return start(new Intent(Intent.ACTION_VIEW)
+                    .setDataAndType(found.get(), type == null ? "*/*" : type)
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
+        } catch (SecurityException e) {
+            return false;
+        }
+    }
+
+    private static boolean openApp(String name) {
+        String wanted = name.trim().toLowerCase(java.util.Locale.ROOT);
+        PackageManager packages = app.getPackageManager();
+        Intent home = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
+        ActivityInfo best = null;
+        int bestRank = 3;
+        for (ResolveInfo found : packages.queryIntentActivities(home, 0)) {
+            String label = found.loadLabel(packages).toString().toLowerCase(java.util.Locale.ROOT);
+            int rank = label.equals(wanted) ? 0 : label.startsWith(wanted) ? 1 : label.contains(wanted) ? 2 : 3;
+            if (rank < bestRank) {
+                best = found.activityInfo;
+                bestRank = rank;
+            }
+        }
+        return best != null && start(new Intent(home)
+                .setComponent(new ComponentName(best.packageName, best.name))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
     }
 
     private static boolean openUrl(String url) {
