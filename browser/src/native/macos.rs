@@ -72,6 +72,10 @@ impl Native {
 
     pub fn attach(&self, _: &WebView) {}
 
+    pub fn busy(&self, view: &WebView) -> bool {
+        unsafe { view.webview().isLoading() }
+    }
+
     pub fn block(&self, view: &WebView, on: bool) {
         let manager = view.manager();
         unsafe { manager.removeAllContentRuleLists() };
