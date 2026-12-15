@@ -1,9 +1,10 @@
+use std::collections::VecDeque;
 use std::time::Instant;
 
 use rune::{El, LoopSpec, ScrollSpec, Transition, Tx, col, el, icon, row};
 use rune_kit::{
-    Kit, Markdown, MenuItem, Skeleton, Spinner, SwipeAction, SwipeRow, TextArea, TextInput,
-    context_menu,
+    Kit, Markdown, MenuItem, ProgressCircle, Skeleton, Spinner, SwipeAction, SwipeRow, TextArea,
+    TextInput, context_menu,
 };
 
 use super::logo::{logo, mark};
@@ -14,8 +15,10 @@ use crate::agent::{AgentStep, StepKind, StepStatus};
 use crate::chat::Message;
 use crate::device::human_bytes;
 use crate::genui::{GenUiAction, Picture, SuggestionChip, UiBlock};
+use crate::meter::HISTORY;
 use crate::reasoning;
 use crate::surface::{Part, caption_pictures, places_pictures, split};
+use crate::thinking::Thinking;
 
 fn greeting(hour: u32) -> &'static str {
     match hour {
@@ -587,7 +590,7 @@ fn steps(pal: &Pal, kit: &Kit, message: &Message, key: &str) -> El {
     block
 }
 
-fn composer(app: &App, pal: &Pal, kit: &Kit) -> El {
+fn composer(app: &App, pal: &Pal, kit: &Kit, width: f32) -> El {
     let pending = app.chat.pending();
 
     let field = TextArea::new(&app.composer)
@@ -653,14 +656,10 @@ fn composer(app: &App, pal: &Pal, kit: &Kit) -> El {
 
     let line = row()
         .w_full()
-        .padding(8.0)
         .gap(6.0)
         .items_end()
-        .radius(28.0)
-        .fill(pal.card.alpha(0.82))
-        .backdrop_blur(22.0)
-        .border(1.0, pal.border_strong.alpha(0.8))
-        .shadow(10.0, 30.0, pal.shade())
+        .children(attach)
+        .child(create)
         .child(
             col()
                 .grow(1.0)
@@ -670,7 +669,155 @@ fn composer(app: &App, pal: &Pal, kit: &Kit) -> El {
                 .justify_center()
                 .child(field),
         )
-        .child(send)
+        .child(send);
+
+    col()
+        .w_full()
+        .padding(8.0)
+        .gap(4.0)
+        .radius(28.0)
+        .fill(pal.card.alpha(0.82))
+        .backdrop_blur(22.0)
+        .border(1.0, pal.border_strong.alpha(0.8))
+        .shadow(10.0, 30.0, pal.shade())
+        .child(line)
+        .child(status(app, pal, kit, width))
+}
+
+fn status(app: &App, pal: &Pal, kit: &Kit, width: f32) -> El {
+    let (thinking, usage) = {
+        let settings = &app.state.read().settings;
+        (settings.thinking, settings.show_usage)
+    };
+    let lit = thinking != Thinking::Off;
+    let mut line = row()
+        .w_full()
+        .h(26.0)
+        .pl(6.0)
+        .pr(8.0)
+        .gap(if width < 460.0 { 10.0 } else { 14.0 })
+        .center_y()
+        .child(
+            row()
+                .key("thinking-mode")
+                .role("button")
+                .label(format!("Thinking: {}", thinking.label()))
+                .help("Auto thinks only for harder questions")
+                .focusable(true)
+                .h(26.0)
+                .px(10.0)
+                .radius(13.0)
+                .center_y()
+                .shrink()
+                .fill(if lit {
+                    pal.accent_soft
+                } else {
+                    pal.raised.alpha(0.55)
+                })
+                .hover_brightness(1.1)
+                .press_scale(0.95)
+                .on_press(|app: &mut App, tx: &mut Tx| {
+                    app.flip(|s| s.thinking = s.thinking.next(), tx)
+                })
+                .child(label(
+                    format!("Think {}", thinking.label().to_lowercase()),
+                    11.5,
+                    if lit { pal.accent } else { pal.muted },
+                )),
+        )
+        .child(el().grow(1.0));
+    if !usage {
+        return line;
+    }
+    let reading = app.meter.reading();
+    for (name, history) in [("CPU", &reading.cpu), ("GPU", &reading.gpu)] {
+        if let Some(now) = history.back() {
+            line = line.child(meter(pal, name, history, *now, width));
+        }
+    }
+    line.children(app.chat.context().map(|at| context_ring(pal, kit, at)))
+}
+
+fn meter(pal: &Pal, name: &'static str, history: &VecDeque<u8>, now: u8, width: f32) -> El {
+    const TALL: f32 = 13.0;
+    let narrow = width < 460.0;
+    let skip = history
+        .len()
+        .saturating_sub(if narrow { 5 } else { HISTORY });
+    let mut bars = row().h(TALL).gap(1.5).items_end().shrink();
+    for (index, value) in history.iter().enumerate().skip(skip) {
+        let newest = index + 1 == history.len();
+        bars = bars.child(
+            el().w(2.5)
+                .h((f32::from(*value) / 100.0 * TALL).max(2.0))
+                .radius(1.25)
+                .shrink()
+                .fill(match (*value, newest) {
+                    (90.., _) => pal.danger,
+                    (_, true) => pal.accent,
+                    _ => pal.accent.alpha(0.45),
+                }),
+        );
+    }
+    let mut line = row()
+        .key(format!("meter-{name}"))
+        .label(format!("{name} {now}%"))
+        .help(if super::MOBILE && name == "CPU" {
+            "CPU used by Orryn".to_string()
+        } else {
+            format!("{name} used on this device")
+        })
+        .gap(5.0)
+        .center_y()
+        .shrink()
+        .child(label(name, 10.5, pal.muted))
+        .child(bars);
+    if !narrow {
+        line = line.child(label(format!("{now}%"), 11.0, pal.secondary).w(30.0));
+    }
+    line
+}
+
+fn short_count(tokens: u32) -> String {
+    match tokens {
+        0..=999 => tokens.to_string(),
+        1000..=9999 => format!("{:.1}k", tokens as f32 / 1000.0),
+        _ => format!("{}k", tokens / 1000),
+    }
+}
+
+fn context_ring(pal: &Pal, kit: &Kit, (used, size): (u32, u32)) -> El {
+    let share = used as f32 / size.max(1) as f32;
+    let mut tint = kit.clone();
+    tint.c.icon_muted = if share > 0.9 { pal.danger } else { pal.accent };
+    row()
+        .key("context-use")
+        .role("button")
+        .label(format!("Context: {used} of {size} tokens used"))
+        .help("How much of the chat the model can hold is in use")
+        .focusable(true)
+        .h(26.0)
+        .gap(6.0)
+        .center_y()
+        .shrink()
+        .on_press(move |app: &mut App, tx: &mut Tx| {
+            app.say(
+                format!(
+                    "This chat uses {used} of {size} tokens ({:.0}%). When it is full, the oldest messages are left out.",
+                    share * 100.0
+                ),
+                tx,
+            )
+        })
+        .child(ProgressCircle::new(share).size(15.0).build(&tint).shrink())
+        .child(
+            label(
+                format!("{} / {}", short_count(used), short_count(size)),
+                11.0,
+                pal.secondary,
+            )
+            .shrink(),
+        )
 }
 
 fn download_strip(app: &App, pal: &Pal) -> Option<El> {

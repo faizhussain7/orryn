@@ -9,6 +9,7 @@ use super::theme::{
 use super::{App, COLUMN, Layout, MOBILE, icons};
 use crate::device::human_bytes;
 use crate::state::AppSettings;
+use crate::thinking::Thinking;
 use crate::tools;
 use crate::update::{Phase, SUPPORTED};
 
@@ -100,21 +101,40 @@ fn assistant(app: &App, pal: &Pal, kit: &Kit, settings: &AppSettings) -> El {
             settings.show_cards,
             |s| s.show_cards = !s.show_cards,
         ))
-        .child(switch_line(
+        .child(choice(
             pal,
-            kit,
-            "Interactive cards",
-            "Sends card instructions so the model can build live cards",
-            settings.interactive_cards,
-            |s| s.interactive_cards = !s.interactive_cards,
+            "Thinking",
+            "Auto thinks only for harder questions, code, files and pages",
+            &[("Auto", 0), ("Always", 1), ("Never", 2)],
+            settings.thinking as u64,
+            |s, value| {
+                s.thinking = match value {
+                    1 => Thinking::On,
+                    2 => Thinking::Off,
+                    _ => Thinking::Auto,
+                }
+            },
+        ))
+        .child(choice(
+            pal,
+            "Thinking length",
+            "Stops long thoughts and moves on to the answer",
+            &[
+                ("No limit", 0),
+                ("Short", 512),
+                ("Medium", 2048),
+                ("Long", 8192),
+            ],
+            settings.thinking_limit as u64,
+            |s, value| s.thinking_limit = value as usize,
         ))
         .child(switch_line(
             pal,
             kit,
-            "Thinking",
-            "Reasoning models think before answering. Slower",
-            settings.think,
-            |s| s.think = !s.think,
+            "Usage in the message box",
+            "Shows how much context, CPU and GPU is in use",
+            settings.show_usage,
+            |s| s.show_usage = !s.show_usage,
         ))
         .child(switch_line(
             pal,

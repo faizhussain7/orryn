@@ -3,7 +3,7 @@ mod echo;
 #[cfg(feature = "llm")]
 mod llama;
 
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use serde_json::Value;
 
@@ -41,6 +41,20 @@ pub struct GenerationStats {
     pub truncated: bool,
 }
 
+static CONTEXT_USED: AtomicU32 = AtomicU32::new(0);
+static CONTEXT_SIZE: AtomicU32 = AtomicU32::new(0);
+
+pub fn context() -> Option<(u32, u32)> {
+    let size = CONTEXT_SIZE.load(Ordering::Relaxed);
+    (size > 0).then(|| (CONTEXT_USED.load(Ordering::Relaxed), size))
+}
+
+#[cfg_attr(not(feature = "llm"), allow(dead_code))]
+fn note_context(used: u32, size: u32) {
+    CONTEXT_USED.store(used, Ordering::Relaxed);
+    CONTEXT_SIZE.store(size, Ordering::Relaxed);
+}
+
 pub trait InferenceEngine: Send + Sync {
     fn label(&self) -> &str;
     fn ready(&self) -> bool;
@@ -68,17 +82,17 @@ pub fn unload_cached_model(path: Option<&std::path::Path>) {
     }
 }
 
-pub fn build_engine(state: &SharedState) -> Box<dyn InferenceEngine> {
-    let think = state.read().settings.think;
-    engine(state, think)
+pub fn build_engine(state: &SharedState, think: bool, page: bool) -> Box<dyn InferenceEngine> {
+    engine(state, think, page)
 }
 
 pub fn build_quiet_engine(state: &SharedState) -> Box<dyn InferenceEngine> {
-    engine(state, false)
+    engine(state, false, false)
 }
 
-fn engine(state: &SharedState, think: bool) -> Box<dyn InferenceEngine> {
+fn engine(state: &SharedState, think: bool, page: bool) -> Box<dyn InferenceEngine> {
     let guard = state.read();
+    let budget = guard.settings.thinking_limit;
     let active = guard.settings.active_model.clone();
     let info = active.as_ref().and_then(|id| guard.find_model(id));
     let ready = active
@@ -111,7 +125,7 @@ fn engine(state: &SharedState, think: bool) -> Box<dyn InferenceEngine> {
 
     #[cfg(feature = "llm")]
     {
-        match llama::LlamaEngine::load(&path, &info.name, think) {
+        match llama::LlamaEngine::load(&path, &info.name, think, page, budget) {
             Ok(engine) => return Box::new(engine),
             Err(err) => {
                 return Box::new(EchoEngine::download_only(&info.name, &err));
@@ -121,7 +135,7 @@ fn engine(state: &SharedState, think: bool) -> Box<dyn InferenceEngine> {
 
     #[cfg(not(feature = "llm"))]
     {
-        let _ = (path, think);
+        let _ = (path, think, page, budget);
         Box::new(EchoEngine::download_only(
             &info.name,
             "Model file is on disk, but this build was compiled without the `llm` feature.",
