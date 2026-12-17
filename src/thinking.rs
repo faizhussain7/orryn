@@ -80,7 +80,11 @@ const STEMS: &[&str] = &[
 const CORRECTIONS: &[&str] = &["again", "instead", "not", "dont", "still", "wrong"];
 const LONG: usize = 60;
 const WORTH: usize = 9;
-const BRIEF: usize = 600;
+const BRIEF: usize = if cfg!(target_os = "android") {
+    160
+} else {
+    600
+};
 
 impl Thinking {
     pub fn next(self) -> Self {

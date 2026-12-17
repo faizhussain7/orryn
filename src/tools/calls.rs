@@ -27,6 +27,36 @@ pub fn contains_tool_start(text: &str) -> bool {
             && start
                 .trim_start_matches(|c: char| c == '{' || c.is_whitespace())
                 .starts_with("\"name\""))
+        || written_call(text).is_some()
+}
+
+fn written_call(text: &str) -> Option<usize> {
+    let names_a_tool = |rest: &str| {
+        let value = rest
+            .strip_prefix('{')?
+            .trim_start()
+            .strip_prefix("\"name\"")?
+            .trim_start()
+            .strip_prefix(':')?
+            .trim_start()
+            .strip_prefix('"')?;
+        let (name, _) = value.split_once('"')?;
+        TOOLS
+            .iter()
+            .any(|spec| spec.name == name && super::offered_here(name))
+            .then_some(())
+    };
+    text.match_indices('{').map(|(at, _)| at).find(|&at| {
+        let line = text[..at].rsplit('\n').next().unwrap_or_default();
+        line.trim().is_empty() && names_a_tool(&text[at..]).is_some()
+    })
+}
+
+fn first_json(text: &str) -> Option<Value> {
+    serde_json::Deserializer::from_str(text)
+        .into_iter::<Value>()
+        .next()?
+        .ok()
 }
 
 fn canonical(text: &str) -> String {
@@ -266,6 +296,15 @@ pub fn extract_llm_tool_calls(text: &str) -> Vec<(crate::llm::ToolCallRecord, To
                 calls.extend(parse_tool_value(&call, seq));
             }
         }
+    }
+
+    if calls.is_empty()
+        && let Some(call) = written_call(text).and_then(|at| first_json(&text[at..]))
+        && ["arguments", "args", "parameters"]
+            .iter()
+            .any(|key| call[key].is_object())
+    {
+        calls.extend(parse_tool_value(&call, seq + 1));
     }
 
     calls
@@ -599,6 +638,52 @@ pub fn unread_call(text: &str) -> String {
     }
 }
 
+fn bare_call(text: &str) -> Option<&str> {
+    let start = text.trim_start();
+    let start = start.strip_prefix("```json").unwrap_or(start).trim_start();
+    (start.starts_with('{') && contains_tool_start(text)).then_some(start)
+}
+
+pub fn call_over(text: &str) -> bool {
+    const BLANK: usize = 200;
+    const LONGEST: usize = 4_000;
+    const LONG: &[&str] = &["write_file", "run_command", "show_notification"];
+    if text.len() - text.trim_end().len() > BLANK {
+        return true;
+    }
+    if text.len() > LONGEST && !LONG.iter().any(|name| text.contains(name)) {
+        return true;
+    }
+    if let Some(call) = bare_call(text).or_else(|| written_call(text).map(|at| &text[at..])) {
+        return first_json(call).is_some();
+    }
+    let text = canonical(text);
+    let Some((before, after)) = text.rsplit_once(CLOSE) else {
+        return false;
+    };
+    let after = after.trim_start();
+    before.contains(OPEN) && !after.is_empty() && !after.starts_with(['<', '['])
+}
+
+pub fn without_calls(text: &str) -> String {
+    let cleaned = strip_tool_blocks(text);
+    let answer = crate::reasoning::answer(&cleaned);
+    let before = cleaned.len() - answer.len();
+    let cut = if bare_call(answer).is_some() {
+        before
+    } else if let Some(at) = written_call(answer) {
+        before + at
+    } else {
+        return cleaned;
+    };
+    cleaned[..cut]
+        .trim_end()
+        .trim_end_matches("```json")
+        .trim_end_matches("```")
+        .trim_end()
+        .to_string()
+}
+
 pub fn strip_tool_blocks(text: &str) -> String {
     let text = canonical(text);
     let text = text.as_str();
@@ -654,6 +739,38 @@ pub fn strip_tool_blocks(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_finished_call_ends_the_turn() {
+        let call = "{\n  \"name\": \"use_app\",\n  \"arguments\": {\"app\": \"Notes\", \"task\": \"x\"}\n}";
+        assert!(super::call_over(call));
+        assert!(!super::call_over(&call[..call.len() - 1]));
+        assert!(super::call_over(&format!("{{\"name\":{}", " ".repeat(300))));
+        let tagged = format!("<tool_call>{call}</tool_call>");
+        assert!(!super::call_over(&tagged));
+        assert!(!super::call_over(&format!("{tagged}\n<tool_call>{{")));
+        assert!(super::call_over(&format!("{tagged}\nNow I will")));
+        assert_eq!(super::without_calls(call), "");
+        assert_eq!(
+            super::without_calls(&format!("<think>\nopen it\n</think>\n\n{call}")),
+            "<think>\nopen it\n</think>"
+        );
+        assert_eq!(super::without_calls("Done."), "Done.");
+    }
+
+    #[test]
+    fn a_call_written_after_words_still_runs() {
+        let text = "We need the number.\n\n```json\n{\n  \"name\": \"read_file\",\n  \"arguments\": {\"path\": \"/a.txt\"}\n}\n```\n\nStep 2: open it.";
+        let calls = super::extract_llm_tool_calls(text);
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0.name, "read_file");
+        assert!(super::contains_tool_start(text) && super::call_over(text));
+        assert_eq!(super::without_calls(text), "We need the number.");
+        let person = "Here it is:\n{\"name\": \"Asha\", \"age\": 4}";
+        assert!(!super::contains_tool_start(person));
+        assert!(super::extract_llm_tool_calls(person).is_empty());
+        assert_eq!(super::without_calls(person), person);
+    }
 
     #[test]
     fn every_call_format_is_read() {

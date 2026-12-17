@@ -24,13 +24,17 @@ const START_CTX: u32 = if cfg!(target_os = "android") {
     8192
 };
 const SMALLEST_CTX: u32 = 1024;
-const RUNTIME_MEMORY: u64 = 300 * 1024 * 1024;
+const RUNTIME_MEMORY: u64 = if cfg!(target_os = "macos") {
+    450 * 1024 * 1024
+} else {
+    300 * 1024 * 1024
+};
 const REPLY_RESERVE: usize = 1024;
 const N_BATCH: usize = 512;
 const MARKS: usize = if cfg!(target_os = "android") { 2 } else { 4 };
 const MARK_GAP: usize = 16;
 const STEADY_TEMP: f32 = 0.4;
-const N_UBATCH: u32 = 256;
+const N_UBATCH: u32 = if cfg!(target_os = "macos") { 512 } else { 256 };
 const CALL_TOKENS: &[&str] = &[
     "<tool_call>",
     "</tool_call>",
@@ -116,7 +120,20 @@ fn check_cpu() -> Result<(), String> {
     }
 }
 
-#[cfg(not(target_os = "android"))]
+#[cfg(all(not(target_os = "android"), target_arch = "x86_64"))]
+fn check_cpu() -> Result<(), String> {
+    let able = is_x86_feature_detected!("avx2")
+        && is_x86_feature_detected!("fma")
+        && is_x86_feature_detected!("f16c")
+        && is_x86_feature_detected!("bmi2");
+    if able {
+        Ok(())
+    } else {
+        Err("This computer's processor is too old to run local models.".into())
+    }
+}
+
+#[cfg(not(any(target_os = "android", target_arch = "x86_64")))]
 fn check_cpu() -> Result<(), String> {
     Ok(())
 }
@@ -130,6 +147,7 @@ pub fn unload_cached_model(path: Option<&Path>) {
         Ok(g) => g,
         Err(_) => return,
     };
+    super::opening::forget();
     let should_clear = match (path, guard.as_ref()) {
         (None, Some(_)) => true,
         (Some(target), Some(rt)) => rt.path == target,
@@ -176,14 +194,26 @@ fn context_limit(model: &LlamaModel) -> u32 {
     trained.min(fits.max(START_CTX))
 }
 
+#[cfg(target_os = "android")]
+use super::cores::{settle, threads};
+
+#[cfg(not(target_os = "android"))]
+fn settle() {}
+
+#[cfg(not(target_os = "android"))]
+fn threads() -> i32 {
+    std::thread::available_parallelism().map_or(4, |n| match n.get() {
+        n if cfg!(target_os = "macos") => n.clamp(2, 4),
+        n => (n / 2).clamp(n.min(4), 8),
+    }) as i32
+}
+
 fn open_context(
     model: &'static LlamaModel,
     size: u32,
 ) -> Result<(LlamaContext<'static>, bool), String> {
     let be = backend()?;
-    let n_threads = std::thread::available_parallelism()
-        .map(|n| n.get().clamp(2, 4) as i32)
-        .unwrap_or(4);
+    let n_threads = threads();
     let base = || {
         LlamaContextParams::default()
             .with_n_ctx(NonZeroU32::new(size))
@@ -263,6 +293,7 @@ fn ensure_runtime<'a>(
     guard: &'a mut Option<CachedRuntime>,
     path: &Path,
 ) -> Result<&'a mut CachedRuntime, String> {
+    settle();
     let need_load = match guard.as_ref() {
         Some(rt) => rt.path != path || rt.ctx.is_none(),
         None => true,
@@ -706,6 +737,14 @@ fn rewind(rt: &mut CachedRuntime, shared: usize) -> Result<usize, String> {
     Ok(kept)
 }
 
+fn reset(rt: &mut CachedRuntime) {
+    if let Some(ctx) = rt.ctx.as_mut() {
+        ctx.clear_kv_cache();
+    }
+    rt.cached_tokens.clear();
+    rt.marks.clear();
+}
+
 fn read_in(
     rt: &mut CachedRuntime,
     tokens: &[LlamaToken],
@@ -757,11 +796,7 @@ fn feed(
     };
     match run(rt) {
         Err(_) if kept > 0 => {
-            if let Some(ctx) = rt.ctx.as_mut() {
-                ctx.clear_kv_cache();
-            }
-            rt.cached_tokens.clear();
-            rt.marks.clear();
+            reset(rt);
             run(rt)
         }
         done => done,
@@ -781,7 +816,7 @@ impl InferenceEngine for LlamaEngine {
         true
     }
 
-    fn warm(&self, tools: &[Value], context: &str) {
+    fn warm(&self, tools: &[Value], context: &str, common: &str) {
         let Ok(mut guard) = runtime_slot().lock() else {
             return;
         };
@@ -792,19 +827,41 @@ impl InferenceEngine for LlamaEngine {
             return;
         }
         let model: &LlamaModel = unsafe { &*rt.model };
-        let [one, two] = ["a", "1"].map(|text| {
-            let messages = [ChatMsg::User(text.into())];
-            let (prompt, add_bos) =
-                Self::render_prompt(rt, model, &messages, tools, context, self.think);
-            model.vocab().tokenize(prompt.as_bytes(), add_bos, true)
-        });
-        let shared = one.iter().zip(&two).take_while(|(a, b)| a == b).count();
+        let [one, two, open] =
+            [("a", context), ("1", context), ("1", common)].map(|(text, context)| {
+                let messages = [ChatMsg::User(text.into())];
+                let (prompt, add_bos) =
+                    Self::render_prompt(rt, model, &messages, tools, context, self.think);
+                model.vocab().tokenize(prompt.as_bytes(), add_bos, true)
+            });
+        let same = |other: &[LlamaToken]| one.iter().zip(other).take_while(|(a, b)| a == b).count();
+        let shared = same(&two);
+        let open = same(&open).min(shared);
         if shared == 0 || grow(rt, (shared + REPLY_RESERVE) as u32).is_err() {
             return;
         }
         let mut batch = LlamaBatch::new(N_BATCH, 1);
-        if let Ok(true) = feed(rt, &one[..shared], &mut batch, &AtomicBool::new(false)) {
-            mark(rt);
+        let go = AtomicBool::new(false);
+        if super::opening::SAVED && open > 0 {
+            let open = &one[..open];
+            let restored = rt
+                .ctx
+                .as_mut()
+                .is_some_and(|ctx| super::opening::restore(ctx, &self.path, open));
+            if restored {
+                rt.cached_tokens = open.to_vec();
+            } else if let Ok(true) = read_in(rt, open, &mut batch, &go) {
+                if let Some(ctx) = rt.ctx.as_ref() {
+                    super::opening::save(ctx, &self.path, open);
+                }
+            } else {
+                reset(rt);
+                return;
+            }
+        }
+        match read_in(rt, &one[..shared], &mut batch, &go) {
+            Ok(true) => mark(rt),
+            _ => reset(rt),
         }
     }
 
@@ -814,7 +871,7 @@ impl InferenceEngine for LlamaEngine {
         tools: &[Value],
         memory_context: &str,
         cancel: &AtomicBool,
-        on_chunk: &mut dyn FnMut(&str),
+        on_chunk: &mut dyn FnMut(&str) -> bool,
     ) -> Result<GenerationStats, String> {
         let mut guard = runtime_slot()
             .lock()
@@ -896,6 +953,7 @@ impl InferenceEngine for LlamaEngine {
         let mut pending_bytes: Vec<u8> = Vec::new();
         let mut emitted_any = false;
         let mut finished = false;
+        let mut wanted = true;
         if thought_opened && opening.is_empty() {
             on_chunk("<think>\n");
             emitted_any = true;
@@ -964,7 +1022,7 @@ impl InferenceEngine for LlamaEngine {
                     };
                     if !s.is_empty() {
                         emitted_any = true;
-                        on_chunk(s);
+                        wanted &= on_chunk(s);
                     }
                     pending_bytes.clear();
                 }
@@ -979,7 +1037,7 @@ impl InferenceEngine for LlamaEngine {
                             };
                             if !s.is_empty() {
                                 emitted_any = true;
-                                on_chunk(s);
+                                wanted &= on_chunk(s);
                             }
                         }
                         pending_bytes.drain(..valid_up_to);
@@ -988,6 +1046,10 @@ impl InferenceEngine for LlamaEngine {
             }
 
             generated += 1;
+            if !wanted {
+                finished = true;
+                break;
+            }
             if pos as u32 >= rt.n_ctx && !grow(rt, pos as u32 + 1)? {
                 break;
             }

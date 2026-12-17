@@ -591,7 +591,10 @@ fn step_line(pal: &Pal, kit: &Kit, step: &AgentStep) -> El {
         };
     }
     let mark = if step.status == StepStatus::Running {
-        Spinner::new().build(kit).size(14.0, 14.0)
+        Spinner::new()
+            .fps(super::motion::LOOP)
+            .build(kit)
+            .size(14.0, 14.0)
     } else {
         icon(step_icon(step.kind), 14.0)
             .key("step-done")

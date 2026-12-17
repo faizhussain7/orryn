@@ -187,6 +187,11 @@ fn read_mem_total() -> Option<u64> {
     None
 }
 
+#[cfg_attr(not(feature = "llm"), allow(dead_code))]
+pub fn free_space(path: &Path) -> Option<u64> {
+    disk_space(path).map(|(free, _)| free)
+}
+
 fn disk_space_best() -> Option<(u64, u64)> {
     disk_space(&paths::models_dir())
         .or_else(|| disk_space(Path::new("/data")))

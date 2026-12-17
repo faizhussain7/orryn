@@ -2,6 +2,7 @@ package com.mfhapps.orryn;
 
 import android.accessibilityservice.AccessibilityService;
 import android.accessibilityservice.GestureDescription;
+import android.app.KeyguardManager;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
@@ -9,6 +10,7 @@ import android.graphics.Path;
 import android.graphics.Rect;
 import android.os.Bundle;
 import android.os.Looper;
+import android.os.PowerManager;
 import android.os.SystemClock;
 import android.provider.Settings;
 import android.view.accessibility.AccessibilityEvent;
@@ -28,6 +30,7 @@ public final class OrrynControlService extends AccessibilityService {
     private static final long QUIET_MS = 450;
     private static final long SETTLE_MS = 3_000;
     private static final long OPEN_MS = 10_000;
+    private static final long UNLOCK_MS = 60_000;
     private static final long CONNECT_MS = 4_000;
 
     private static volatile OrrynControlService live;
@@ -190,7 +193,21 @@ public final class OrrynControlService extends AccessibilityService {
         }
     }
 
+    private void unlocked() {
+        PowerManager power = getSystemService(PowerManager.class);
+        KeyguardManager lock = getSystemService(KeyguardManager.class);
+        long end = SystemClock.uptimeMillis() + UNLOCK_MS;
+        while (!power.isInteractive() || lock.isKeyguardLocked()) {
+            if (SystemClock.uptimeMillis() > end) {
+                throw new IllegalStateException(
+                        "The phone is locked. The user has to unlock it and ask again");
+            }
+            SystemClock.sleep(300);
+        }
+    }
+
     private void launch(String app) {
+        unlocked();
         Intent intent = getPackageManager().getLaunchIntentForPackage(app);
         if (intent == null) {
             throw new IllegalStateException("That app cannot be opened");

@@ -231,14 +231,7 @@ impl App {
         if !frozen {
             app.refresh_disk();
             crate::update::tidy();
-            let state = app.state.clone();
-            let _ = std::thread::Builder::new()
-                .name("orryn-warmup".into())
-                .spawn(move || {
-                    let engine = crate::llm::build_engine(&state, None, false);
-                    let (tools, context) = crate::agent::opening(&state);
-                    engine.warm(&tools, &context);
-                });
+            crate::agent::prepare(&app.state);
         }
         app
     }

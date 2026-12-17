@@ -50,7 +50,7 @@ impl InferenceEngine for EchoEngine {
         _tools: &[Value],
         _memory_context: &str,
         _cancel: &AtomicBool,
-        on_chunk: &mut dyn FnMut(&str),
+        on_chunk: &mut dyn FnMut(&str) -> bool,
     ) -> Result<GenerationStats, String> {
         on_chunk(&self.note);
         Ok(GenerationStats {
