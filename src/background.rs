@@ -2,17 +2,22 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
+use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 
 use crate::agent::{Answer, Progress, StepKind, StepStatus, Turn};
 use crate::reasoning;
 use crate::tools::Approval;
 
-const TAIL: usize = 180;
+const TITLE: usize = 60;
+const LABEL: usize = 70;
+const ANSWER: usize = 320;
+const SHOWN_STEPS: usize = 4;
 const BEAT: Duration = Duration::from_secs(1);
 
 struct Live {
     session: String,
     reply: u64,
+    title: String,
     turn: Turn,
     started: i64,
 }
@@ -23,8 +28,8 @@ static WATCHED: AtomicBool = AtomicBool::new(false);
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct View {
     pub title: String,
-    pub text: String,
-    pub steps: String,
+    pub status: String,
+    pub steps: Vec<String>,
     pub done: usize,
     pub chip: &'static str,
     pub started: i64,
@@ -43,13 +48,16 @@ pub struct Question {
 pub struct Held {
     session: String,
     reply: u64,
+    title: String,
     turn: Turn,
 }
 
-pub fn hold(session: &str, reply: u64, turn: &Turn) -> Held {
+pub fn hold(session: &str, reply: u64, prompt: &str, turn: &Turn) -> Held {
+    let title = heading(prompt);
     LIVE.lock().push(Live {
         session: session.to_string(),
         reply,
+        title: title.clone(),
         turn: turn.clone(),
         started: chrono::Utc::now().timestamp_millis(),
     });
@@ -66,6 +74,7 @@ pub fn hold(session: &str, reply: u64, turn: &Turn) -> Held {
     Held {
         session: session.to_string(),
         reply,
+        title,
         turn: turn.clone(),
     }
 }
@@ -99,24 +108,102 @@ pub fn answer(given: &str, yes: bool) {
     }
 }
 
-fn plain(text: &str) -> String {
-    text.split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .replace(['*', '`', '#'], "")
+fn cut(text: &str, most: usize) -> String {
+    let text = text.trim();
+    if text.chars().count() <= most {
+        return text.to_string();
+    }
+    let start: String = text.chars().take(most).collect();
+    let whole = match start.rfind(char::is_whitespace) {
+        Some(at) if at > start.len() / 2 => &start[..at],
+        _ => start.as_str(),
+    };
+    format!(
+        "{}…",
+        whole.trim_end_matches(|c: char| !c.is_alphanumeric() && !")]\"'”’%".contains(c))
+    )
 }
 
-fn tail(text: &str) -> String {
-    let line = plain(text);
-    let skip = line.chars().count().saturating_sub(TAIL);
-    if skip == 0 {
-        return line;
+pub fn readable(markdown: &str) -> String {
+    let options =
+        Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
+    let mut lines = vec![String::new()];
+    let mut hidden = 0usize;
+    let mut cells = 0usize;
+    let mut marker = false;
+    let mut lists: Vec<Option<u64>> = Vec::new();
+    for event in Parser::new_ext(markdown, options) {
+        match event {
+            Event::Start(
+                Tag::CodeBlock(_) | Tag::Image { .. } | Tag::HtmlBlock | Tag::TableHead,
+            ) => {
+                hidden += 1;
+            }
+            Event::End(
+                TagEnd::CodeBlock | TagEnd::Image | TagEnd::HtmlBlock | TagEnd::TableHead,
+            ) => hidden = hidden.saturating_sub(1),
+            _ if hidden > 0 => {}
+            Event::Start(Tag::List(first)) => lists.push(first),
+            Event::End(TagEnd::List(_)) => {
+                lists.pop();
+            }
+            Event::Start(Tag::Item) => {
+                lines.push(match lists.last_mut() {
+                    Some(Some(number)) => {
+                        *number += 1;
+                        format!("{}. ", *number - 1)
+                    }
+                    _ => "• ".into(),
+                });
+                marker = true;
+            }
+            Event::Start(Tag::Paragraph | Tag::Heading { .. }) if marker => marker = false,
+            Event::Start(Tag::Paragraph | Tag::Heading { .. } | Tag::TableRow)
+            | Event::HardBreak
+            | Event::SoftBreak => {
+                lines.push(String::new());
+                cells = 0;
+            }
+            Event::Start(Tag::TableCell) => {
+                if cells > 0
+                    && let Some(line) = lines.last_mut()
+                {
+                    line.push_str(", ");
+                }
+                cells += 1;
+            }
+            Event::Text(text) | Event::Code(text) => {
+                marker = false;
+                if let Some(line) = lines.last_mut() {
+                    line.push_str(&text);
+                }
+            }
+            _ => {}
+        }
     }
-    let end: String = line.chars().skip(skip).collect();
-    format!(
-        "…{}",
-        end.split_once(' ').map_or(end.as_str(), |(_, rest)| rest)
-    )
+    lines
+        .iter()
+        .map(|line| line.split_whitespace().collect::<Vec<_>>().join(" "))
+        .filter(|line| !line.is_empty() && line != "•")
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn heading(prompt: &str) -> String {
+    if prompt.starts_with(crate::tools::RAN) {
+        return "Reading the command's result".into();
+    }
+    let line = cut(&readable(prompt).replace('\n', " "), TITLE);
+    let mut letters = line.chars();
+    match letters.next() {
+        Some(first) => first.to_uppercase().chain(letters).collect(),
+        None => "Working on your reply".into(),
+    }
+}
+
+fn label(text: &str) -> String {
+    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    cut(line.trim_end_matches(['…', '.']), LABEL)
 }
 
 fn question(live: &Live, ask: &Approval) -> Question {
@@ -144,54 +231,43 @@ fn view(live: &Live) -> View {
     let Progress {
         text, steps, ask, ..
     } = live.turn.snapshot();
-    let finished: Vec<&str> = steps
+    let finished: Vec<String> = steps
         .iter()
         .filter(|step| {
             step.status == StepStatus::Done
-                && !matches!(step.kind, StepKind::Generate | StepKind::Note)
+                && matches!(step.kind, StepKind::Tool | StepKind::Web | StepKind::File)
         })
-        .map(|step| step.label.as_str())
+        .map(|step| label(&step.label))
         .collect();
     let done = finished.len();
-    let mut now = View {
-        steps: finished[done.saturating_sub(5)..]
-            .iter()
-            .map(|label| format!("✓ {label}"))
-            .collect::<Vec<_>>()
-            .join("\n"),
-        done,
-        started: live.started,
-        ..View::default()
-    };
     let busy = steps
         .iter()
         .rev()
         .find(|step| step.status == StepStatus::Running && step.kind != StepKind::Generate);
-    let answer = reasoning::answer(&text);
-    if let Some(ask) = &ask {
-        now.title = "Needs your OK".into();
-        now.text = plain(ask.title);
-        now.chip = "OK?";
-        now.ask = Some(question(live, ask));
+    let (status, chip) = if ask.is_some() {
+        ("Waiting for your OK".to_string(), "Your OK")
     } else if let Some(step) = busy {
-        now.title = step.label.clone();
-        now.text = tail(step.detail.as_deref().unwrap_or_default());
-        now.chip = match step.kind {
-            StepKind::Web => "Web",
-            StepKind::File => "File",
-            StepKind::Model => "Loading",
-            _ => "Working",
-        };
-    } else if !answer.trim().is_empty() {
-        now.title = "Writing the reply…".into();
-        now.text = tail(answer);
-        now.chip = "Writing";
+        match step.kind {
+            StepKind::Web => (label(&step.label), "Web"),
+            StepKind::File => (label(&step.label), "File"),
+            StepKind::Model => ("Getting the model ready".into(), "Loading"),
+            StepKind::Thought => ("Thinking it through".into(), "Thinking"),
+            _ => (label(&step.label), "Working"),
+        }
+    } else if !reasoning::answer(&text).trim().is_empty() {
+        ("Writing the reply".into(), "Writing")
     } else {
-        now.title = "Thinking…".into();
-        now.text = tail(&text.replace("<think>", ""));
-        now.chip = "Thinking";
+        ("Thinking it through".into(), "Thinking")
+    };
+    View {
+        title: live.title.clone(),
+        status,
+        steps: finished[done.saturating_sub(SHOWN_STEPS)..].to_vec(),
+        done,
+        chip,
+        started: live.started,
+        ask: ask.as_ref().map(|ask| question(live, ask)),
     }
-    now
 }
 
 fn watch() {
@@ -199,20 +275,27 @@ fn watch() {
     let mut sent = Instant::now();
     loop {
         std::thread::sleep(BEAT);
-        let live = LIVE.lock();
-        let shown = live
-            .iter()
-            .rev()
-            .find(|live| live.turn.snapshot().ask.is_some())
-            .or_else(|| live.last());
-        let Some(shown) = shown else {
-            WATCHED.store(false, Ordering::Release);
+        let now = {
+            let live = LIVE.lock();
+            let shown = live
+                .iter()
+                .rev()
+                .find(|live| live.turn.snapshot().ask.is_some())
+                .or_else(|| live.last())
+                .map(view);
+            if shown.is_none() {
+                WATCHED.store(false, Ordering::Release);
+            }
+            shown
+        };
+        let Some(now) = now else {
+            crate::notify::settled();
             return;
         };
-        let now = view(shown);
-        if now != last || now.ask.is_some() && sent.elapsed() >= BEAT * 2 {
+        if (now != last || now.ask.is_some() && sent.elapsed() >= BEAT * 2)
+            && crate::notify::live(&now)
+        {
             sent = Instant::now();
-            crate::notify::live(&now, &last);
             last = now;
         }
     }
@@ -225,25 +308,45 @@ impl Drop for Held {
         if !live.is_empty() {
             return;
         }
-        let (title, body) = if self.turn.cancelled() {
-            (String::new(), String::new())
-        } else {
-            let end = self.turn.snapshot();
-            match end.finished {
-                Some(Some(Err(problem))) => ("The reply failed".into(), plain(&problem)),
-                _ => {
-                    let answer = plain(reasoning::answer(&end.text));
-                    let mut start: String = answer.chars().take(400).collect();
-                    if start.len() < answer.len() {
-                        start.push('…');
-                    }
-                    if start.is_empty() {
-                        start = "Tap to read it.".into();
-                    }
-                    ("Reply ready".into(), start)
-                }
-            }
+        drop(live);
+        if self.turn.cancelled() {
+            return crate::notify::finished("", "", "");
+        }
+        let end = self.turn.snapshot();
+        let (note, body) = match end.finished {
+            Some(Some(Err(problem))) => ("Could not finish", cut(&readable(&problem), ANSWER)),
+            _ => (
+                "Reply ready",
+                cut(&readable(reasoning::answer(&end.text)), ANSWER),
+            ),
         };
-        crate::notify::finished(title, body);
+        let body = if body.is_empty() {
+            "Open Orryn to see it.".into()
+        } else {
+            body
+        };
+        crate::notify::finished(&self.title, note, &body);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn markdown_never_reaches_a_notification() {
+        let reply = "## Top apps\n\nHere are **three** `apps` using [memory](https://a.b):\n\n| App | Use |\n|---|---|\n| **Cursor** | 3.3% |\n\n- one\n- *two*\n\n3. third\n4. fourth\n\n```ui\ncard \"x\"\n```\n\n![p](u)\n\n<b>Done</b>";
+        assert_eq!(
+            readable(reply),
+            "Top apps\nHere are three apps using memory:\nCursor, 3.3%\n• one\n• two\n3. third\n4. fourth\nDone"
+        );
+    }
+
+    #[test]
+    fn a_request_becomes_a_short_heading() {
+        assert_eq!(heading("open *music* and play"), "Open music and play");
+        assert_eq!(heading("   "), "Working on your reply");
+        let long = heading(&"plan a quiet week in Kyoto, ".repeat(6));
+        assert!(long.chars().count() <= TITLE + 1 && long.ends_with('…') && !long.contains(",…"));
     }
 }

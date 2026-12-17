@@ -9,7 +9,13 @@ use serde::Deserialize;
 use crate::agent::Wake;
 use crate::models::{Handle, download_file};
 
-pub const SUPPORTED: bool = cfg!(any(target_os = "macos", target_os = "windows"));
+pub fn supported() -> bool {
+    static OFFERED: LazyLock<bool> = LazyLock::new(|| {
+        cfg!(any(target_os = "macos", target_os = "windows"))
+            || cfg!(target_os = "android") && crate::platform::updates::offered()
+    });
+    *OFFERED
+}
 
 const RELEASES: &str = "https://api.github.com/repos/faizhussain7/orryn/releases?per_page=15";
 const SUMS: &str = "SHA256SUMS.txt";
@@ -76,7 +82,7 @@ impl Updater {
     }
 
     pub fn check(&self, quiet: bool, wake: Wake) {
-        if !SUPPORTED || self.shared.lock().phase.busy() {
+        if !supported() || self.shared.lock().phase.busy() {
             return;
         }
         self.set(Phase::Checking, &wake);
@@ -112,16 +118,27 @@ impl Updater {
             .name("orryn-update".into())
             .spawn(move || {
                 let work = work_dir();
-                let result = fetch(&release, &work, &this, &wake).and_then(|file| {
-                    this.set(Phase::Installing(release.version.clone()), &wake);
-                    install(&file, &work)
-                });
-                let _ = std::fs::remove_dir_all(&work);
+                let result = allowed()
+                    .and_then(|()| fetch(&release, &work, &this, &wake))
+                    .and_then(|file| {
+                        this.set(Phase::Installing(release.version.clone()), &wake);
+                        install(&file, &work)
+                    });
                 match result {
                     Ok(()) => this.set(Phase::Ready(release.version.clone()), &wake),
                     Err(error) => this.set(Phase::Failed(error), &wake),
                 }
             });
+    }
+
+    pub fn finish(&self, wake: &Wake) -> bool {
+        match swap() {
+            Ok(()) => true,
+            Err(error) => {
+                self.set(Phase::Failed(error), wake);
+                false
+            }
+        }
     }
 }
 
@@ -130,10 +147,30 @@ fn work_dir() -> PathBuf {
 }
 
 pub fn tidy() {
-    if !SUPPORTED {
+    if !cfg!(any(
+        target_os = "macos",
+        target_os = "windows",
+        target_os = "android"
+    )) {
         return;
     }
-    let _ = std::fs::remove_dir_all(work_dir());
+    let current = number(env!("CARGO_PKG_VERSION"));
+    let newer = std::fs::read_dir(work_dir())
+        .into_iter()
+        .flatten()
+        .flatten()
+        .any(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            name.split('-').nth(1).and_then(number) > current
+        });
+    if !newer {
+        let _ = std::fs::remove_dir_all(work_dir());
+    }
+    #[cfg(target_os = "macos")]
+    if let Ok((_, fresh, old)) = places() {
+        let _ = std::fs::remove_dir_all(fresh);
+        let _ = std::fs::remove_dir_all(old);
+    }
     if !cfg!(target_os = "windows") {
         return;
     }
@@ -157,6 +194,8 @@ struct ListedRelease {
     #[serde(default)]
     draft: bool,
     #[serde(default)]
+    prerelease: bool,
+    #[serde(default)]
     assets: Vec<ListedAsset>,
 }
 
@@ -168,7 +207,9 @@ struct ListedAsset {
 
 fn asset_name(version: &str) -> String {
     let arm = std::env::consts::ARCH == "aarch64";
-    if cfg!(target_os = "windows") {
+    if cfg!(target_os = "android") {
+        format!("Orryn-{version}-android-arm64.apk")
+    } else if cfg!(target_os = "windows") {
         let arch = if arm { "arm64" } else { "x64" };
         format!("Orryn-{version}-windows-{arch}.zip")
     } else {
@@ -203,7 +244,7 @@ fn newest(listed: Vec<ListedRelease>, current: &str) -> Option<Release> {
     let current = number(current)?;
     listed
         .into_iter()
-        .filter(|release| !release.draft)
+        .filter(|release| !release.draft && !release.prerelease)
         .filter_map(|release| {
             let version = release.tag_name.trim_start_matches('v').to_string();
             let found = number(&version).filter(|found| *found > current)?;
@@ -246,10 +287,13 @@ fn fetch(
 ) -> Result<PathBuf, String> {
     let wanted = expected(&text(&release.sums)?, &release.file)
         .ok_or("The release has no checksum for this download")?;
+    let path = work.join(&release.file);
+    if sum(&path).is_some_and(|found| found == wanted) {
+        return Ok(path);
+    }
     let storage = |_| "Not enough space to download the update".to_string();
     let _ = std::fs::remove_dir_all(work);
     std::fs::create_dir_all(work).map_err(storage)?;
-    let path = work.join(&release.file);
 
     if !release.url.starts_with("https://") {
         return Err("The update address is not secure".into());
@@ -276,9 +320,89 @@ fn fetch(
     })
     .map_err(|error| error.replace(" · download again to resume", ""))?;
     if found != wanted {
+        let _ = std::fs::remove_file(&path);
         return Err("The download did not match its checksum".into());
     }
     Ok(path)
+}
+
+fn sum(path: &Path) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut hasher = Sha256::new();
+    std::io::copy(&mut file, &mut hasher).ok()?;
+    Some(
+        hasher
+            .finalize()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect(),
+    )
+}
+
+#[cfg(target_os = "macos")]
+fn places() -> Result<(PathBuf, PathBuf, PathBuf), String> {
+    let exe = std::env::current_exe().map_err(|_| "Orryn could not find itself")?;
+    let app = exe
+        .ancestors()
+        .find(|path| path.extension().is_some_and(|ext| ext == "app"))
+        .ok_or("Updates work only in the installed app")?;
+    let parent = app.parent().ok_or("Orryn could not find its folder")?;
+    Ok((
+        app.to_path_buf(),
+        parent.join(".Orryn-new.app"),
+        parent.join(".Orryn-old.app"),
+    ))
+}
+
+#[cfg(target_os = "macos")]
+fn allowed() -> Result<(), String> {
+    let (app, _, _) = places()?;
+    let place = app.to_string_lossy();
+    if place.contains("/AppTranslocation/") || place.starts_with("/Volumes/") {
+        return Err("Move Orryn to Applications, open it from there, then update".into());
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "android")]
+fn allowed() -> Result<(), String> {
+    if crate::platform::updates::allowed() {
+        Ok(())
+    } else {
+        Err("Allow Orryn to install apps in Android settings, then try again".into())
+    }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "android")))]
+fn allowed() -> Result<(), String> {
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn swap() -> Result<(), String> {
+    let (app, fresh, old) = places()?;
+    let blocked = "Orryn could not replace itself. Install the new version from GitHub";
+    if !fresh.is_dir() {
+        return Err("The update is no longer there. Try again".into());
+    }
+    let _ = std::fs::remove_dir_all(&old);
+    std::fs::rename(&app, &old).map_err(|_| blocked)?;
+    if std::fs::rename(&fresh, &app).is_err() {
+        let _ = std::fs::rename(&old, &app);
+        return Err(blocked.into());
+    }
+    Ok(())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn swap() -> Result<(), String> {
+    Ok(())
+}
+
+#[cfg(target_os = "android")]
+fn install(file: &Path, _work: &Path) -> Result<(), String> {
+    crate::platform::updates::install(&file.to_string_lossy())
 }
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
@@ -299,21 +423,9 @@ fn run(command: &mut std::process::Command) -> Result<(), String> {
 fn install(image: &Path, work: &Path) -> Result<(), String> {
     use std::process::Command;
 
-    let exe = std::env::current_exe().map_err(|_| "Orryn could not find itself")?;
-    let app = exe
-        .ancestors()
-        .find(|path| path.extension().is_some_and(|ext| ext == "app"))
-        .ok_or("Updates work only in the installed app")?;
-    let place = app.to_string_lossy();
-    if place.contains("/AppTranslocation/") || place.starts_with("/Volumes/") {
-        return Err("Move Orryn to Applications, open it from there, then update".into());
-    }
-    let parent = app.parent().ok_or("Orryn could not find its folder")?;
-    let fresh = parent.join(".Orryn-new.app");
-    let old = parent.join(".Orryn-old.app");
+    let (_, fresh, _) = places()?;
     let mount = work.join("mount");
     std::fs::create_dir_all(&mount).map_err(|_| "The update could not be unpacked")?;
-
     run(Command::new("/usr/bin/hdiutil")
         .args([
             "attach",
@@ -336,20 +448,10 @@ fn install(image: &Path, work: &Path) -> Result<(), String> {
     let _ = run(Command::new("/usr/bin/hdiutil")
         .args(["detach", "-force"])
         .arg(&mount));
-
-    let blocked = "Orryn could not replace itself. Install the new version from GitHub";
-    let swapped = copied.and_then(|()| {
-        let _ = std::fs::remove_dir_all(&old);
-        std::fs::rename(app, &old).map_err(|_| blocked)?;
-        if std::fs::rename(&fresh, app).is_err() {
-            let _ = std::fs::rename(&old, app);
-            return Err(blocked.into());
-        }
-        Ok(())
-    });
-    let _ = std::fs::remove_dir_all(&fresh);
-    let _ = std::fs::remove_dir_all(&old);
-    swapped
+    if copied.is_err() {
+        let _ = std::fs::remove_dir_all(&fresh);
+    }
+    copied
 }
 
 #[cfg(target_os = "windows")]
@@ -409,7 +511,7 @@ fn install(archive: &Path, work: &Path) -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+#[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "android")))]
 fn install(_file: &Path, _work: &Path) -> Result<(), String> {
     Err("Updates are not available on this system".into())
 }
@@ -426,6 +528,7 @@ mod tests {
         ListedRelease {
             tag_name: tag.into(),
             draft,
+            prerelease: false,
             assets: vec![asset(asset_name(version)), asset(SUMS.into())],
         }
     }

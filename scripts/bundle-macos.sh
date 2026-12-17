@@ -79,7 +79,11 @@ cat >"$APP/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 
-codesign --force --deep --sign - "$APP"
+codesign --force --deep --timestamp=none --sign "${ORRYN_SIGN_IDENTITY:--}" "$APP"
+codesign --verify --deep --strict "$APP"
+if [[ -n "${ORRYN_SIGN_IDENTITY:-}" ]]; then
+  codesign -d -r- "$APP" 2>/dev/null | grep certificate >/dev/null
+fi
 
 STAGE="$ROOT/dist/dmg"
 DMG="$ROOT/dist/Orryn-$VERSION-macos-$(uname -m).dmg"

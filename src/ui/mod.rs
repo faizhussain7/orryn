@@ -5,6 +5,7 @@ mod icons;
 mod logo;
 mod memory;
 mod models;
+mod motion;
 mod pages;
 mod palette;
 mod scenes;
@@ -164,6 +165,7 @@ pub struct App {
     pub update: Updater,
     pub login: Arc<AtomicBool>,
     splash: Option<Instant>,
+    side: f32,
     placed: Option<(desktop::Frame, Instant)>,
     picked: Picked,
     ran: Ran,
@@ -219,6 +221,7 @@ impl App {
             frozen,
             update: Updater::default(),
             login: Arc::default(),
+            side: 1.0,
             splash: (!MOBILE && !frozen).then(|| Instant::now() + SPLASH),
             placed: None,
             picked: Picked::default(),
@@ -317,6 +320,12 @@ impl App {
     }
 
     pub fn go(&mut self, tab: Tab, tx: &mut Tx) {
+        let place = |tab: Tab| Tab::ALL.iter().position(|t| *t == tab);
+        self.side = if place(tab) < place(self.tab) {
+            -1.0
+        } else {
+            1.0
+        };
         self.tab = tab;
         self.sheet = None;
         tx.blur();
@@ -731,9 +740,9 @@ impl App {
             }
             if !MOBILE {
                 self.read_login();
-                if self.state.read().settings.check_updates {
-                    self.update.check(true, self.wake());
-                }
+            }
+            if self.state.read().settings.check_updates {
+                self.update.check(true, self.wake());
             }
         }
         if self.chat.pending() {
@@ -1021,10 +1030,7 @@ fn view(app: &App, cx: &mut Cx<App>) -> El {
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .transition(Transition::asymmetric(
-            Transition::opacity(),
-            Transition::none(),
-        ))
+        .transition(motion::page(app.side))
         .child(page);
     let mut stage = col().w_full().grow(1.0).min_h(0.0).child(body);
     if glass {
@@ -1069,11 +1075,11 @@ fn view(app: &App, cx: &mut Cx<App>) -> El {
             .pl(left)
             .pr(right)
             .pb(bottom.max(keyboard))
-            .child(sidebar(app, &pal, &kit))
+            .child(sidebar(app, &pal))
             .child(
                 col()
                     .key("stage")
-                    .motion(kit.motion.disclosure)
+                    .motion(motion::MOVE)
                     .grow(1.0)
                     .min_w(0.0)
                     .h_full()
@@ -1083,7 +1089,7 @@ fn view(app: &App, cx: &mut Cx<App>) -> El {
                     .child(
                         col()
                             .key("stage-card")
-                            .motion(kit.motion.disclosure)
+                            .motion(motion::MOVE)
                             .w_full()
                             .h_full()
                             .radius(22.0)
@@ -1235,11 +1241,11 @@ fn engine_chip(app: &App, pal: &Pal) -> El {
         .child(icon(&icons::DOWN, 12.0).color(pal.muted))
 }
 
-fn sidebar(app: &App, pal: &Pal, kit: &rune_kit::Kit) -> El {
+fn sidebar(app: &App, pal: &Pal) -> El {
     const ROW: f32 = 40.0;
     let slim = app.state.read().settings.slim_sidebar;
     let width = if slim { SLIM_W } else { SIDEBAR_W };
-    let spring = kit.motion.disclosure;
+    let spring = motion::MOVE;
     let fade = || Transition::offset(-10.0, 0.0).combined(Transition::opacity());
     let current = Tab::ALL.iter().position(|t| *t == app.tab).unwrap_or(0);
     let mut nav = col()
@@ -1250,7 +1256,7 @@ fn sidebar(app: &App, pal: &Pal, kit: &rune_kit::Kit) -> El {
             el().key("nav-marker")
                 .absolute(0.0, ROW * current as f32)
                 .size(width - 24.0, ROW)
-                .motion(spring)
+                .motion(motion::MOVE)
                 .radius(14.0)
                 .fill(pal.accent_soft),
         );
@@ -1533,6 +1539,7 @@ fn tab_bar(app: &App, pal: &Pal, width: f32, inset: f32) -> El {
             el().key("dock-marker")
                 .absolute(6.0 + item * current as f32, 5.0)
                 .size(item, DOCK - 12.0)
+                .motion(motion::MOVE)
                 .radius((DOCK - 12.0) / 2.0)
                 .fill(pal.accent_soft),
         );
@@ -1562,7 +1569,12 @@ fn tab_bar(app: &App, pal: &Pal, width: f32, inset: f32) -> El {
                     app.go(tab, tx);
                     app.tap(tx);
                 })
-                .child(icon(tab.mark(on), 21.0).color(color))
+                .child(
+                    icon(tab.mark(on), 21.0)
+                        .color(color)
+                        .scale(if on { 1.1 } else { 1.0 })
+                        .scale_motion(motion::MOVE),
+                )
                 .child(name),
         );
     }

@@ -1,6 +1,6 @@
 [package]
 name = "orryn"
-version = "1.5.1"
+version = "1.6.0"
 edition = "2024"
 rust-version = "1.99"
 authors = ["MFH Apps", "MFH APP Studio"]
@@ -40,6 +40,7 @@ calamine = "0.40"
 cfb = "0.17"
 lopdf = { version = "0.48", default-features = false }
 roxmltree = "0.21"
+pulldown-cmark = { version = "0.13", default-features = false }
 zip = { version = "9", default-features = false, features = ["deflate-flate2", "deflate-flate2-zlib-rs"] }
 
 [target.'cfg(any(target_os = "android", target_os = "linux"))'.dependencies]

@@ -29,7 +29,32 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: Swatinem/rust-cache@v2
+      - name: Restore the signing certificate
+        env:
+          CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE_BASE64 }}
+          PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -z "$CERTIFICATE" ]; then
+            echo "::warning::MACOS_CERTIFICATE_BASE64 is missing, so macOS will ask for permissions again after this update"
+            exit 0
+          fi
+          KEYCHAIN="$RUNNER_TEMP/orryn.keychain-db"
+          LOCK="$(uuidgen)"
+          printf %s "$CERTIFICATE" | base64 --decode >"$RUNNER_TEMP/orryn.p12"
+          security create-keychain -p "$LOCK" "$KEYCHAIN"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN"
+          security unlock-keychain -p "$LOCK" "$KEYCHAIN"
+          security import "$RUNNER_TEMP/orryn.p12" -k "$KEYCHAIN" -P "$PASSWORD" -T /usr/bin/codesign
+          rm -f "$RUNNER_TEMP/orryn.p12"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$LOCK" "$KEYCHAIN" >/dev/null
+          security list-keychains -d user -s "$KEYCHAIN" "$HOME/Library/Keychains/login.keychain-db"
+          IDENTITY="$(security find-identity -p codesigning "$KEYCHAIN" | sed -n 's/^ *1) \([0-9A-F]\{40\}\) .*/\1/p' | head -n 1)"
+          test -n "$IDENTITY" || { echo "::error::The macOS certificate has no signing identity"; exit 1; }
+          echo "ORRYN_SIGN_IDENTITY=$IDENTITY" >>"$GITHUB_ENV"
       - run: scripts/bundle-macos.sh
+      - if: always()
+        run: security delete-keychain "$RUNNER_TEMP/orryn.keychain-db" 2>/dev/null || true
       - uses: actions/upload-artifact@v7
         with:
           name: Orryn-macOS

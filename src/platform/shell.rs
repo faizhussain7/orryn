@@ -40,9 +40,17 @@ const LOOKS: &[&str] = &[
     "sw_vers", "mdls", "mdfind", "vm_stat", "getprop",
 ];
 
+const SIFTS: &[&str] = &["head", "tail", "sort-object", "select-object"];
+
 pub fn only_looks(command: &str) -> bool {
+    let mut parts = command.split('|');
+    let first = parts.next().unwrap_or_default();
+    looks_with(first, LOOKS) && parts.all(|part| looks_with(part, SIFTS))
+}
+
+fn looks_with(command: &str, allowed: &[&str]) -> bool {
     let first = command.split_whitespace().next().unwrap_or_default();
-    LOOKS.contains(&first.to_lowercase().as_str())
+    allowed.contains(&first.to_lowercase().as_str())
         && !command.contains("//")
         && !(cfg!(target_os = "windows") && command.to_lowercase().contains(" -c"))
         && !command.contains("\\\\")
@@ -182,7 +190,50 @@ pub fn risky(command: &str) -> bool {
         .any(|word| ASK.contains(&word))
 }
 
+fn missing(command: &str) -> Option<String> {
+    const SPECIAL: &[char] = &[
+        '|', ';', '&', '$', '`', '*', '?', '[', '{', '\\', '\'', '"', '<', '>', '\n',
+    ];
+    let mut words = command.split_whitespace();
+    if command.contains(SPECIAL) || !matches!(words.next(), Some("rm" | "rmdir")) {
+        return None;
+    }
+    let home = crate::files::home()?;
+    let gone = words
+        .filter(|word| !word.starts_with('-'))
+        .map(|name| home.join(name.strip_prefix("~/").unwrap_or(name)))
+        .find(|path| path.symlink_metadata().is_err())?;
+    let parts: Vec<_> = gone.iter().skip(1).collect();
+    let near = (0..parts.len())
+        .map(|from| home.join(parts[from..].iter().collect::<std::path::PathBuf>()))
+        .find(|path| path.exists());
+    let advice = near.map_or_else(
+        || "Look for the right path first.".to_string(),
+        |path| format!("Did you mean {}?", path.display()),
+    );
+    Some(format!(
+        "Nothing was deleted, because {} does not exist. {advice}",
+        gone.display()
+    ))
+}
+
+fn linux_only(text: &str) -> bool {
+    cfg!(target_os = "macos")
+        && [
+            "illegal option",
+            "invalid option",
+            "illegal keyword",
+            "unrecognized option",
+            "illegal time format",
+        ]
+        .iter()
+        .any(|sign| text.contains(sign))
+}
+
 pub fn run(command: &str, stop: &AtomicBool) -> Result<String, String> {
+    if let Some(problem) = missing(command) {
+        return Err(problem);
+    }
     let mut process = shell(command);
     if let Some(home) = crate::files::home().filter(|home| std::fs::read_dir(home).is_ok()) {
         process.current_dir(home);
@@ -226,8 +277,13 @@ pub fn run(command: &str, stop: &AtomicBool) -> Result<String, String> {
         format!("It {ended} and printed nothing.")
     } else {
         format!(
-            "It {ended} and printed:\n```\n{}\n```",
-            text.replace("```", "'''")
+            "It {ended} and printed:\n```\n{}\n```{}",
+            text.replace("```", "'''"),
+            if linux_only(&text) {
+                "\nThat option is from Linux. Use the BSD form that macOS has."
+            } else {
+                ""
+            }
         )
     })
 }

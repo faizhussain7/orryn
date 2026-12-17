@@ -138,6 +138,13 @@ public final class OrrynBridge {
                         args.getString("text"));
             case "screenPress":
                 return OrrynControlService.press(args.getString("id"), args.getString("key"));
+            case "updateOffered": return OrrynUpdates.offered(app);
+            case "updateAllowed":
+                return app.getPackageManager().canRequestPackageInstalls()
+                        || activity.get() != null && visit(activity.get(), "installs",
+                                new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                        Uri.fromParts("package", app.getPackageName(), null)));
+            case "updateInstall": return OrrynUpdates.install(app, args.getString("path"));
             case "systemBars": return OrrynBars.set(activity.get(), args.getBoolean("dark"));
             case "openFile": return openFile(args.getString("path"));
             case "openApp": return openApp(args.getString("name"));
@@ -211,7 +218,10 @@ public final class OrrynBridge {
             return Environment.isExternalStorageManager();
         }
         if (key.equals("control")) {
-            return OrrynControlService.ready();
+            return OrrynControlService.allowed(app);
+        }
+        if (key.equals("installs")) {
+            return app.getPackageManager().canRequestPackageInstalls();
         }
         String[] wanted = permissionsFor(key);
         if (wanted.length == 0) {
@@ -274,7 +284,7 @@ public final class OrrynBridge {
         return granted(key);
     }
 
-    private static boolean start(Intent intent) {
+    static boolean start(Intent intent) {
         Activity current = activity.get();
         Context from = current != null ? current : app;
         if (current == null) {

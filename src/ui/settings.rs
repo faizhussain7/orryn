@@ -13,7 +13,7 @@ use crate::state::AppSettings;
 use crate::support;
 use crate::thinking::Thinking;
 use crate::tools;
-use crate::update::{Phase, SUPPORTED};
+use crate::update::{Phase, supported};
 
 fn line(pal: &Pal, title: &str, hint: impl Into<String>, control: El) -> El {
     row()
@@ -394,10 +394,14 @@ fn desktop(app: &App, pal: &Pal, kit: &Kit, settings: &AppSettings) -> El {
         )
         .on_press(|app: &mut App, tx: &mut Tx| app.toggle_login(tx)),
     );
-    if !SUPPORTED {
-        return card;
+    if supported() {
+        card = updates(app, pal, kit, settings, card);
     }
-    card = card.child(switch_line(
+    card
+}
+
+fn updates(app: &App, pal: &Pal, kit: &Kit, settings: &AppSettings, card: El) -> El {
+    let card = card.child(switch_line(
         pal,
         kit,
         "Check for updates",
@@ -418,7 +422,10 @@ fn desktop(app: &App, pal: &Pal, kit: &Kit, settings: &AppSettings) -> El {
         Phase::Available(version) => (format!("Version {version} is available"), "Update"),
         Phase::Downloading(version, percent) => (format!("Downloading {version}, {percent}%"), ""),
         Phase::Installing(version) => (format!("Installing {version}"), ""),
-        Phase::Ready(version) => (format!("Version {version} is installed"), "Restart"),
+        Phase::Ready(version) => (
+            format!("Version {version} is ready. Restart to finish"),
+            "Restart",
+        ),
         Phase::Failed(error) => (error, "Try again"),
     };
     let control = if action.is_empty() {
@@ -622,6 +629,14 @@ pub fn view(app: &App, pal: &Pal, kit: &Kit, layout: Layout) -> El {
         page = page
             .child(section_title(pal, "Startup and updates"))
             .child(desktop(app, pal, kit, &settings));
+    } else if supported() {
+        page = page.child(section_title(pal, "Updates")).child(updates(
+            app,
+            pal,
+            kit,
+            &settings,
+            panel(pal).shrink(),
+        ));
     }
 
     let tile = |name: &str, value: String| {

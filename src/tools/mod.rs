@@ -11,7 +11,7 @@ use crate::state::SharedState;
 mod calls;
 mod registry;
 
-pub use calls::{contains_tool_start, extract_llm_tool_calls, strip_tool_blocks};
+pub use calls::{contains_tool_start, extract_llm_tool_calls, strip_tool_blocks, unread_call};
 use registry::{ON_PHONE, ONLINE, TOOLS, offered_here, works_here};
 pub use registry::{about_device, guide, openai_tool_schemas};
 
@@ -383,6 +383,7 @@ pub enum ToolCall {
     },
     UseApp {
         app: String,
+        task: String,
     },
     Tap {
         item: usize,
@@ -390,6 +391,7 @@ pub enum ToolCall {
     TypeText {
         item: usize,
         text: String,
+        enter: bool,
     },
     PressKey {
         key: String,
@@ -445,6 +447,8 @@ impl ToolCall {
                     | Self::OpenFile { .. }
                     | Self::RunCommand { .. }
                     | Self::WriteFile { .. }
+                    | Self::SearchContacts { .. }
+                    | Self::OpenApp { .. }
             )
     }
 
@@ -479,24 +483,24 @@ impl ToolCall {
 
     pub fn step_label(&self) -> String {
         match self {
-            Self::DeviceStatus => "Reading device telemetry…".into(),
+            Self::DeviceStatus => "Checking this device…".into(),
             Self::SearchContacts { query } => {
                 if query.is_empty() {
-                    "Reading Contacts…".into()
+                    "Looking through contacts…".into()
                 } else {
                     format!("Searching Contacts for \"{query}\"…")
                 }
             }
             Self::ListCalendar { days } => format!("Checking Calendar (next {days}d)…"),
             Self::DraftCalendarEvent { title, .. } => format!("Drafting event \"{title}\"…"),
-            Self::GetLocation => "Reading GPS location…".into(),
+            Self::GetLocation => "Finding your location…".into(),
             Self::ListPhotos { .. } => "Checking gallery photos…".into(),
             Self::BluetoothStatus => "Checking Bluetooth devices…".into(),
-            Self::PhoneStatus => "Reading carrier & SIM status…".into(),
-            Self::SensorsStatus => "Inspecting hardware sensors…".into(),
-            Self::HardwareStatus => "Checking camera & mic hardware…".into(),
+            Self::PhoneStatus => "Checking the SIM…".into(),
+            Self::SensorsStatus => "Checking the sensors…".into(),
+            Self::HardwareStatus => "Checking the camera and microphone…".into(),
             Self::SendReminder { .. } => "Making the notification…".into(),
-            Self::ReadClipboard => "Reading clipboard…".into(),
+            Self::ReadClipboard => "Reading the clipboard…".into(),
             Self::OpenMaps { query } => format!("Opening Maps for \"{query}\"…"),
             Self::FindFiles { query } if query.is_empty() => "Looking at recent files…".into(),
             Self::FindFiles { query } => format!("Searching files for \"{query}\"…"),
@@ -511,12 +515,12 @@ impl ToolCall {
             | Self::PressKey { .. } => crate::screen::doing(self),
             Self::RunCommand { .. } => "Using the terminal…".into(),
             Self::WriteFile { path, .. } => format!("Writing \"{path}\"…"),
-            Self::SaveMemory { .. } => "Saving to encrypted Vault…".into(),
-            Self::ListMemories => "Reading encrypted Vault…".into(),
+            Self::SaveMemory { .. } => "Saving to Memory…".into(),
+            Self::ListMemories => "Reading Memory…".into(),
             Self::ListPermissions => "Checking permissions…".into(),
             Self::RequestPermission { perm } => format!("Preparing {} permission…", perm.label()),
             Self::ListTools => "Listing on-device tools…".into(),
-            Self::WebSearch { .. } => "Searching web…".into(),
+            Self::WebSearch { .. } => "Searching the web…".into(),
             Self::ReadPage { .. } => "Reading the page…".into(),
             Self::FindPictures { .. } => "Finding pictures…".into(),
         }
@@ -805,7 +809,9 @@ fn run_open_app(name: &str) -> ToolOutput {
         && !name.chars().any(char::is_control);
     let opened = plain && crate::platform::intents::open_app(name);
     let note = if opened {
-        format!("Opened {name}. To see or use what is in it, call use_app.")
+        format!(
+            "Opened {name}. If the user only wanted it open, say so. To do something in it, call use_app with the task."
+        )
     } else {
         format!("No installed app called \"{name}\" could be opened.")
     };
@@ -967,10 +973,12 @@ pub fn run_action(call: &ToolCall, stop: &AtomicBool) -> ToolOutput {
     }
 }
 
+pub const SKIPPED: &str = "Skipped";
+
 pub fn skipped() -> ToolOutput {
     ToolOutput {
-        llm_context: "The user chose not to allow this. Do not try it again. Finish with what you have, or ask what they would like instead.".into(),
-        ..plain_output("Skipped", false, "You skipped this step.".into())
+        llm_context: "NOT DONE. The user did not allow this step, so nothing was changed. Do not try it again. Go on with the rest if there is any, and say plainly in the reply that this part was not done.".into(),
+        ..plain_output(SKIPPED, false, "You skipped this step.".into())
     }
 }
 

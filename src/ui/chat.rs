@@ -1,13 +1,14 @@
 use std::collections::VecDeque;
 use std::time::Instant;
 
-use rune::{El, LoopSpec, ScrollSpec, Transition, Tx, col, el, icon, row};
+use rune::{El, ScrollSpec, Transition, Tx, col, el, icon, row};
 use rune_kit::{
     Kit, Markdown, MenuItem, ProgressCircle, Skeleton, Spinner, SwipeAction, SwipeRow, TextArea,
     TextInput, context_menu,
 };
 
-use super::logo::{logo, mark};
+use super::logo::{drawn, logo, mark};
+use super::motion::{arrive, chevron, step as step_in, swap, unfold};
 use super::surface;
 use super::theme::{Kind, Pal, button, display, icon_button, label, panel, pill};
 use super::{App, COLUMN, Layout, SHORT, Sheet, Tab, cards, downloaded, icons};
@@ -142,6 +143,7 @@ fn welcome(app: &App, pal: &Pal, width: f32, layout: Layout) -> El {
                 .hover(pal.raised)
                 .press_scale(0.97)
                 .transition(arrive())
+                .enter_delay(0.22 + 0.05 * index as f32)
                 .on_press(move |app: &mut App, tx: &mut Tx| app.send(prompt.clone(), tx))
                 .child(label(question.clone(), 13.0, pal.text).min_w(0.0).wrap()),
         );
@@ -162,8 +164,10 @@ fn welcome(app: &App, pal: &Pal, width: f32, layout: Layout) -> El {
             row()
                 .key("starter-thinking")
                 .h(30.0)
+                .gap(8.0)
                 .center_y()
-                .looping(LoopSpec::opacity(1.2, 0.0, 0.35, 1.0))
+                .transition(arrive())
+                .child(mark(pal, "starter-mark", 16.0, !app.frozen))
                 .child(label("Thinking of ideas…", 12.0, pal.muted)),
         );
     }
@@ -177,11 +181,30 @@ fn welcome(app: &App, pal: &Pal, width: f32, layout: Layout) -> El {
         .items_center()
         .justify_center()
         .children(
-            (layout.height >= SHORT).then(|| logo(pal, "welcome-logo", 104.0, app.chat.pending())),
+            (layout.height >= SHORT).then(|| match (app.chat.pending(), app.frozen) {
+                (false, false) => drawn(pal, "welcome-logo", 104.0),
+                (busy, _) => logo(pal, "welcome-busy", 104.0, busy),
+            }),
         )
-        .child(display(greeting(app.hour()), 32.0, pal.text).pt(8.0))
-        .child(label("Your private super AI", 15.0, pal.accent))
-        .child(label(line, 13.0, pal.secondary));
+        .child(
+            display(greeting(app.hour()), 32.0, pal.text)
+                .pt(8.0)
+                .key("welcome-greeting")
+                .transition(arrive())
+                .enter_delay(0.08),
+        )
+        .child(
+            label("Your private super AI", 15.0, pal.accent)
+                .key("welcome-tagline")
+                .transition(arrive())
+                .enter_delay(0.13),
+        )
+        .child(
+            label(line, 13.0, pal.secondary)
+                .key("welcome-line")
+                .transition(arrive())
+                .enter_delay(0.18),
+        );
     if !ready {
         page = page.child(
             button(pal, "get-model", "Browse models", Kind::Primary)
@@ -213,10 +236,6 @@ fn attachment_chip(pal: &Pal, name: &str) -> El {
             icon_button(pal, "detach", &icons::CLOSE, "Remove attachment")
                 .on_press(|app: &mut App| app.chat.attachment = None),
         )
-}
-
-fn arrive() -> Transition {
-    Transition::offset(0.0, 14.0).combined(Transition::opacity())
 }
 
 fn bubble(app: &App, pal: &Pal, kit: &Kit, message: &Message, width: f32, last: bool) -> El {
@@ -506,6 +525,7 @@ fn approval(pal: &Pal, ask: &Approval, key: &str) -> El {
     ));
     let mut card = panel(pal)
         .key(format!("{key}-ask{id}"))
+        .transition(arrive())
         .shrink()
         .gap(10.0)
         .child(label(ask.title, 14.0, pal.text).w_full().wrap())
@@ -573,7 +593,10 @@ fn step_line(pal: &Pal, kit: &Kit, step: &AgentStep) -> El {
     let mark = if step.status == StepStatus::Running {
         Spinner::new().build(kit).size(14.0, 14.0)
     } else {
-        icon(step_icon(step.kind), 14.0).color(color)
+        icon(step_icon(step.kind), 14.0)
+            .key("step-done")
+            .transition(swap())
+            .color(color)
     };
     row()
         .w_full()
@@ -610,13 +633,19 @@ fn thought(pal: &Pal, message: &Message, text: &str, thinking: bool, key: &str) 
                 }
             })
             .child(label(title, 11.5, pal.muted))
-            .child(icon(&icons::DOWN, 12.0).color(pal.muted)),
+            .child(chevron(
+                pal,
+                &format!("{key}-thought"),
+                message.thought_open,
+            )),
     );
     if message.thought_open && !text.is_empty() {
         block = block.child(
             label(text.to_string(), 12.5, pal.secondary)
                 .wrap()
-                .selectable(true),
+                .selectable(true)
+                .key(format!("{key}-thought-text"))
+                .transition(unfold()),
         );
     }
     block
@@ -649,7 +678,7 @@ fn entry(pal: &Pal, kit: &Kit, message: &Message, at: usize, step: &AgentStep, k
                 }
             })
             .child(step_line(pal, kit, step).grow(1.0).min_w(0.0))
-            .child(icon(&icons::DOWN, 12.0).color(pal.muted).shrink()),
+            .child(chevron(pal, &format!("{key}-step{at}"), open)),
     );
     if open {
         let shown = if step.kind == StepKind::Thought {
@@ -670,10 +699,12 @@ fn entry(pal: &Pal, kit: &Kit, message: &Message, at: usize, step: &AgentStep, k
         };
         block = block.child(
             col()
+                .key(format!("{key}-step{at}-open"))
                 .w_full()
                 .padding(10.0)
                 .radius(10.0)
                 .fill(pal.raised)
+                .transition(unfold())
                 .child(shown),
         );
     }
@@ -690,9 +721,16 @@ fn steps(
     let id = message.id;
     let open = message.steps_open != message.worked();
     let mut block = col().w_full().gap(6.0);
+    let line = |at: usize, step: &AgentStep| {
+        col()
+            .key(format!("{key}-line{at}"))
+            .w_full()
+            .transition(step_in())
+            .child(entry(pal, kit, message, at, step, key))
+    };
     if message.streaming && message.worked() {
         for (at, step) in message.steps.iter().enumerate() {
-            block = block.child(entry(pal, kit, message, at, step, key));
+            block = block.child(line(at, step));
         }
         return block;
     }
@@ -704,7 +742,12 @@ fn steps(
             .find(|s| s.status == StepStatus::Running)
             .or_else(|| message.steps.last());
         return match current {
-            Some(step) => block.child(step_line(pal, kit, step).role("status")),
+            Some(step) => block.child(
+                step_line(pal, kit, step)
+                    .key(format!("{key}-now-{}", step.label))
+                    .transition(step_in())
+                    .role("status"),
+            ),
             None => block,
         };
     }
@@ -742,11 +785,11 @@ fn steps(
                 }
             })
             .child(label(summary, 11.5, pal.muted))
-            .child(icon(&icons::DOWN, 12.0).color(pal.muted)),
+            .child(chevron(pal, &format!("{key}-steps"), open)),
     );
     if open {
         for (at, step) in message.steps.iter().enumerate() {
-            block = block.child(entry(pal, kit, message, at, step, key));
+            block = block.child(line(at, step));
         }
         if message.steps.iter().all(|step| step.output.is_none()) {
             block = block.children(evidence());
@@ -775,6 +818,7 @@ fn composer(app: &App, pal: &Pal, kit: &Kit, width: f32) -> El {
             .size(40.0, 40.0)
             .radius(20.0)
             .fill(pal.raised)
+            .transition(swap())
             .on_press(|app: &mut App, tx: &mut Tx| {
                 app.chat.stop();
                 app.chat.persist(&app.state);
@@ -792,6 +836,9 @@ fn composer(app: &App, pal: &Pal, kit: &Kit, width: f32) -> El {
             .shrink()
             .fill(if ready { pal.accent } else { pal.raised })
             .press_scale(0.9)
+            .scale(if ready { 1.0 } else { 0.92 })
+            .scale_motion(super::motion::MOVE)
+            .transition(swap())
             .on_press(|app: &mut App, tx: &mut Tx| app.send_composer(tx))
             .child(icon(&icons::SEND, 18.0).color(if ready { pal.accent_fg } else { pal.muted }))
     };

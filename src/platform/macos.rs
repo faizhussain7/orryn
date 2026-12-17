@@ -54,6 +54,19 @@ fn controls(ask: bool) -> bool {
     unsafe { AXIsProcessTrustedWithOptions(Retained::as_ptr(&options).cast()) != 0 }
 }
 
+fn forget_older_build() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    let installed = std::env::current_exe()
+        .is_ok_and(|exe| exe.to_string_lossy().contains(".app/Contents/MacOS/"));
+    if installed && !controls(false) {
+        ONCE.call_once(|| {
+            let _ = std::process::Command::new("/usr/bin/tccutil")
+                .args(["reset", "Accessibility", "com.mfhapps.orryn"])
+                .output();
+        });
+    }
+}
+
 pub fn status(key: &str) -> Status {
     unsafe {
         match key {
@@ -159,7 +172,10 @@ pub fn ask(key: &str) -> bool {
             }
             status("location") == Status::Allowed
         }
-        "control" => controls(true),
+        "control" => {
+            forget_older_build();
+            controls(true)
+        }
         _ => false,
     }
 }
@@ -558,6 +574,10 @@ pub fn notify(id: &str, design: &Design) -> bool {
         let _: () = msg_send![&*content, setTitle: &*text(&design.title)];
         let _: () = msg_send![&*content, setSubtitle: &*text(&design.subtitle)];
         let _: () = msg_send![&*content, setBody: &*text(&design.whole_body())];
+        if design.quiet {
+            const PASSIVE: usize = 0;
+            let _: () = msg_send![&*content, setInterruptionLevel: PASSIVE];
+        }
         if !design.silent {
             let sound: Option<Retained<AnyObject>> =
                 msg_send![class!(UNNotificationSound), defaultSound];

@@ -326,7 +326,7 @@ impl Chat {
         let first_step = if let Some(tool) = &request.slash_tool {
             AgentStep::running(StepKind::Tool, tool.step_label(), None)
         } else if request.web.is_some() {
-            AgentStep::running(StepKind::Web, "Searching web…", request.web.clone())
+            AgentStep::running(StepKind::Web, "Searching the web…", request.web.clone())
         } else {
             AgentStep::running(
                 StepKind::Model,
@@ -493,6 +493,7 @@ impl Chat {
                     ChatMsg::User(m.body.clone())
                 } else {
                     ChatMsg::Assistant {
+                        thought: String::new(),
                         content: with_files(reasoning::answer(&m.body), &m.blocks),
                         tool_calls: Vec::new(),
                     }
