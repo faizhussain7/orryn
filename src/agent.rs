@@ -24,7 +24,9 @@ const WEB_RESULTS: usize = if PHONE { 4 } else { 5 };
 const WEB_PAGES: usize = if PHONE { 2 } else { 4 };
 const KEPT_RESULTS: usize = if PHONE { 8_000 } else { 30_000 };
 const CONTROL_WAIT: Duration = Duration::from_secs(120);
-const STEP_THOUGHT: usize = 200;
+const STEP_THOUGHT: usize = if PHONE { 80 } else { 200 };
+const MUSING: usize = if PHONE { 80 } else { 200 };
+const REDRAW: Duration = Duration::from_millis(if PHONE { 120 } else { 33 });
 const REPEATS: usize = 2;
 const STUCK_HINT: usize = 3;
 const STUCK: usize = 5;
@@ -165,6 +167,22 @@ pub fn opening(state: &SharedState) -> (Vec<serde_json::Value>, String) {
     let shapes = state.settings.show_cards;
     let context = system_prompt(&chat::remembered(&state).0, device, web, shapes);
     (tools, context)
+}
+
+pub fn prepare(state: &SharedState) {
+    let state = state.clone();
+    let _ = std::thread::Builder::new()
+        .name("orryn-warmup".into())
+        .spawn(move || {
+            let engine = crate::llm::build_engine(&state, None, false);
+            let (tools, context) = opening(&state);
+            let common = {
+                let state = state.read();
+                let (device, web) = (state.settings.use_tools, state.settings.web_search);
+                system_prompt("", device, web, state.settings.show_cards)
+            };
+            engine.warm(&tools, &context, &common);
+        });
 }
 
 pub type Wake = Arc<dyn Fn() + Send + Sync>;
@@ -507,17 +525,25 @@ impl Worker {
                     chunks += 1;
                     raw.push_str(chunk);
                     if saw_tool_tag {
-                        return;
+                        if chunks % 6 == 1 {
+                            let secs = gen_start.elapsed().as_secs_f32().max(0.05);
+                            self.publish(|p| {
+                                p.step(StepKind::Generate, |s| {
+                                    s.detail = Some(format!("{chunks} tokens · {secs:.1}s"));
+                                });
+                            });
+                        }
+                        return !tools::call_over(reasoning::answer(&raw));
                     }
                     if allow_tools && tools::contains_tool_start(reasoning::answer(&raw)) {
                         saw_tool_tag = true;
                         self.publish(|p| {
-                            p.text = tools::strip_tool_blocks(&raw);
+                            p.text = tools::without_calls(&raw);
                             p.step(StepKind::Generate, |s| {
-                                s.label = "Selecting on-device tool…".into()
+                                s.label = "Choosing the next step…".into()
                             });
                         });
-                        return;
+                        return !tools::call_over(reasoning::answer(&raw));
                     }
                     {
                         let mut p = self.turn.progress.lock();
@@ -534,10 +560,15 @@ impl Worker {
                         last_save = Instant::now();
                         self.checkpoint();
                     }
-                    if last_wake.elapsed() >= Duration::from_millis(33) {
+                    if last_wake.elapsed() >= REDRAW {
                         last_wake = Instant::now();
                         (self.wake)();
                     }
+                    nudged
+                        || !allow_tools
+                        || !chunks.is_multiple_of(8)
+                        || chunks < MUSING
+                        || !musing(reasoning::answer(&raw))
                 },
             );
 
@@ -575,6 +606,11 @@ impl Worker {
             }
 
             let calls = tools::extract_llm_tool_calls(reasoning::answer(&raw));
+            let cleaned = if calls.is_empty() {
+                cleaned
+            } else {
+                tools::without_calls(&raw)
+            };
             let thought = reasoning::split(&cleaned).thought.to_string();
 
             let keep = |whole: bool| {
@@ -971,7 +1007,7 @@ impl Worker {
         outside: bool,
         work: &mut screen::Work,
     ) -> ToolOutput {
-        let start = Instant::now();
+        let mut start = Instant::now();
         let app = match call {
             ToolCall::UseApp { app, .. } => app.clone(),
             _ => screen::app_name(),
@@ -995,6 +1031,7 @@ impl Worker {
                 Some(out) => out,
                 None => {
                     self.show_step(call.step_label(), app);
+                    start = Instant::now();
                     screen::perform(call, work)
                 }
             }
@@ -1287,7 +1324,32 @@ fn with_sources(text: &str, urls: &[String]) -> String {
     text
 }
 
+fn musing(answer: &str) -> bool {
+    const OPENINGS: &[&str] = &[
+        "we are given",
+        "we are going to",
+        "we need to",
+        "we have to",
+        "the user wants",
+        "the user asked",
+        "the user is asking",
+        "okay, the user",
+        "ok, the user",
+        "let me think",
+        "let's break",
+    ];
+    let start: String = answer.trim_start().chars().take(200).collect();
+    let start = start.to_lowercase().replace('\u{2019}', "'");
+    OPENINGS.iter().any(|words| start.starts_with(words))
+        && (start.contains("the user") || start.contains("tool"))
+}
+
 fn stalled(answer: &str, untried: bool) -> Option<&'static str> {
+    if answer.split_whitespace().count() > MUSING / 2 && musing(answer) {
+        return Some(
+            "Do not explain or plan. Use the first tool now, or answer me directly in one or two sentences.",
+        );
+    }
     const REFUSALS: &[&str] = &[
         "can't access",
         "cannot access",

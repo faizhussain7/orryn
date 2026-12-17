@@ -6,6 +6,8 @@ use super::theme::Pal;
 const PHONE: bool = super::MOBILE;
 const WINDOWS: bool = cfg!(target_os = "windows");
 
+pub const LOOP: f32 = if PHONE { 12.0 } else { 30.0 };
+
 pub const MOVE: Spring = if PHONE {
     Spring::new(0.42, 0.22)
 } else if WINDOWS {

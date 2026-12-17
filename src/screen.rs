@@ -7,8 +7,9 @@ use crate::access::Access;
 use crate::platform::screens;
 use crate::tools::{Approval, Check, ToolCall, ToolOutput, plain_output};
 
-const SHOWN: usize = 60;
-const LABEL: usize = 100;
+const PHONE: bool = cfg!(any(target_os = "android", target_os = "ios"));
+const SHOWN: usize = if PHONE { 40 } else { 60 };
+const LABEL: usize = if PHONE { 60 } else { 100 };
 const TYPED: usize = 4_000;
 const TRIES: usize = 2;
 const REMEMBERED: usize = 8;

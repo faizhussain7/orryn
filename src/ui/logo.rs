@@ -66,7 +66,12 @@ fn framed(
     live: Option<&'static Icon>,
 ) -> El {
     let (name, glyph) = match live {
-        Some(live) => ("flow", icon(live, size).icon_playback(AnimPlayback::play())),
+        Some(live) => (
+            "flow",
+            icon(live, size)
+                .icon_playback(AnimPlayback::play())
+                .icon_anim_fps(super::motion::LOOP),
+        ),
         None => ("still", icon(still, size)),
     };
     el().key(key).size(size, size).shrink().child(

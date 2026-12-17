@@ -217,6 +217,7 @@ fn generate(job: &Job, state: &SharedState, prompt: String, wake: &Wake) {
         {
             job.stop.store(true, Ordering::Relaxed);
         }
+        true
     });
     publish(job, &text, wake);
 }

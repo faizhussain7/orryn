@@ -11,7 +11,10 @@ use crate::state::SharedState;
 mod calls;
 mod registry;
 
-pub use calls::{contains_tool_start, extract_llm_tool_calls, strip_tool_blocks, unread_call};
+pub use calls::{
+    call_over, contains_tool_start, extract_llm_tool_calls, strip_tool_blocks, unread_call,
+    without_calls,
+};
 use registry::{ON_PHONE, ONLINE, TOOLS, offered_here, works_here};
 pub use registry::{about_device, guide, openai_tool_schemas};
 

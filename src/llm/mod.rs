@@ -1,9 +1,13 @@
+#[cfg(all(feature = "llm", target_os = "android"))]
+mod cores;
 mod echo;
 
 #[cfg(feature = "llm")]
 mod llama;
 #[cfg(feature = "llm")]
 mod load;
+#[cfg(feature = "llm")]
+mod opening;
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
@@ -64,14 +68,14 @@ pub trait InferenceEngine: Send + Sync {
     fn supports_tools(&self) -> bool {
         false
     }
-    fn warm(&self, _tools: &[Value], _context: &str) {}
+    fn warm(&self, _tools: &[Value], _context: &str, _common: &str) {}
     fn generate_stream(
         &self,
         messages: &[ChatMsg],
         tools: &[Value],
         memory_context: &str,
         cancel: &AtomicBool,
-        on_chunk: &mut dyn FnMut(&str),
+        on_chunk: &mut dyn FnMut(&str) -> bool,
     ) -> Result<GenerationStats, String>;
 }
 

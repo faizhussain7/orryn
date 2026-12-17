@@ -348,6 +348,8 @@ impl Library {
         guard.sync_engine_label();
         guard.save_settings();
         self.status = guard.engine_label.clone();
+        drop(guard);
+        crate::agent::prepare(state);
     }
 
     pub fn delete_local(&mut self, id: &ModelId, state: &SharedState) {
