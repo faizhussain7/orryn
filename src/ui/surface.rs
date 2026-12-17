@@ -1,12 +1,12 @@
 use std::collections::HashMap;
 
-use rune::{El, TextEdit, Tx, col, el, row};
-use rune_kit::{Kit, LineChart, Slider, Switch, TextInput};
+use rune::{El, TextEdit, Tx, col, el, icon, row};
+use rune_kit::{Kit, LineChart, ProgressCircle, Slider, Switch, TextInput};
 
 use super::theme::{Kind as Look, Pal, bullet, button, chip, divider, label, panel, pill, strong};
-use super::{App, cards};
+use super::{App, cards, icons};
 use crate::genui::{GenUiAction, Picture, TimelineStep, UiBlock};
-use crate::surface::{Action, Kind, Node, blank_unfilled, defaults, fill, holds, number};
+use crate::surface::{Action, Kind, Node, blank_unfilled, defaults, fill, holds, number, series};
 
 const GAP: f32 = 8.0;
 
@@ -100,7 +100,7 @@ impl Scene<'_> {
             Kind::Card => {
                 let mut card = panel(pal).key(key).shrink().gap(10.0);
                 if !first.is_empty() {
-                    card = card.child(strong(first, 14.0, pal.text).w_full().wrap());
+                    card = card.child(strong(first, 15.0, pal.text).w_full().wrap());
                 }
                 card.children(self.list(&node.children, key, width - 34.0))
             }
@@ -207,22 +207,21 @@ impl Scene<'_> {
                 let mut stat = col()
                     .key(key)
                     .w_full()
-                    .padding(10.0)
-                    .gap(3.0)
-                    .radius(10.0)
+                    .px(14.0)
+                    .py(12.0)
+                    .gap(4.0)
+                    .radius(14.0)
                     .fill(pal.raised)
-                    .child(label(first, 11.0, pal.muted).w_full().wrap())
+                    .child(label(first, 11.5, pal.muted).w_full().wrap())
                     .child(
-                        strong(self.text(node.arg(1)), 17.0, self.tone(&node.tone))
+                        strong(self.text(node.arg(1)), 21.0, self.tone(&node.tone))
                             .w_full()
                             .wrap(),
                     );
                 if !node.arg(2).is_empty() {
-                    stat = stat.child(
-                        label(self.text(node.arg(2)), 11.0, pal.muted)
-                            .w_full()
-                            .wrap(),
-                    );
+                    let hint = self.text(node.arg(2));
+                    let color = cards::trend(pal, &hint);
+                    stat = stat.child(label(hint, 11.5, color).w_full().wrap());
                 }
                 stat
             }
@@ -242,14 +241,99 @@ impl Scene<'_> {
                             .child(label(format!("{percent:.0}%"), 12.0, pal.muted)),
                     )
                     .child(
-                        row().w(width).h(6.0).radius(3.0).fill(pal.raised).child(
-                            el().size(width * percent / 100.0, 6.0)
-                                .radius(3.0)
-                                .fill(self.tone(&node.tone)),
+                        row().w(width).h(8.0).radius(4.0).fill(pal.raised).child(
+                            el().size((width * percent / 100.0).max(8.0), 8.0)
+                                .radius(4.0)
+                                .fill(match node.tone.as_str() {
+                                    "" => pal.accent,
+                                    tone => self.tone(tone),
+                                }),
                         ),
                     )
             }
+            Kind::Ring => {
+                let percent = number(&self.text(node.arg(1)))
+                    .map_or(0.0, |(value, _)| value as f32)
+                    .clamp(0.0, 100.0);
+                let mut tint = self.kit.clone();
+                tint.c.icon_muted = match node.tone.as_str() {
+                    "" => pal.accent,
+                    tone => self.tone(tone),
+                };
+                row()
+                    .key(key)
+                    .w_full()
+                    .px(14.0)
+                    .py(12.0)
+                    .gap(12.0)
+                    .center_y()
+                    .radius(14.0)
+                    .fill(pal.raised)
+                    .child(
+                        ProgressCircle::new(percent / 100.0)
+                            .size(38.0)
+                            .build(&tint)
+                            .shrink(),
+                    )
+                    .child(
+                        col()
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .gap(2.0)
+                            .child(strong(format!("{percent:.0}%"), 17.0, pal.text))
+                            .child(label(first, 11.5, pal.muted).w_full().wrap()),
+                    )
+            }
+            Kind::Rating => {
+                let (value, _) = number(&self.text(node.arg(1))).unwrap_or_default();
+                let mut stars = row().gap(3.0).center_y().shrink();
+                for star in 1..=5 {
+                    let on = value + 0.25 >= f64::from(star);
+                    stars = stars.child(icon(&icons::STAR, 15.0).color(if on {
+                        pal.accent
+                    } else {
+                        pal.border_strong
+                    }));
+                }
+                row()
+                    .key(key)
+                    .w_full()
+                    .gap(10.0)
+                    .center_y()
+                    .child(label(first, 13.0, pal.text).grow(1.0).min_w(0.0).wrap())
+                    .child(stars)
+                    .child(strong(self.text(node.arg(1)), 13.0, pal.text).shrink())
+            }
+            Kind::Callout => {
+                let color = match node.tone.as_str() {
+                    "" => pal.accent,
+                    tone => self.tone(tone),
+                };
+                let mut words = col()
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .gap(3.0)
+                    .child(strong(first, 13.0, pal.text).w_full().wrap());
+                if !node.arg(1).is_empty() {
+                    words = words.child(
+                        label(self.text(node.arg(1)), 12.5, pal.secondary)
+                            .w_full()
+                            .wrap(),
+                    );
+                }
+                row()
+                    .key(key)
+                    .w_full()
+                    .px(14.0)
+                    .py(12.0)
+                    .gap(10.0)
+                    .radius(14.0)
+                    .fill(color.alpha(0.11))
+                    .child(icon(&icons::SPARK, 16.0).color(color).shrink())
+                    .child(words)
+            }
             Kind::Chart | Kind::Line => self.chart(node, key, first),
+            Kind::Share => self.share(node, key, first, width),
             Kind::Table => {
                 let mut rows: Vec<Vec<String>> = node
                     .lines
@@ -490,7 +574,123 @@ impl Scene<'_> {
         self.values.get(id).is_some_and(|v| v == "1" || v == "true")
     }
 
+    fn lines(&self, node: &Node, key: &str, title: &str) -> Option<El> {
+        let rows: Vec<(String, Vec<f32>)> = node
+            .lines
+            .iter()
+            .filter_map(|line| {
+                let (name, cells) = line.split_once(':').or_else(|| line.split_once('='))?;
+                let cells = self.text(cells);
+                let values: Option<Vec<f32>> = series(&cells)
+                    .into_iter()
+                    .map(|cell| number(cell).map(|(value, _)| value as f32))
+                    .collect();
+                Some((self.text(name.trim().trim_matches('"')), values?))
+            })
+            .collect();
+        let count = rows.iter().map(|(_, values)| values.len()).min()?;
+        if count < 2 || rows.len() < 2 {
+            return None;
+        }
+        let mut chart = LineChart::new(format!("{key}-line"))
+            .label(title)
+            .labels(rows.iter().map(|(name, _)| name.clone()))
+            .height(170.0);
+        let mut names = row().w_full().gap(12.0).flex_wrap();
+        for at in 0..count.min(5) {
+            let color = self.shade(at);
+            let name = match node.args.get(at + 1) {
+                Some(name) => self.text(name),
+                None => format!("Line {}", at + 1),
+            };
+            let values: Vec<f32> = rows.iter().map(|(_, values)| values[at]).collect();
+            chart = chart.series_colored(name.clone(), values, color);
+            names = names.child(self.legend(name, color));
+        }
+        let mut card = col().key(key).w_full().gap(GAP).shrink();
+        if !title.is_empty() {
+            card = card.child(strong(title, 13.0, self.pal.text).w_full().wrap());
+        }
+        Some(card.child(chart.build(self.kit).w_full()).child(names))
+    }
+
+    fn shade(&self, at: usize) -> rune::Color {
+        let pal = self.pal;
+        match at % 6 {
+            0 => pal.accent,
+            1 => pal.success,
+            2 => pal.secondary,
+            3 => pal.danger,
+            4 => pal.accent.alpha(0.5),
+            _ => pal.muted,
+        }
+    }
+
+    fn legend(&self, name: String, color: rune::Color) -> El {
+        row()
+            .gap(6.0)
+            .center_y()
+            .child(el().size(9.0, 9.0).radius(3.0).shrink().fill(color))
+            .child(label(name, 12.0, self.pal.secondary))
+    }
+
+    fn share(&self, node: &Node, key: &str, title: String, width: f32) -> El {
+        let parts: Vec<(String, String, f32)> = node
+            .lines
+            .iter()
+            .filter_map(|line| {
+                let (name, value) = line.rsplit_once(':').or_else(|| line.rsplit_once('='))?;
+                let shown = self.text(value.trim().trim_matches('"'));
+                let (value, _) = number(&shown)?;
+                (value > 0.0).then(|| {
+                    (
+                        self.text(name.trim().trim_matches('"')),
+                        shown,
+                        value as f32,
+                    )
+                })
+            })
+            .collect();
+        let total: f32 = parts.iter().map(|(_, _, value)| value).sum();
+        let mut card = col().key(key).w_full().gap(10.0).shrink();
+        if !title.is_empty() {
+            card = card.child(strong(title, 13.0, self.pal.text).w_full().wrap());
+        }
+        if total <= 0.0 {
+            return card;
+        }
+        let gaps = 3.0 * (parts.len() - 1) as f32;
+        let mut bar = row().w(width).h(14.0).gap(3.0);
+        let mut names = col().w_full().gap(6.0);
+        for (at, (name, shown, value)) in parts.into_iter().enumerate() {
+            let part = value / total;
+            let color = self.shade(at);
+            bar = bar.child(
+                el().size(((width - gaps) * part).max(2.0), 14.0)
+                    .radius(4.0)
+                    .fill(color),
+            );
+            let percent = format!("{:.0}%", part * 100.0);
+            let mut line = row()
+                .w_full()
+                .gap(8.0)
+                .center_y()
+                .child(el().size(9.0, 9.0).radius(3.0).shrink().fill(color))
+                .child(label(name, 12.5, self.pal.text).grow(1.0).min_w(0.0).wrap());
+            if !shown.ends_with('%') {
+                line = line.child(label(shown, 12.0, self.pal.muted).shrink());
+            }
+            names = names.child(line.child(strong(percent, 12.5, self.pal.text).shrink()));
+        }
+        card.child(bar).child(names)
+    }
+
     fn chart(&self, node: &Node, key: &str, title: String) -> El {
+        if node.kind == Kind::Line
+            && let Some(lines) = self.lines(node, key, &title)
+        {
+            return lines;
+        }
         let mut unit = String::new();
         let points: Vec<(String, f32)> = node
             .lines

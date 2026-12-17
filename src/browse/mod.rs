@@ -37,6 +37,7 @@ const EXPLORE: &str = include_str!("explore.js");
 const LOAD: Duration = Duration::from_secs(if PHONE { 20 } else { 15 });
 const SETTLE: Duration = Duration::from_secs(if PHONE { 8 } else { 6 });
 const SCRIPT: Duration = Duration::from_secs(4);
+const SEARCH: &str = "https://duckduckgo.com/?q=";
 const PAUSE: Duration = Duration::from_millis(250);
 
 #[derive(Debug, Clone, Default)]
@@ -235,11 +236,39 @@ pub fn named_in(prompt: &str, url: &str) -> bool {
             .any(|word| word == site)
 }
 
+pub fn site_in(prompt: &str) -> Option<String> {
+    const SITES: &[&str] = &[
+        "ae", "ai", "app", "au", "blog", "br", "ca", "ch", "cn", "co", "com", "de", "dev", "edu",
+        "es", "eu", "fr", "gov", "in", "info", "io", "it", "jp", "kr", "me", "net", "news", "nl",
+        "online", "org", "sa", "se", "sg", "shop", "site", "store", "tech", "tv", "uk", "us",
+        "wiki", "xyz",
+    ];
+    prompt.split_whitespace().find_map(|word| {
+        let url = address(word)?;
+        let host = host_of(&url);
+        let ending = host.rsplit('.').next().unwrap_or_default();
+        let whole = word.contains("://") || word.to_lowercase().contains("www.");
+        (whole || SITES.contains(&ending)).then_some(url)
+    })
+}
+
+pub fn search_for(query: &str) -> String {
+    format!("{SEARCH}{}", crate::web::url_encode(query.trim()))
+}
+
+pub fn searched(url: &str) -> Option<String> {
+    let words = url.strip_prefix(SEARCH)?;
+    Some(crate::web::url_decode(words.split('&').next()?))
+}
+
 pub fn open(url: &str, find: &str) -> Result<Screen, String> {
     if !crate::reader::is_public(url) {
         return Err("Only public web pages can be opened".into());
     }
-    let _busy = Busy::new(&format!("Opening {}", host_of(url)));
+    let _busy = Busy::new(&searched(url).map_or_else(
+        || format!("Opening {}", host_of(url)),
+        |words| format!("Searching for {words}"),
+    ));
     let old = VIEW.lock().live;
     change(|view| {
         view.live = true;
@@ -296,7 +325,7 @@ pub fn press(key: &str) -> Result<Screen, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{address, host_of, named_in};
+    use super::{address, host_of, named_in, search_for, searched, site_in};
 
     #[test]
     fn addresses_are_told_from_words() {
@@ -315,6 +344,19 @@ mod tests {
         assert_eq!(address("http://192.168.1.1/admin"), None);
         assert_eq!(address("localhost:3000"), None);
         assert_eq!(address("file:///etc/passwd"), None);
+    }
+
+    #[test]
+    fn sites_in_a_message_and_searches_are_read() {
+        assert_eq!(
+            site_in("Open wikipedia.org and find the Eiffel Tower").as_deref(),
+            Some("https://wikipedia.org")
+        );
+        assert_eq!(site_in("open main.rs and fix node.js"), None);
+        assert_eq!(site_in("not this one.check it again"), None);
+        let url = search_for("running shoes & socks");
+        assert_eq!(searched(&url).as_deref(), Some("running shoes & socks"));
+        assert_eq!(searched("https://wikipedia.org"), None);
     }
 
     #[test]

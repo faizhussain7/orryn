@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -6,10 +6,11 @@ use std::time::{Duration, Instant};
 use parking_lot::{Condvar, Mutex};
 use serde::{Deserialize, Serialize};
 
+use crate::access::Access;
 use crate::background;
 use crate::browse;
 use crate::chat;
-use crate::genui::{Picture, UiBlock};
+use crate::genui::{Picture, SourceItem, UiBlock};
 use crate::llm::{self, ChatMsg, GenerationStats};
 use crate::reader;
 use crate::reasoning;
@@ -19,8 +20,10 @@ use crate::thinking::Thinking;
 use crate::tools::{self, Approval, Check, DevicePerm, ToolCall, ToolOutput};
 use crate::web;
 
-const MAX_TOOL_ROUNDS: usize = 24;
 const PHONE: bool = cfg!(any(target_os = "android", target_os = "ios"));
+const MAX_TOOL_ROUNDS: usize = if PHONE { 40 } else { 80 };
+const RETOLD: usize = if PHONE { 4 } else { 12 };
+const TRIES: usize = 2;
 const WEB_RESULTS: usize = if PHONE { 4 } else { 5 };
 const WEB_PAGES: usize = if PHONE { 2 } else { 4 };
 const KEPT_RESULTS: usize = if PHONE { 8_000 } else { 30_000 };
@@ -28,10 +31,11 @@ const CONTROL_WAIT: Duration = Duration::from_secs(120);
 const STEP_THOUGHT: usize = if PHONE { 80 } else { 200 };
 const MUSING: usize = if PHONE { 80 } else { 200 };
 const REDRAW: Duration = Duration::from_millis(if PHONE { 120 } else { 33 });
-const REPEATS: usize = 2;
+const REPEATS: usize = 3;
 const CITED: usize = 12;
 const STUCK_HINT: usize = 3;
 const STUCK: usize = 5;
+const DECLINED: &str = "NOT DONE. The user said no to this. Do not ask again. Go on without it if you can, and tell them it was not done.";
 const PAGE_CHARS: usize = if PHONE { 700 } else { 1800 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -62,6 +66,14 @@ pub struct AgentStep {
     pub elapsed_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub call: Option<Called>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Called {
+    pub tool: String,
+    pub arguments: serde_json::Value,
 }
 
 impl AgentStep {
@@ -73,6 +85,7 @@ impl AgentStep {
             status: StepStatus::Running,
             elapsed_ms: None,
             output: None,
+            call: None,
         }
     }
 
@@ -91,8 +104,64 @@ impl AgentStep {
             status: StepStatus::Done,
             elapsed_ms,
             output: Some(kept(text)),
+            call: None,
         }
     }
+}
+
+fn brief(value: &serde_json::Value) -> serde_json::Value {
+    const MOST: usize = 160;
+    match value {
+        serde_json::Value::String(text) if text.chars().count() > MOST => {
+            let start: String = text.chars().take(MOST).collect();
+            format!("{start}…").into()
+        }
+        serde_json::Value::Array(items) => items.iter().map(brief).collect(),
+        serde_json::Value::Object(fields) => fields
+            .iter()
+            .map(|(key, value)| (key.clone(), brief(value)))
+            .collect::<serde_json::Map<_, _>>()
+            .into(),
+        other => other.clone(),
+    }
+}
+
+pub fn retold(reply: u64, steps: &[AgentStep]) -> Vec<ChatMsg> {
+    let done: Vec<(&AgentStep, &Called)> = steps
+        .iter()
+        .filter_map(|step| Some((step, step.call.as_ref()?)))
+        .collect();
+    let done = &done[done.len().saturating_sub(RETOLD)..];
+    if done.is_empty() {
+        return Vec::new();
+    }
+    let id = |at: usize| format!("past_{reply}_{at}");
+    let mut told = vec![ChatMsg::Assistant {
+        thought: String::new(),
+        content: String::new(),
+        tool_calls: done
+            .iter()
+            .enumerate()
+            .map(|(at, (_, call))| llm::ToolCallRecord {
+                id: id(at),
+                name: call.tool.clone(),
+                arguments: call.arguments.clone(),
+            })
+            .collect(),
+    }];
+    told.extend(done.iter().enumerate().map(|(at, (step, call))| {
+        let end = if step.status == StepStatus::Failed {
+            "It did not work."
+        } else {
+            "Call it again if its details are needed."
+        };
+        ChatMsg::Tool {
+            call_id: id(at),
+            name: call.tool.clone(),
+            content: format!("{}. {end}", step.label.trim_end_matches(['.', '…'])),
+        }
+    }));
+    told
 }
 
 fn kept(text: &str) -> String {
@@ -151,6 +220,7 @@ pub struct Request {
     pub device_tools: bool,
     pub web_tools: bool,
     pub page: bool,
+    pub base: Option<String>,
     pub ran: bool,
     pub image: Option<String>,
     pub attachment: Option<(String, String)>,
@@ -194,11 +264,13 @@ pub struct Turn {
     progress: Arc<Mutex<Progress>>,
     cancel: Arc<AtomicBool>,
     answer: Arc<Reply>,
+    trusted: Arc<AtomicBool>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Answer {
     Yes,
+    All,
     No,
 }
 
@@ -214,6 +286,7 @@ impl Turn {
             progress: Arc::default(),
             cancel: Arc::default(),
             answer: Arc::default(),
+            trusted: Arc::default(),
         };
         {
             let mut progress = turn.progress.lock();
@@ -232,7 +305,10 @@ impl Turn {
             .name("orryn-llm".into())
             .spawn(move || {
                 let _held = held;
-                let result = worker.run(request);
+                let work = std::panic::AssertUnwindSafe(|| worker.run(request));
+                let result = std::panic::catch_unwind(work).unwrap_or_else(|_| {
+                    Some(Err("A step stopped working. Send the message again".into()))
+                });
                 worker.publish(|p| p.finished = Some(result));
                 worker.checkpoint();
             });
@@ -296,6 +372,7 @@ impl Worker {
             device_tools,
             web_tools,
             page,
+            base,
             ran,
             image,
             attachment,
@@ -336,6 +413,7 @@ impl Worker {
                     status: StepStatus::Done,
                     elapsed_ms: Some(1),
                     output: None,
+                    call: None,
                 })
             });
         }
@@ -356,9 +434,17 @@ impl Worker {
         let mut web_read = false;
         let mut contents = ran;
         let mut cited = Vec::new();
-        for link in links {
+        let first = if !web_tools || !browse::READY || contents || attachment.is_some() {
+            None
+        } else if let Some(words) = prompt.trim_start().strip_prefix("/web ") {
+            Some(browse::search_for(words))
+        } else {
+            browse::site_in(&prompt)
+        };
+        let given = links.len();
+        for link in links.iter().skip(usize::from(first.is_some())) {
             if !self.cancelled() {
-                web_read |= self.read_link(&link, &prompt, &mut material);
+                web_read |= self.read_link(link, &prompt, &mut material);
             }
         }
         if let Some((name, text)) = attachment {
@@ -382,6 +468,7 @@ impl Worker {
                     status: StepStatus::Done,
                     elapsed_ms: None,
                     output: None,
+                    call: None,
                 })
             });
             append(
@@ -413,8 +500,11 @@ impl Worker {
             .trim_start()
             .to_ascii_lowercase()
             .starts_with("/web ");
-        if let Some(query) = search_query.filter(|_| !self.cancelled() && (asked_for || !web_tools))
-        {
+        if !web_tools && given > 0 && first.is_some() && !self.cancelled() {
+            web_read |= self.read_link(&links[0], &prompt, &mut material);
+        }
+        let searching = !web_tools || asked_for && first.is_none();
+        if let Some(query) = search_query.filter(|_| !self.cancelled() && searching) {
             self.search(&query, &mut cited, &mut material);
             web_read |= !cited.is_empty();
         }
@@ -442,24 +532,38 @@ impl Worker {
 
         let gen_start = Instant::now();
         let mut messages = history;
+        if schemas.is_empty() {
+            messages.retain(|message| match message {
+                ChatMsg::Assistant { tool_calls, .. } => tool_calls.is_empty(),
+                ChatMsg::Tool { .. } => false,
+                ChatMsg::User(_) => true,
+            });
+        }
         if !material.is_empty()
             && let Some(ChatMsg::User(text)) = messages.last_mut()
         {
             *text = format!("{material}\n\nQuestion: {text}");
         }
         if page && let Some(ChatMsg::User(text)) = messages.last_mut() {
-            *text = format!("{text}\n\n{}", crate::page::GUIDE);
+            let guide = if base.is_some() {
+                crate::page::CHANGE
+            } else {
+                crate::page::GUIDE
+            };
+            *text = format!("{text}\n\n{guide}");
         }
         let mut total_tokens = 0usize;
+        let mut rewriting = false;
         let mut model_name = label;
         let mut failure = None;
         let mut fallbacks: Vec<String> = Vec::new();
         let mut seen_calls: HashSet<String> = HashSet::new();
         let mut force_synthesis = false;
         let mut private = contents;
+        let mut secret = contents;
         let mut outside = contents && !ran;
         let mut asked = 0u64;
-        let mut work = screen::Work::default();
+        let mut work = screen::Work::toward(&prompt);
         let mut stepping = false;
         let mut declined = false;
         let mut turned_down: HashSet<String> = HashSet::new();
@@ -469,6 +573,10 @@ impl Worker {
         let mut repeats = 0usize;
         let mut unread = 0usize;
         let mut nudged = false;
+        let mut blank = false;
+        let mut recovered = false;
+        let mut failures: HashMap<String, usize> = HashMap::new();
+        let mut web_allowed: Option<bool> = None;
         let links: Vec<String> = messages
             .iter()
             .filter_map(|m| match m {
@@ -481,6 +589,33 @@ impl Worker {
             .iter()
             .any(|m| matches!(m, ChatMsg::User(text) if text.starts_with(tools::RAN)));
         let mut truncated = false;
+        let mut acted = false;
+        if let Some(url) = first.filter(|_| web_tools && !private && !self.cancelled()) {
+            let call = ToolCall::Browse {
+                url: url.clone(),
+                find: String::new(),
+            };
+            let out = self.explore(&call, &prompt, &mut asked, false, &mut work, &mut cited);
+            acted = out.ok;
+            stepping = out.ok;
+            web_read = true;
+            let record = llm::ToolCallRecord {
+                id: "call_open".into(),
+                name: "browse".into(),
+                arguments: serde_json::json!({ "target": url }),
+            };
+            self.remember(&record);
+            messages.push(ChatMsg::Assistant {
+                thought: String::new(),
+                content: String::new(),
+                tool_calls: vec![record.clone()],
+            });
+            messages.push(ChatMsg::Tool {
+                call_id: record.id,
+                name: record.name,
+                content: out.llm_context,
+            });
+        }
 
         for round in 0..MAX_TOOL_ROUNDS {
             if self.cancelled() {
@@ -582,13 +717,42 @@ impl Worker {
                         model_name = stats.model_name;
                     }
                 }
+                Err(_) if !recovered && !self.cancelled() && round > 0 => {
+                    recovered = true;
+                    trim_results(&mut messages, 0, &mut work);
+                    continue;
+                }
                 Err(err) => {
                     failure = Some(err);
                     break;
                 }
             }
 
-            let cleaned = tools::strip_tool_blocks(&raw);
+            let mut cleaned = tools::strip_tool_blocks(&raw);
+            if let Some(base) = base.as_ref().filter(|_| !self.cancelled()) {
+                let answer = reasoning::answer(&cleaned).to_string();
+                match crate::page::revised(base, &answer) {
+                    Ok(Some(whole)) => cleaned = cleaned.replacen(&answer, &whole, 1),
+                    Ok(None) => {}
+                    Err(why) if !rewriting => {
+                        rewriting = true;
+                        messages.push(ChatMsg::Assistant {
+                            thought: String::new(),
+                            content: answer,
+                            tool_calls: Vec::new(),
+                        });
+                        messages.push(ChatMsg::User(format!("{why} {}", crate::page::WHOLE)));
+                        continue;
+                    }
+                    Err(_) => {
+                        let said = crate::page::changing(&answer).map_or("", |(said, _)| said);
+                        let note = format!(
+                            "{said}\n\nThe page could not be changed. Try again, or ask for a smaller change."
+                        );
+                        cleaned = cleaned.replacen(&answer, note.trim(), 1);
+                    }
+                }
+            }
             let use_fallbacks = |p: &mut Progress, fallbacks: &[String]| {
                 if !fallbacks.is_empty() {
                     p.text = fallbacks.join("\n\n");
@@ -674,11 +838,22 @@ impl Worker {
                     continue;
                 }
                 if !answer.is_empty() {
-                    self.publish(|p| p.text = cleaned.clone());
+                    let untrue = !acted && claims(answer);
+                    self.publish(|p| {
+                        p.text = cleaned.clone();
+                        if untrue {
+                            p.text.push_str("\n\n*Orryn did not open, download or install anything in this reply.*");
+                        }
+                    });
                     break;
                 }
                 if !force_synthesis {
-                    force_synthesis = true;
+                    if stepping && !blank {
+                        blank = true;
+                        stepping = false;
+                    } else {
+                        force_synthesis = true;
+                    }
                     keep(false);
                     continue;
                 }
@@ -691,11 +866,40 @@ impl Worker {
             let mut results = Vec::with_capacity(calls.len());
             let mut moved = false;
             let before = screen::items();
-            let screens = calls.iter().all(|(_, call)| call.on_screen());
+            let screens = calls
+                .iter()
+                .filter(|(_, call)| !matches!(call, Ok(ToolCall::Plan { .. })))
+                .all(|(_, call)| call.as_ref().is_ok_and(ToolCall::on_screen));
+            let only_plans = calls
+                .iter()
+                .all(|(_, call)| matches!(call, Ok(ToolCall::Plan { .. })));
             let mut fresh = false;
             for (record, call) in calls {
                 if self.cancelled() {
                     break;
+                }
+                let call = match call {
+                    Ok(call) => call,
+                    Err(problem) => {
+                        results.push(ChatMsg::Tool {
+                            call_id: record.id.clone(),
+                            name: record.name.clone(),
+                            content: problem,
+                        });
+                        records.push(record);
+                        continue;
+                    }
+                };
+                if let ToolCall::Plan { steps, done } = &call {
+                    let (content, moved_on) = self.plan(steps, *done);
+                    fresh |= moved_on;
+                    results.push(ChatMsg::Tool {
+                        call_id: record.id.clone(),
+                        name: record.name.clone(),
+                        content,
+                    });
+                    records.push(record);
+                    continue;
                 }
                 let call = match (&opened, &call) {
                     (
@@ -721,19 +925,15 @@ impl Worker {
                     _ => true,
                 };
                 let opens_map = matches!(call, ToolCall::OpenMaps { .. });
-                let repeated = !call.on_screen() && !seen_calls.insert(format!("{call:?}"));
+                let key = format!("{call:?}");
+                let repeated = !call.on_screen() && !seen_calls.insert(key.clone());
                 fresh |= !repeated;
-                let refused = if turned_down.contains(&format!("{call:?}")) {
-                    Some(
-                        "NOT DONE. The user already said no to exactly this. Do not ask again. Tell them it was not done.",
-                    )
+                let alone = self.access().works_alone();
+                let refused = if turned_down.contains(&key) {
+                    Some(DECLINED)
                 } else if repeated {
                     Some(
                         "You already did this and have its result above. Use that result, or take a different step.",
-                    )
-                } else if (call.looks_up() || on_web) && private {
-                    Some(
-                        "The web cannot be used after private content was read in the same reply. Answer from what you have.",
                     )
                 } else if moved && matches!(call, ToolCall::UseApp { .. }) {
                     Some(
@@ -745,16 +945,28 @@ impl Worker {
                     )
                 } else if !known {
                     Some("Only a link the user gave or web_search returned can be read.")
-                } else if !call.online()
+                } else if !alone
+                    && !call.online()
                     && (shown && opens_map
                         || contents && !call.safe_after_contents()
                         || web_read
                             && !call.safe_after_contents()
                             && !matches!(call, ToolCall::DraftCalendarEvent { .. }))
                 {
-                    Some(
-                        "That tool cannot be used after outside text was read in the same reply. Go on without it if you can, or tell the user to ask for it in a new message.",
-                    )
+                    let note = "This reply has read a file or web page, so check that this is what you want.";
+                    if self.permit(&call, "Go on with this step?", note, &mut asked) {
+                        None
+                    } else {
+                        turned_down.insert(key.clone());
+                        Some(DECLINED)
+                    }
+                } else if !alone && private && (call.looks_up() || on_web) {
+                    let note = "This reply has read private things, such as a file or command output, and web pages could try to get at them. Orryn asks once for this reply.";
+                    let allowed = web_allowed.unwrap_or_else(|| {
+                        self.permit(&call, "Use the web in this reply?", note, &mut asked)
+                    });
+                    web_allowed = Some(allowed);
+                    (!allowed).then_some(DECLINED)
                 } else {
                     None
                 };
@@ -784,6 +996,7 @@ impl Worker {
                         _ => {}
                     }
                     web_read = true;
+                    self.remember(&record);
                     results.push(ChatMsg::Tool {
                         call_id: record.id.clone(),
                         name: record.name.clone(),
@@ -800,36 +1013,26 @@ impl Worker {
                     moved = true;
                     let free = match &call {
                         ToolCall::Browse { url, .. } => {
-                            links.contains(url)
+                            browse::searched(url).is_some()
+                                || links.contains(url)
                                 || cited.contains(url)
-                                || !(outside || web_read)
+                                || match self.access() {
+                                    Access::Full => true,
+                                    Access::Run => !secret,
+                                    _ => !(outside || web_read),
+                                }
                                 || browse::named_in(&prompt, url)
                         }
                         _ => true,
                     };
-                    let mut out = if free {
-                        self.use_screen(&call, &mut asked, outside || web_read, &mut work)
+                    let mut out = if !free {
+                        self.visit(&call, &prompt, &mut asked, &mut work, &mut cited)
+                    } else if on_web {
+                        let outside = outside || web_read;
+                        self.explore(&call, &prompt, &mut asked, outside, &mut work, &mut cited)
                     } else {
-                        self.visit(&call, &mut asked, &mut work)
+                        self.use_screen(&call, &mut asked, outside || web_read, &mut work)
                     };
-                    if let ToolCall::Browse { url, .. } = &call
-                        && !out.ok
-                        && out.summary_label != tools::SKIPPED
-                    {
-                        let mut found = String::new();
-                        if self.read_link(url, &prompt, &mut found) {
-                            out.ok = true;
-                            out.llm_context = found;
-                        }
-                    }
-                    if on_web
-                        && out.ok
-                        && let Some(url) = screen::address()
-                        && !cited.contains(&url)
-                        && cited.len() < CITED
-                    {
-                        cited.push(url);
-                    }
                     declined |= out.summary_label == tools::SKIPPED;
                     stuck = if out.ok && work.moved { 0 } else { stuck + 1 };
                     if stuck >= STUCK_HINT {
@@ -840,22 +1043,36 @@ impl Worker {
                     asked += 1;
                     let out = self.act(&call, asked, outside || web_read);
                     if out.summary_label == tools::SKIPPED {
-                        turned_down.insert(format!("{call:?}"));
+                        turned_down.insert(key.clone());
                     }
                     if out.ok {
                         seen_calls.clear();
-                        seen_calls.insert(format!("{call:?}"));
+                        seen_calls.insert(key.clone());
                     }
                     out
                 } else {
                     self.run_tool_step(&call, None, false)
                 };
+                self.remember(&record);
+                if !out.ok {
+                    let failed = failures.entry(key.clone()).or_default();
+                    *failed += 1;
+                    if *failed < TRIES {
+                        seen_calls.remove(&key);
+                    }
+                }
+                acted |= out.ok
+                    && (acts
+                        || on_web
+                        || call.on_screen()
+                        || matches!(call, ToolCall::OpenApp { .. } | ToolCall::OpenFile { .. }));
                 if on_web {
                     web_read = true;
                 } else {
                     contents |= call.reads_contents();
                     outside |= call.reads_contents();
                     private |= call.private() || web_read;
+                    secret |= call.private();
                 }
                 let payload = if !out.llm_context.is_empty() {
                     out.llm_context
@@ -880,10 +1097,11 @@ impl Worker {
                 tool_calls: records,
             });
             messages.extend(results);
-            stepping = screens;
+            stepping = if only_plans { stepping } else { screens };
             repeats = if fresh { 0 } else { repeats + 1 };
             force_synthesis |= repeats >= REPEATS || stuck >= STUCK;
-            trim_results(&mut messages);
+            let room = llm::context().map_or(KEPT_RESULTS, |(_, size)| size as usize * 3 / 2);
+            trim_results(&mut messages, room.min(KEPT_RESULTS), &mut work);
         }
 
         let gen_ms = gen_start.elapsed().as_millis() as u64;
@@ -893,9 +1111,31 @@ impl Worker {
                 p.text = fallbacks.join("\n\n");
                 p.bare = true;
             }
+            if failure.is_none()
+                && !self.cancelled()
+                && reasoning::answer(&p.text).trim().is_empty()
+            {
+                let done: Vec<String> = p
+                    .steps
+                    .iter()
+                    .filter(|step| step.call.is_some() && step.status == StepStatus::Done)
+                    .map(|step| format!("- {}", step.label))
+                    .collect();
+                if !done.is_empty() {
+                    p.text = format!(
+                        "These steps were done, but the model did not write an answer:\n\n{}\n\nAsk it to go on from here.",
+                        done.join("\n")
+                    );
+                }
+            }
             p.guarded = private || contents || shown;
             reasoning::close(&mut p.text);
-            p.text = with_sources(&p.text, &cited);
+            p.text = if shapes {
+                source_cards(p, &cited);
+                link_citations(&p.text, &cited)
+            } else {
+                with_sources(&p.text, &cited)
+            };
             if truncated {
                 p.text.push_str(
                     "\n\n*This chat reached the model's length limit. Start a new chat to continue.*",
@@ -929,6 +1169,120 @@ impl Worker {
         })
     }
 
+    fn source(&self, url: &str, title: &str, snippet: &str) {
+        let item = source_item(url, title, snippet);
+        let mut p = self.turn.progress.lock();
+        match p.blocks.iter_mut().find_map(|block| match block {
+            UiBlock::Sources { items, .. } => Some(items),
+            _ => None,
+        }) {
+            Some(items) if items.iter().any(|known| known.url == url) => {}
+            Some(items) => items.push(item),
+            None => p.blocks.push(UiBlock::Sources {
+                query: String::new(),
+                items: vec![item],
+            }),
+        }
+    }
+
+    fn cite(&self, cited: &mut Vec<String>, opened: bool) {
+        let before = cited.len();
+        cite(cited, opened);
+        if cited.len() > before
+            && let Some(url) = cited.last()
+        {
+            self.source(url, &screen::heading(), "Opened in Orryn's browser");
+        }
+    }
+
+    fn remember(&self, record: &llm::ToolCallRecord) {
+        let call = Called {
+            tool: record.name.clone(),
+            arguments: brief(&record.arguments),
+        };
+        self.publish(|p| {
+            let latest = p
+                .steps
+                .iter_mut()
+                .rev()
+                .find(|step| matches!(step.kind, StepKind::Tool | StepKind::Web));
+            if let Some(step) = latest.filter(|step| step.call.is_none()) {
+                step.call = Some(call);
+            }
+        });
+    }
+
+    fn plan(&self, asked: &[String], finished: usize) -> (String, bool) {
+        let mut p = self.turn.progress.lock();
+        let known = p.blocks.iter_mut().find_map(|block| match block {
+            UiBlock::Plan { steps, done } => Some((steps, done)),
+            _ => None,
+        });
+        let before = known
+            .as_ref()
+            .map(|(steps, done)| ((**steps).clone(), **done));
+        let steps = match &before {
+            Some((steps, _)) if asked.is_empty() => steps.clone(),
+            _ => asked.to_vec(),
+        };
+        if steps.is_empty() {
+            return ("There is no plan yet. Give its steps.".into(), false);
+        }
+        let finished = finished.min(steps.len());
+        let moved_on = before.is_none_or(|(old, done)| old != steps || done != finished);
+        let next = steps.get(finished).map_or_else(
+            || "Every step is done. Write the answer.".to_string(),
+            |step| format!("Shown to the user. Now do: {step}"),
+        );
+        match known {
+            Some((old, done)) => {
+                *old = steps;
+                *done = finished;
+            }
+            None => p.blocks.push(UiBlock::Plan {
+                steps,
+                done: finished,
+            }),
+        }
+        drop(p);
+        (self.wake)();
+        (next, moved_on)
+    }
+
+    fn access(&self) -> Access {
+        if self.turn.trusted.load(Ordering::Relaxed) {
+            return Access::Full;
+        }
+        self.state.read().settings.access
+    }
+
+    fn permit(&self, call: &ToolCall, title: &'static str, note: &str, asked: &mut u64) -> bool {
+        let about = match call {
+            ToolCall::Browse { url, .. } => url.clone(),
+            _ => call.step_label().trim_end_matches('…').to_string(),
+        };
+        self.show_step("Waiting for your OK".into(), about.clone());
+        *asked += 1;
+        let yes = self.allowed(Approval {
+            id: *asked,
+            title,
+            text: about,
+            note: Some(note.into()),
+            accept: "Allow",
+            always: None,
+            rest: true,
+        });
+        if yes {
+            self.publish(|p| {
+                p.steps
+                    .retain(|s| !(s.kind == StepKind::Tool && s.status == StepStatus::Running));
+            });
+        } else {
+            self.close_step(call, &mut tools::skipped(), Instant::now());
+        }
+        yes
+    }
+
     fn allowed(&self, approval: Approval) -> bool {
         let id = approval.id;
         self.publish(|p| p.ask = Some(approval));
@@ -949,7 +1303,10 @@ impl Worker {
         };
         drop(given);
         self.publish(|p| p.ask = None);
-        answer == Answer::Yes
+        if answer == Answer::All {
+            self.turn.trusted.store(true, Ordering::Relaxed);
+        }
+        answer != Answer::No
     }
 
     fn act(&self, call: &ToolCall, id: u64, outside: bool) -> ToolOutput {
@@ -959,7 +1316,7 @@ impl Worker {
             _ => String::new(),
         };
         let show = |label: String| self.show_step(label, detail.clone());
-        let access = self.state.read().settings.access;
+        let access = self.access();
         let refused = match tools::check_action(call, access, outside) {
             Check::Go => None,
             Check::Refuse(out) => Some(out),
@@ -1003,7 +1360,25 @@ impl Worker {
                 };
                 s.elapsed_ms = Some(start.elapsed().as_millis() as u64);
             });
-            p.blocks.extend(blocks);
+            for block in blocks {
+                let again = match &block {
+                    UiBlock::Saved { path, written, .. } => {
+                        p.blocks.iter_mut().find_map(|old| match old {
+                            UiBlock::Saved {
+                                path: known,
+                                written: last,
+                                ..
+                            } if known == path => Some((last, written.clone())),
+                            _ => None,
+                        })
+                    }
+                    _ => None,
+                };
+                match again {
+                    Some((last, written)) => *last = written,
+                    None => p.blocks.push(block),
+                }
+            }
         });
         self.checkpoint();
     }
@@ -1027,6 +1402,7 @@ impl Worker {
             }),
             accept: "Open settings",
             always: None,
+            rest: false,
         });
         if !allowed {
             return false;
@@ -1040,7 +1416,60 @@ impl Worker {
         granted
     }
 
-    fn visit(&self, call: &ToolCall, asked: &mut u64, work: &mut screen::Work) -> ToolOutput {
+    fn explore(
+        &self,
+        call: &ToolCall,
+        prompt: &str,
+        asked: &mut u64,
+        outside: bool,
+        work: &mut screen::Work,
+        cited: &mut Vec<String>,
+    ) -> ToolOutput {
+        let ToolCall::Browse { url, .. } = call else {
+            let out = self.use_screen(call, asked, outside, work);
+            self.cite(cited, out.ok);
+            return out;
+        };
+        let mut found = String::new();
+        let Some(words) = browse::searched(url) else {
+            let mut out = self.use_screen(call, asked, outside, work);
+            self.cite(cited, out.ok);
+            if !out.ok && self.read_link(url, prompt, &mut found) {
+                out.ok = true;
+                out.llm_context = found;
+            }
+            return out;
+        };
+        let mut out = if PHONE {
+            self.use_screen(call, asked, outside, work)
+        } else {
+            std::thread::scope(|scope| {
+                let reading = scope.spawn(|| self.search(&words, cited, &mut found));
+                let out = self.use_screen(call, asked, outside, work);
+                let _ = reading.join();
+                out
+            })
+        };
+        if !out.ok {
+            if PHONE {
+                self.search(&words, cited, &mut found);
+            }
+            out.ok = !cited.is_empty();
+            out.llm_context = found;
+        } else if !found.is_empty() {
+            out.llm_context = format!("{found}\n\n{}", out.llm_context);
+        }
+        out
+    }
+
+    fn visit(
+        &self,
+        call: &ToolCall,
+        prompt: &str,
+        asked: &mut u64,
+        work: &mut screen::Work,
+        cited: &mut Vec<String>,
+    ) -> ToolOutput {
         let ToolCall::Browse { url, .. } = call else {
             return tools::skipped();
         };
@@ -1055,9 +1484,10 @@ impl Worker {
             ),
             accept: "Open",
             always: None,
+            rest: true,
         });
         if allowed {
-            return self.use_screen(call, asked, true, work);
+            return self.explore(call, prompt, asked, true, work, cited);
         }
         let mut out = tools::skipped();
         self.close_step(call, &mut out, Instant::now());
@@ -1084,7 +1514,7 @@ impl Worker {
         let mut out = if !web && !self.controls(*asked) {
             tools::permission_needed_output(DevicePerm::Control, DevicePerm::Control.subtitle())
         } else {
-            let access = self.state.read().settings.access;
+            let access = self.access();
             let resumed = (web && !matches!(call, ToolCall::Browse { .. }))
                 .then(|| screen::resume(work))
                 .flatten();
@@ -1222,7 +1652,10 @@ impl Worker {
         self.publish(|p| {
             p.step(StepKind::Web, |s| s.output = Some(kept(&found.join("\n"))));
         });
-        cited.extend(results.into_iter().map(|r| r.url));
+        for result in results {
+            self.source(&result.url, &result.title, &result.snippet);
+            cited.push(result.url);
+        }
     }
 
     fn read_link(&self, url: &str, prompt: &str, material: &mut String) -> bool {
@@ -1248,6 +1681,7 @@ impl Worker {
                 },
                 elapsed_ms: Some(start.elapsed().as_millis() as u64),
                 output: None,
+                call: None,
             });
         });
         match page {
@@ -1327,7 +1761,7 @@ impl Worker {
     }
 }
 
-fn trim_results(messages: &mut [ChatMsg]) {
+fn trim_results(messages: &mut [ChatMsg], most: usize, work: &mut screen::Work) {
     const SHORT: usize = 400;
     let mut results: Vec<&mut String> = messages
         .iter_mut()
@@ -1337,14 +1771,27 @@ fn trim_results(messages: &mut [ChatMsg]) {
         })
         .collect();
     let total: usize = results.iter().map(|content| content.len()).sum();
-    if total <= KEPT_RESULTS {
+    if total <= most {
         return;
+    }
+    results
+        .iter_mut()
+        .rev()
+        .any(|content| work.restore(content));
+    if results.last().is_none_or(|content| !work.holds(content)) {
+        work.forget();
     }
     results.pop();
     for content in results {
         if content.chars().count() > SHORT {
             let start: String = content.chars().take(SHORT).collect();
             *content = format!("{start}\n[the rest was left out]");
+        }
+    }
+    let old = messages.len().saturating_sub(4);
+    for message in &mut messages[..old] {
+        if let ChatMsg::Assistant { thought, .. } = message {
+            thought.clear();
         }
     }
 }
@@ -1373,6 +1820,49 @@ fn link_citations(text: &str, urls: &[String]) -> String {
         out.push_str(&line);
     }
     out
+}
+
+fn source_item(url: &str, title: &str, snippet: &str) -> SourceItem {
+    let domain = browse::host_of(url).trim_start_matches("www.").to_string();
+    let line = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let title = line(title);
+    SourceItem {
+        title: if title.is_empty() {
+            domain.clone()
+        } else {
+            title
+        },
+        domain,
+        url: url.to_string(),
+        snippet: line(snippet).chars().take(160).collect(),
+    }
+}
+
+fn source_cards(p: &mut Progress, cited: &[String]) {
+    let mut known = Vec::new();
+    p.blocks.retain_mut(|block| match block {
+        UiBlock::Sources { items, .. } => {
+            known.append(items);
+            false
+        }
+        _ => true,
+    });
+    let items: Vec<SourceItem> = cited
+        .iter()
+        .map(|url| {
+            known
+                .iter()
+                .find(|item| item.url == *url)
+                .cloned()
+                .unwrap_or_else(|| source_item(url, "", ""))
+        })
+        .collect();
+    if !items.is_empty() {
+        p.blocks.push(UiBlock::Sources {
+            query: String::new(),
+            items,
+        });
+    }
 }
 
 fn with_sources(text: &str, urls: &[String]) -> String {
@@ -1413,6 +1903,53 @@ fn musing(answer: &str) -> bool {
     let start = start.to_lowercase().replace('\u{2019}', "'");
     OPENINGS.iter().any(|words| start.starts_with(words))
         && (start.contains("the user") || start.contains("tool"))
+}
+
+fn cite(cited: &mut Vec<String>, opened: bool) {
+    if let Some(url) = screen::address().filter(|_| opened)
+        && browse::searched(&url).is_none()
+        && !cited.contains(&url)
+        && cited.len() < CITED
+    {
+        cited.push(url);
+    }
+}
+
+fn claims(answer: &str) -> bool {
+    const DONE: &[&str] = &[
+        "downloaded",
+        "installed",
+        "opened",
+        "completed the install",
+        "completed the download",
+    ];
+    let lower = answer.to_lowercase().replace('\u{2019}', "'");
+    let says = DONE.iter().any(|done| {
+        [
+            "i ",
+            "i've ",
+            "i have ",
+            "i just ",
+            "i've just ",
+            "i have just ",
+        ]
+        .iter()
+        .any(|who| {
+            let said = format!("{who}{done}");
+            lower
+                .match_indices(&said)
+                .any(|(at, _)| !lower[..at].ends_with(|c: char| c.is_alphanumeric()))
+        })
+    });
+    says || [
+        "found and installed",
+        "found and downloaded",
+        "(i completed)",
+        "\u{2705} downloaded",
+        "\u{2705} installed",
+    ]
+    .iter()
+    .any(|said| lower.contains(said))
 }
 
 fn stalled(answer: &str, untried: bool) -> Option<&'static str> {
@@ -1501,4 +2038,18 @@ fn append(context: &mut String, more: &str) {
         context.push_str("\n\n");
     }
     context.push_str(more);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::claims;
+
+    #[test]
+    fn claims_of_finished_work_are_noticed() {
+        assert!(claims("Here's what I found and installed:"));
+        assert!(claims("- \u{2705} Downloaded Alfred from a site"));
+        assert!(claims("I\u{2019}ve downloaded the file."));
+        assert!(!claims("Once you have installed it, open Settings."));
+        assert!(!claims("Wiki downloaded pages are stored on disk."));
+    }
 }

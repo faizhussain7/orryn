@@ -1,6 +1,5 @@
 package com.mfhapps.orryn;
 
-import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.graphics.Color;
 import android.graphics.Insets;
@@ -8,30 +7,13 @@ import android.os.Bundle;
 import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.Gravity;
-import android.view.View;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
-import android.webkit.JavascriptInterface;
-import android.webkit.RenderProcessGoneDetail;
-import android.webkit.WebResourceRequest;
-import android.webkit.WebResourceResponse;
-import android.webkit.WebSettings;
 import android.webkit.WebView;
-import android.webkit.WebViewClient;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
-import org.json.JSONException;
-import org.json.JSONObject;
-
-import java.io.ByteArrayInputStream;
-import java.nio.charset.StandardCharsets;
-import java.util.HashMap;
-import java.util.Map;
-
 public final class PageActivity extends Activity {
-    private static final String HOME = "https://page.orryn.invalid/";
-
     private static volatile String title = "";
     private static volatile String html;
     private static volatile String policy = "";
@@ -89,49 +71,26 @@ public final class PageActivity extends Activity {
                     | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
             bars.setSystemBarsAppearance(dark ? 0 : light, light);
         }
-        web.loadUrl(HOME);
+        web.loadUrl(PageWeb.HOME);
     }
 
-    @SuppressLint("SetJavaScriptEnabled")
     private WebView page(int paper) {
-        WebView view = new WebView(this);
-        view.setBackgroundColor(paper);
-        view.setOverScrollMode(View.OVER_SCROLL_NEVER);
-        WebSettings settings = view.getSettings();
-        settings.setJavaScriptEnabled(true);
-        settings.setAllowFileAccess(false);
-        settings.setAllowContentAccess(false);
-        settings.setGeolocationEnabled(false);
-        settings.setCacheMode(WebSettings.LOAD_NO_CACHE);
-        view.addJavascriptInterface(new Host(), "OrrynHost");
-        view.setWebViewClient(new WebViewClient() {
+        return PageWeb.create(this, html, policy, paper, new PageWeb.Listener() {
             @Override
-            public boolean shouldOverrideUrlLoading(WebView from, WebResourceRequest request) {
-                return true;
-            }
-
-            @Override
-            public WebResourceResponse shouldInterceptRequest(WebView from, WebResourceRequest request) {
-                String url = request.getUrl().toString();
-                if (url.startsWith("data:") || url.startsWith("blob:")) {
-                    return null;
+            public void said(String kind, String message) {
+                if (kind.equals("send") || kind.equals("error")) {
+                    OrrynBridge.nativePage(message);
                 }
-                boolean ours = url.equals(HOME);
-                Map<String, String> headers = new HashMap<>();
-                headers.put("Content-Security-Policy", policy);
-                headers.put("Cache-Control", "no-store");
-                byte[] body = ours ? html.getBytes(StandardCharsets.UTF_8) : new byte[0];
-                return new WebResourceResponse("text/html", "utf-8", ours ? 200 : 403,
-                        ours ? "OK" : "Blocked", headers, new ByteArrayInputStream(body));
+                if (kind.equals("send")) {
+                    runOnUiThread(PageActivity.this::finish);
+                }
             }
 
             @Override
-            public boolean onRenderProcessGone(WebView from, RenderProcessGoneDetail detail) {
+            public void gone() {
                 finish();
-                return true;
             }
         });
-        return view;
     }
 
     private TextView text(String value, int color, int size) {
@@ -153,23 +112,5 @@ public final class PageActivity extends Activity {
             web = null;
         }
         super.onDestroy();
-    }
-
-    private final class Host {
-        @JavascriptInterface
-        public void post(String message) {
-            String kind;
-            try {
-                kind = new JSONObject(message).optString("t");
-            } catch (JSONException e) {
-                return;
-            }
-            if (kind.equals("send") || kind.equals("error")) {
-                OrrynBridge.nativePage(message);
-            }
-            if (kind.equals("send")) {
-                runOnUiThread(PageActivity.this::finish);
-            }
-        }
     }
 }

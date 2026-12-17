@@ -99,6 +99,7 @@
       const drawn = document.body && (document.body.innerText.trim()
         || document.querySelector('canvas,svg,img,input,button,video,select,textarea'));
       if (!drawn) fail('The page is empty: nothing is visible after it loads.');
+      else if (!draft && !told.size) post('ready', 1);
     }, 1500);
   });
 

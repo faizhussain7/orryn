@@ -118,8 +118,235 @@ fn shortened(text: &str) -> String {
     )
 }
 
+const RISKY: &[&str] = &[
+    "rm",
+    "rmdir",
+    "unlink",
+    "shred",
+    "srm",
+    "del",
+    "erase",
+    "rd",
+    "remove-item",
+    "ri",
+    "clear-content",
+    "clear-recyclebin",
+    "sudo",
+    "su",
+    "doas",
+    "runas",
+    "dd",
+    "mkfs",
+    "format",
+    "format-volume",
+    "clear-disk",
+    "diskutil",
+    "diskpart",
+    "shutdown",
+    "reboot",
+    "halt",
+    "stop-computer",
+    "restart-computer",
+    "kill",
+    "killall",
+    "pkill",
+    "stop-process",
+    "taskkill",
+    "chmod",
+    "chown",
+    "icacls",
+    "launchctl",
+    "crontab",
+    "schtasks",
+    "csrutil",
+    "spctl",
+    "security",
+    "reg",
+    "set-executionpolicy",
+    "eval",
+    "invoke-expression",
+    "iex",
+    "curl",
+    "wget",
+    "nc",
+    "ssh",
+    "scp",
+    "sftp",
+    "rsync",
+    "ftp",
+    "telnet",
+    "invoke-webrequest",
+    "iwr",
+    "irm",
+    "invoke-restmethod",
+    "start-bitstransfer",
+    "-delete",
+    "-encodedcommand",
+    "truncate",
+    "delete",
+    "send",
+];
+
+const WRAPS: &[&str] = &[
+    "sudo",
+    "doas",
+    "su",
+    "runas",
+    "sh",
+    "bash",
+    "zsh",
+    "dash",
+    "ksh",
+    "fish",
+    "cmd",
+    "powershell",
+    "pwsh",
+    "python",
+    "python3",
+    "perl",
+    "ruby",
+    "node",
+    "deno",
+    "bun",
+    "php",
+    "lua",
+    "osascript",
+    "swift",
+    "awk",
+    "source",
+    ".",
+    "npx",
+    "env",
+    "exec",
+    "command",
+    "builtin",
+    "nohup",
+    "time",
+    "nice",
+    "xargs",
+    "find",
+    "toybox",
+    "busybox",
+    "start",
+    "start-process",
+    "foreach-object",
+    "where-object",
+    "then",
+    "do",
+    "else",
+    "elif",
+    "if",
+    "while",
+    "until",
+    "for",
+    "case",
+];
+
+const CODE: &[&str] = &[
+    "sh",
+    "bash",
+    "zsh",
+    "dash",
+    "ksh",
+    "fish",
+    "cmd",
+    "powershell",
+    "pwsh",
+    "python",
+    "python3",
+    "perl",
+    "ruby",
+    "node",
+    "deno",
+    "bun",
+    "php",
+    "lua",
+    "osascript",
+    "swift",
+    "source",
+    ".",
+    "npx",
+    "npm",
+    "pip",
+    "pip3",
+    "brew",
+    "make",
+    "open",
+    "start",
+    "start-process",
+    "am",
+    "pm",
+];
+
+fn words(command: &str) -> Vec<String> {
+    command
+        .to_lowercase()
+        .split(|c: char| !(c.is_alphanumeric() || c == '-' || c == '_'))
+        .filter(|word| !word.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+fn heads(command: &str) -> Vec<String> {
+    command
+        .to_lowercase()
+        .split(['|', ';', '&', '\n', '(', ')', '{', '}'])
+        .filter_map(|part| {
+            let plain = |word: &&str| {
+                let name = word.split('=').next().unwrap_or_default();
+                name.len() == word.len() || !name.chars().all(|c| c.is_alphanumeric() || c == '_')
+            };
+            let head = part.split_whitespace().find(plain)?;
+            let name = head.rsplit(['/', '\\']).next().unwrap_or(head);
+            Some(name.trim_end_matches(".exe").to_string())
+        })
+        .collect()
+}
+
+fn hides(command: &str, heads: &[String]) -> bool {
+    command.contains(['$', '`'])
+        || heads.iter().any(|head| {
+            WRAPS.contains(&head.as_str())
+                || !head
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || "-_.".contains(c))
+        })
+}
+
 pub fn risky(command: &str) -> bool {
-    const ASK: &[&str] = &[
+    let (heads, words) = (heads(command), words(command));
+    let any = |found: &[String]| found.iter().any(|word| RISKY.contains(&word.as_str()));
+    let git = heads.iter().any(|head| head == "git")
+        && words
+            .iter()
+            .any(|word| matches!(word.as_str(), "push" | "reset" | "clean" | "restore"));
+    git || any(&heads)
+        || words
+            .iter()
+            .any(|word| word == "-delete" || word == "-encodedcommand")
+        || hides(command, &heads) && any(&words)
+}
+
+pub fn runs_code(command: &str) -> bool {
+    let heads = heads(command);
+    hides(command, &heads)
+        || heads.iter().any(|head| CODE.contains(&head.as_str()))
+        || command
+            .split_whitespace()
+            .any(|word| word.starts_with("./") || word.starts_with(".\\"))
+}
+
+pub fn ruins(command: &str) -> bool {
+    const WIPES: &[&str] = &[
+        "mkfs",
+        "format",
+        "format-volume",
+        "clear-disk",
+        "diskpart",
+        "diskutil",
+        "dd",
+    ];
+    const DELETES: &[&str] = &[
         "rm",
         "rmdir",
         "unlink",
@@ -131,63 +358,77 @@ pub fn risky(command: &str) -> bool {
         "remove-item",
         "ri",
         "clear-content",
-        "clear-recyclebin",
-        "sudo",
-        "su",
-        "doas",
-        "runas",
-        "dd",
-        "mkfs",
-        "format",
-        "format-volume",
-        "clear-disk",
-        "diskutil",
-        "diskpart",
-        "shutdown",
-        "reboot",
-        "halt",
-        "stop-computer",
-        "restart-computer",
-        "kill",
-        "killall",
-        "pkill",
-        "stop-process",
-        "taskkill",
-        "chmod",
-        "chown",
-        "icacls",
-        "launchctl",
-        "crontab",
-        "schtasks",
-        "csrutil",
-        "spctl",
-        "security",
-        "reg",
-        "set-executionpolicy",
-        "eval",
-        "invoke-expression",
-        "iex",
-        "curl",
-        "wget",
-        "nc",
-        "ssh",
-        "scp",
-        "sftp",
-        "rsync",
-        "ftp",
-        "telnet",
-        "invoke-webrequest",
-        "iwr",
-        "irm",
-        "invoke-restmethod",
-        "start-bitstransfer",
         "-delete",
-        "-encodedcommand",
+        "delete",
     ];
+    const MAIN: &[&str] = &[
+        "",
+        ".",
+        "..",
+        "*",
+        "~",
+        "$home",
+        "${home}",
+        "$env:userprofile",
+        "%userprofile%",
+        "desktop",
+        "documents",
+        "downloads",
+        "pictures",
+        "movies",
+        "music",
+        "videos",
+        "library",
+        "applications",
+        "dcim",
+        "android",
+        "onedrive",
+    ];
+    const ROOTS: &[&str] = &[
+        "~/",
+        "$home/",
+        "${home}/",
+        "$env:userprofile/",
+        "%userprofile%/",
+        "/storage/emulated/0/",
+        "/storage/emulated/0",
+        "/sdcard/",
+        "/sdcard",
+    ];
+    let (heads, words) = (heads(command), words(command));
+    let hidden = hides(command, &heads);
+    let has = |list: &[&str]| {
+        heads.iter().any(|word| list.contains(&word.as_str()))
+            || hidden && words.iter().any(|word| list.contains(&word.as_str()))
+    };
+    if has(WIPES) {
+        return true;
+    }
+    if !has(DELETES) && !words.iter().any(|word| word == "-delete") {
+        return false;
+    }
+    let home = crate::files::home()
+        .map(|home| home.to_string_lossy().to_lowercase().replace('\\', "/"))
+        .unwrap_or_default();
     command
         .to_lowercase()
-        .split(|c: char| !(c.is_alphanumeric() || c == '-' || c == '_'))
-        .any(|word| ASK.contains(&word))
+        .replace('\\', "/")
+        .split(|c: char| c.is_whitespace() || "'\"();|&`".contains(c))
+        .filter(|word| !word.is_empty())
+        .any(|word| {
+            let path = word.trim_end_matches("/*").trim_end_matches('/');
+            let inside = if !home.is_empty() && path.starts_with(&home) {
+                path[home.len()..].trim_start_matches('/')
+            } else {
+                ROOTS
+                    .iter()
+                    .find_map(|root| path.strip_prefix(root))
+                    .unwrap_or(path)
+            };
+            let drive = path.len() == 2 && path.ends_with(':');
+            let shallow = path.starts_with('/') && path.matches('/').count() <= 2;
+            drive || MAIN.contains(&inside) || shallow && !path.starts_with("/tmp/")
+        })
 }
 
 fn missing(command: &str) -> Option<String> {
@@ -286,4 +527,72 @@ pub fn run(command: &str, stop: &AtomicBool) -> Result<String, String> {
             }
         )
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{risky, ruins, runs_code};
+
+    #[test]
+    fn plain_work_is_not_taken_for_a_risky_command() {
+        for command in [
+            "mkdir -p notes && echo hello > notes/format.txt",
+            "cat ~/security/delete-me.txt | grep send",
+            "date +%Y",
+            "cp a.txt b.txt; ls",
+            "git status",
+        ] {
+            assert!(!risky(command), "{command}");
+        }
+    }
+
+    #[test]
+    fn risky_commands_are_found_wherever_they_hide() {
+        for command in [
+            "rm notes.txt",
+            "ls; /bin/rm notes.txt",
+            "A=1 rm notes.txt",
+            "\\rm notes.txt",
+            "if true; then rm notes.txt; fi",
+            "bash -c 'rm notes.txt'",
+            "x=rm; $x notes.txt",
+            "find . -name a -exec rm {} +",
+            "ls | xargs rm",
+            ">out rm notes.txt",
+            "'rm' notes.txt",
+            "git push",
+            "curl https://a.com",
+        ] {
+            assert!(risky(command), "{command}");
+        }
+        assert!(runs_code("python3 a.py") && runs_code("./a") && !runs_code("mkdir a"));
+    }
+
+    #[test]
+    fn only_a_wipe_still_asks_in_full_auto() {
+        for command in [
+            "rm -rf /",
+            "rm -rf ~",
+            "rm -rf ~/*",
+            "rm -rf ~/Documents/",
+            "rm -rf *",
+            "rm -rf \"$HOME\"",
+            "sudo rm -rf /System",
+            "find ~ -delete",
+            "cd ~ && rm -rf Downloads",
+            "diskutil eraseDisk APFS a disk2",
+            "bash -c 'rm -rf ~'",
+        ] {
+            assert!(ruins(command), "{command}");
+        }
+        for command in [
+            "rm notes.txt",
+            "rm -rf ~/Documents/old/build",
+            "rm -rf /tmp/work",
+            "ls ~",
+            "curl https://a.com",
+        ] {
+            assert!(!ruins(command), "{command}");
+        }
+    }
 }

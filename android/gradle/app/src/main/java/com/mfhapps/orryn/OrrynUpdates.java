@@ -22,6 +22,20 @@ public final class OrrynUpdates extends BroadcastReceiver {
     private static final String STORE = "com.android.vending";
     private static final String UPDATING = "updating";
 
+    static final String WANTED = "update";
+
+    private static native void nativeWanted();
+
+    static void read(Intent intent) {
+        if (intent == null || !intent.getBooleanExtra(WANTED, false)) {
+            return;
+        }
+        intent.removeExtra(WANTED);
+        if ((intent.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0) {
+            nativeWanted();
+        }
+    }
+
     private static volatile CountDownLatch pending;
     private static volatile String problem;
 
@@ -95,6 +109,10 @@ public final class OrrynUpdates extends BroadcastReceiver {
         switch (status) {
             case PackageInstaller.STATUS_PENDING_USER_ACTION: {
                 Intent confirm = intent.getParcelableExtra(Intent.EXTRA_INTENT);
+                if (confirm != null && !OrrynActivity.visible) {
+                    OrrynNotices.confirm(context, confirm);
+                    return;
+                }
                 if (confirm != null && OrrynBridge.start(confirm)) {
                     return;
                 }
@@ -124,6 +142,7 @@ public final class OrrynUpdates extends BroadcastReceiver {
     }
 
     private static void updated(Context context) {
+        OrrynNotices.cancel(context, OrrynNotices.UPDATE);
         if (!context.getSharedPreferences(UPDATING, Context.MODE_PRIVATE)
                 .getBoolean(UPDATING, false)) {
             return;

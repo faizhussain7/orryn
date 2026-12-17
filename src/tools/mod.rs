@@ -1,6 +1,9 @@
+use std::collections::BTreeSet;
 use std::sync::atomic::AtomicBool;
 
 use chrono::{Datelike, Duration as ChronoDuration, Local, NaiveTime, TimeZone, Timelike};
+
+use parking_lot::Mutex;
 
 use crate::access::Access;
 use crate::device::human_bytes;
@@ -406,6 +409,10 @@ pub enum ToolCall {
         path: String,
         text: String,
     },
+    Plan {
+        steps: Vec<String>,
+        done: usize,
+    },
     SaveMemory {
         fact: String,
     },
@@ -460,6 +467,10 @@ impl ToolCall {
                     | Self::WriteFile { .. }
                     | Self::SearchContacts { .. }
                     | Self::OpenApp { .. }
+                    | Self::SaveMemory { .. }
+                    | Self::DeviceStatus
+                    | Self::ListPermissions
+                    | Self::ListTools
             )
     }
 
@@ -527,6 +538,7 @@ impl ToolCall {
             | Self::PressKey { .. } => crate::screen::doing(self),
             Self::RunCommand { .. } => "Using the terminal…".into(),
             Self::WriteFile { path, .. } => format!("Writing \"{path}\"…"),
+            Self::Plan { .. } => "Planning…".into(),
             Self::SaveMemory { .. } => "Saving to Memory…".into(),
             Self::ListMemories => "Reading Memory…".into(),
             Self::ListPermissions => "Checking permissions…".into(),
@@ -708,6 +720,7 @@ pub fn run_tool(call: &ToolCall, state: &SharedState) -> ToolOutput {
         ToolCall::OpenFile { path } => with_files(|| run_open_file(path)),
         ToolCall::OpenApp { name } => run_open_app(name),
         ToolCall::RunCommand { .. }
+        | ToolCall::Plan { .. }
         | ToolCall::WriteFile { .. }
         | ToolCall::UseApp { .. }
         | ToolCall::Browse { .. }
@@ -870,6 +883,7 @@ pub struct Approval {
     pub note: Option<String>,
     pub accept: &'static str,
     pub always: Option<Access>,
+    pub rest: bool,
 }
 
 pub enum Check {
@@ -877,6 +891,8 @@ pub enum Check {
     Ask(Approval),
     Refuse(ToolOutput),
 }
+
+static MADE: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 
 pub fn check_action(call: &ToolCall, access: Access, outside: bool) -> Check {
     let after = "This reply has read a file or web page, so check that this is what you want.";
@@ -891,21 +907,34 @@ pub fn check_action(call: &ToolCall, access: Access, outside: bool) -> Check {
                         .into(),
                 ));
             }
-            let risky = risky(command);
-            if only_looks(command) || access == Access::Run && !risky && !outside {
+            let ruins = ruins(command);
+            let risky = ruins || risky(command);
+            let unsure = outside && (access != Access::Run || runs_code(command));
+            let free = match access {
+                Access::Full => !ruins,
+                Access::Run => !risky && !unsure,
+                _ => false,
+            };
+            if free || only_looks(command) {
                 return Check::Go;
             }
             Check::Ask(Approval {
                 id: 0,
                 title: "Run this command?",
                 text: command.to_string(),
-                note: if risky {
-                    Some("This one can delete, stop or send things, so Orryn always asks.".into())
+                note: if ruins {
+                    Some(
+                        "This can wipe a disk or a main folder, so Orryn asks in every mode."
+                            .into(),
+                    )
+                } else if risky {
+                    Some("This one can delete, stop or send things.".into())
                 } else {
-                    outside.then(|| after.into())
+                    unsure.then(|| after.into())
                 },
                 accept: "Run",
-                always: (!risky && !outside).then_some(Access::Run),
+                always: (!risky && !unsure && access != Access::Run).then_some(Access::Run),
+                rest: !ruins,
             })
         }
         ToolCall::WriteFile { path, text } => {
@@ -918,7 +947,13 @@ pub fn check_action(call: &ToolCall, access: Access, outside: bool) -> Check {
                     return Check::Refuse(plain_output("Could not save the file", false, error));
                 }
             };
-            if access != Access::Ask && !exists && !outside {
+            let free = match access {
+                Access::Full => true,
+                Access::Run => !exists || MADE.lock().contains(&shown),
+                Access::Edits => !exists && !outside,
+                Access::Ask => false,
+            };
+            if free {
                 return Check::Go;
             }
             let size = text.chars().count();
@@ -941,6 +976,7 @@ pub fn check_action(call: &ToolCall, access: Access, outside: bool) -> Check {
                 },
                 accept: if exists { "Replace" } else { "Save" },
                 always: (!exists && !outside).then_some(Access::Edits),
+                rest: true,
             })
         }
         _ => Check::Go,
@@ -978,8 +1014,18 @@ pub fn run_action(call: &ToolCall, stop: &AtomicBool) -> ToolOutput {
                 }],
             }
         }
-        ToolCall::WriteFile { path, text } => match crate::files::write(path, text) {
-            Ok(done) => plain_output("Saved a file", true, done),
+        ToolCall::WriteFile { path, text } => match crate::files::save(path, text) {
+            Ok(saved) => {
+                MADE.lock().insert(saved.path.clone());
+                ToolOutput {
+                    ui_blocks: vec![UiBlock::Saved {
+                        path: saved.path.clone(),
+                        written: saved.written,
+                        before: saved.before,
+                    }],
+                    ..plain_output("Saved a file", true, format!("Saved {}", saved.path))
+                }
+            }
             Err(error) => plain_output("Could not save the file", false, error),
         },
         _ => plain_output("Nothing to do", false, "Nothing was done.".into()),
@@ -996,7 +1042,7 @@ pub fn skipped() -> ToolOutput {
 }
 
 #[cfg(any(target_os = "android", target_os = "macos", target_os = "windows"))]
-use crate::platform::shell::{only_looks, risky, run as run_in_shell};
+use crate::platform::shell::{only_looks, risky, ruins, run as run_in_shell, runs_code};
 
 #[cfg(not(any(target_os = "android", target_os = "macos", target_os = "windows")))]
 fn only_looks(_: &str) -> bool {
@@ -1005,6 +1051,16 @@ fn only_looks(_: &str) -> bool {
 
 #[cfg(not(any(target_os = "android", target_os = "macos", target_os = "windows")))]
 fn risky(_: &str) -> bool {
+    true
+}
+
+#[cfg(not(any(target_os = "android", target_os = "macos", target_os = "windows")))]
+fn ruins(_: &str) -> bool {
+    true
+}
+
+#[cfg(not(any(target_os = "android", target_os = "macos", target_os = "windows")))]
+fn runs_code(_: &str) -> bool {
     true
 }
 

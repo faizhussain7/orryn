@@ -80,7 +80,7 @@ Attachments grew too: documents up to 60 MB, plus older Office files, RTF, EPUB,
 | **What the model is told** | A short note about its tools and layouts, [public in the code](src/tools/registry.rs). With device tools, Web and Rich replies all off, there is no built-in system prompt. Saved memories and anything you attach or search for are added only when you use them |
 | **Limits** | No message cap and no plan. Your model and hardware set the pace, and one reply can take up to 24 steps |
 | **Downloaded models** | Checked against their published SHA-256 |
-| **When it goes online** | Listing and downloading models from Hugging Face, the web features you turn on, pages you open in the browser and an update check on GitHub at launch that you can turn off |
+| **When it goes online** | Listing and downloading models from Hugging Face, the web features you turn on, pages you open in the browser and an update check on GitHub at launch, and about twice a day on Android, that you can turn off |
 
 Encryption covers chats and memories. Settings, downloaded models and browsing data are stored as ordinary files. Details and limits are in [SECURITY.md](SECURITY.md).
 
@@ -101,7 +101,7 @@ Encryption covers chats and memories. Settings, downloaded models and browsing d
 
 ## Replies that take shape
 
-Tables, code, diagrams and math are drawn as part of the reply. Ask for a calculator, game, chart or tool and the model writes a working page: live inside the chat on macOS and Windows, full screen on Android. Pages cannot reach the internet, your files or your memories.
+Tables, code, diagrams and math are drawn as part of the reply. Ask for a calculator, game, chart or tool and the model writes a working page: live inside the chat on macOS and Windows. On Android the chat shows a picture of the finished page, and a tap opens it full screen. Ask for a change and the model can rewrite only that part. Pages cannot reach the internet, your files or your memories.
 
 <table>
   <tr>
@@ -202,7 +202,8 @@ One interface adapts to portrait, landscape and desktop windows, in dark or ligh
 - **Other apps**: works the same way in any app on Android, macOS and Windows that describes its screen to accessibility tools. Orryn refuses system settings, terminals, password apps and known banking and payment apps, and never types passwords.
 - **Your files**: find and open them, read text, PDF, Word, Excel and PowerPoint files, and save text files.
 - **The terminal**: for anything else, the model can use zsh on macOS, PowerShell on Windows or the Android shell, step by step. It reads each result, corrects its mistakes and carries on until the task is done.
-- **You set the pace**: the mode button in the message box switches between **Ask first**, **Auto edits** (saves new files by itself) and **Auto run** (runs commands and uses apps by itself). Commands that only look always run. Commands known to delete, stop or send things, and buttons that look like they send, buy or delete, always ask, and so does any action after the reply has read a file, an attachment or a web page.
+- **Plans and undo**: for bigger tasks the model can show its plan as a live checklist. Files it saves have an **Undo** button, which puts the old version back unless the file was changed since.
+- **You set the pace**: the mode button in the message box switches between **Ask first**, **Auto edits** (saves new files by itself) and **Auto run** (runs commands and uses apps by itself). Commands that only look always run. Auto run still asks before commands known to delete, stop or send things, before buttons that look like they send, buy or delete, and before running scripts once the reply has read a file or a web page. **Full auto**, chosen in Settings, does not ask, except before wiping a disk or a main folder. A web page could then trick the model into doing something you did not want, so use it only for work you trust. **Allow all in this reply** gives the same freedom to one reply.
 </details>
 
 <details>

@@ -26,11 +26,14 @@ const OPENED: usize = 3;
 const DRAW_EVERY: Duration = Duration::from_millis(600);
 const LOOK_AGAIN: Duration = Duration::from_millis(120);
 const LOOKS: u32 = 25;
+const REPAIRS: u8 = if super::MOBILE { 1 } else { 2 };
+const STAGES: [&str; 4] = ["Style", "Layout", "Actions", "Check"];
 
 enum Event {
     Height(f32),
     Wheel(f32),
     Error(String),
+    Ready,
     Send(String),
 }
 
@@ -48,6 +51,7 @@ fn event(message: &str) -> Option<Event> {
         "height" => number().map(Event::Height),
         "wheel" => number().map(Event::Wheel),
         "error" => text().map(Event::Error),
+        "ready" => Some(Event::Ready),
         "send" => text().map(Event::Send),
         _ => None,
     }
@@ -79,12 +83,21 @@ struct Wanted {
     auto: bool,
 }
 
+struct Shot {
+    mark: u64,
+    bytes: Option<Arc<[u8]>>,
+}
+
 #[derive(Default)]
 pub struct Pages {
+    shots: HashMap<String, Shot>,
+    queue: Vec<(String, u64, String)>,
+    drafted: HashSet<String>,
     live: Vec<Page>,
     context: host::Context,
     events: Arc<Mutex<Vec<(String, String)>>>,
     errors: HashMap<String, String>,
+    checked: HashSet<String>,
     repairs: HashMap<String, u8>,
     opened: Vec<String>,
     code: HashSet<String>,
@@ -109,17 +122,67 @@ impl Pages {
         self.live.iter().find(|page| page.key == key)
     }
 
-    fn arrange(&mut self, chat: &Chat, dark: bool, web: bool) -> bool {
+    fn unchanged(&mut self, chat: &Chat, dark: bool, web: bool) -> bool {
         let mut hasher = DefaultHasher::new();
         (&chat.session_id, dark, web, &self.opened).hash(&mut hasher);
         for message in &chat.messages {
             (message.id, message.body.len(), message.streaming).hash(&mut hasher);
         }
         let seen = hasher.finish();
-        if seen == self.seen {
+        std::mem::replace(&mut self.seen, seen) == seen
+    }
+
+    fn picture(&mut self, chat: &Chat, dark: bool, wake: &crate::agent::Wake) -> bool {
+        if !self.unchanged(chat, dark, false) {
+            let all: Vec<Wanted> = wanted(chat, false)
+                .into_iter()
+                .filter(|page| !page.link)
+                .collect();
+            self.queue.clear();
+            for page in all.into_iter().rev().take(LIVE) {
+                if page.streaming {
+                    self.drafted.insert(page.key);
+                    continue;
+                }
+                let mut hasher = DefaultHasher::new();
+                (&page.html, dark).hash(&mut hasher);
+                let mark = hasher.finish();
+                if self
+                    .shots
+                    .get(&page.key)
+                    .is_none_or(|shot| shot.mark != mark)
+                {
+                    self.queue.push((page.key, mark, page.html));
+                }
+            }
+        }
+        if self.shots.values().any(|shot| shot.bytes.is_none()) {
             return false;
         }
-        self.seen = seen;
+        let Some((key, mark, html)) = self.queue.first() else {
+            return false;
+        };
+        let document = page::document(html, dark, false);
+        if !crate::platform::pages::preview(key, &document, page::POLICY, dark, wake.clone()) {
+            return false;
+        }
+        self.errors.remove(key);
+        self.checked.remove(key);
+        self.shots.insert(
+            key.clone(),
+            Shot {
+                mark: *mark,
+                bytes: None,
+            },
+        );
+        self.queue.remove(0);
+        true
+    }
+
+    fn arrange(&mut self, chat: &Chat, dark: bool, web: bool) -> bool {
+        if self.unchanged(chat, dark, web) {
+            return false;
+        }
         let all = wanted(chat, web);
         self.visible = !all.is_empty();
         let recent = all.len().saturating_sub(LIVE);
@@ -173,6 +236,7 @@ impl Pages {
                 page.dark = dark;
                 page.html = want.html;
                 self.errors.remove(&page.key);
+                self.checked.remove(&page.key);
                 page.load(page::document(&page.html, dark, false));
             }
         }
@@ -299,6 +363,17 @@ impl App {
                 changed = true;
             }
             self.pages = pages;
+        } else if super::MOBILE && self.tab == Tab::Chat && self.state.read().settings.show_cards {
+            for (key, bytes) in crate::platform::pages::previews() {
+                if let Some(shot) = self.pages.shots.get_mut(&key) {
+                    shot.bytes = Some(bytes.into());
+                    changed = true;
+                }
+            }
+            let (dark, wake) = (self.dark(), self.wake());
+            let mut pages = std::mem::take(&mut self.pages);
+            changed |= pages.picture(&self.chat, dark, &wake);
+            self.pages = pages;
         }
         for (key, message) in incoming {
             match event(&message) {
@@ -320,6 +395,10 @@ impl App {
                 Some(Event::Error(error)) => {
                     self.page_failed(key, error);
                     changed = true;
+                }
+                Some(Event::Ready) => {
+                    changed |=
+                        !self.pages.errors.contains_key(&key) && self.pages.checked.insert(key);
                 }
                 Some(Event::Send(text)) => {
                     if self.chat.pending() {
@@ -343,11 +422,16 @@ impl App {
         let fresh = self
             .pages
             .find(&key)
-            .is_some_and(|page| page.fresh && !page.draft && Some(page.message) == newest);
+            .is_some_and(|page| page.fresh && !page.draft && Some(page.message) == newest)
+            || self.pages.drafted.contains(&key)
+                && newest.is_some_and(|id| {
+                    key.starts_with(&format!("msg-{}-{id}-page", self.chat.session_id))
+                });
+        self.pages.checked.remove(&key);
         self.pages.errors.insert(key.clone(), error.clone());
         let tries = self.pages.repairs.entry(key).or_default();
-        if fresh && *tries == 0 && !self.chat.pending() {
-            *tries = 1;
+        if fresh && *tries < REPAIRS && !self.chat.pending() {
+            *tries += 1;
             let wake = self.wake();
             self.chat.repair(&error, &self.state, wake);
         }
@@ -472,6 +556,103 @@ pub fn link(
     card
 }
 
+pub fn changing(pal: &Pal, kit: &Kit, count: usize) -> El {
+    let note = match count {
+        0 | 1 => "Only the part that changes is rewritten".to_string(),
+        _ => format!("{count} parts so far. The rest stays as it is"),
+    };
+    row()
+        .w_full()
+        .px(14.0)
+        .py(12.0)
+        .gap(12.0)
+        .center_y()
+        .shrink()
+        .radius(18.0)
+        .fill(pal.card)
+        .border(1.0, pal.border)
+        .role("status")
+        .child(
+            rune_kit::Spinner::new()
+                .fps(super::motion::LOOP)
+                .build(kit)
+                .size(15.0, 15.0)
+                .shrink(),
+        )
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(2.0)
+                .child(strong("Changing the page", 13.0, pal.text))
+                .child(label(note, 11.5, pal.muted).w_full().wrap()),
+        )
+}
+
+fn stage(html: &str) -> usize {
+    let lower = html.to_ascii_lowercase();
+    if lower.contains("<script") {
+        2
+    } else if lower.contains("</style>") || lower.contains("<body") && !lower.contains("<style") {
+        1
+    } else {
+        0
+    }
+}
+
+fn stages(pal: &Pal, at: usize, note: String, failed: bool) -> El {
+    let mut bars = row().w_full().gap(6.0);
+    for (index, name) in STAGES.into_iter().enumerate() {
+        let color = if index < at {
+            pal.accent
+        } else if index == at && failed {
+            pal.danger
+        } else if index == at {
+            pal.accent.alpha(0.5)
+        } else {
+            pal.border_strong.alpha(0.6)
+        };
+        bars = bars.child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(5.0)
+                .child(el().w_full().h(4.0).radius(2.0).fill(color))
+                .child(label(
+                    name,
+                    11.0,
+                    if index == at { pal.text } else { pal.muted },
+                )),
+        );
+    }
+    col()
+        .w_full()
+        .px(14.0)
+        .pb(12.0)
+        .gap(8.0)
+        .shrink()
+        .child(bars)
+        .child(label(note, 11.5, pal.muted).role("status"))
+}
+
+fn snapshot(app: &App, key: &str, shot: &Shot, title: &str, html: &str, width: f32) -> Option<El> {
+    let bytes = shot.bytes.as_ref().filter(|bytes| !bytes.is_empty())?;
+    let image = app.picture(&format!("{key}-shot{}", shot.mark), bytes)?;
+    let [w, h] = image.size()?;
+    let wide = width - 2.0;
+    let (at, source) = (key.to_string(), html.to_string());
+    Some(
+        el().key(format!("{key}-shot"))
+            .role("button")
+            .label(format!("Open {title}"))
+            .focusable(true)
+            .pixels(image.pixels())
+            .size(wide, wide * h as f32 / w.max(1) as f32)
+            .transition(rune::Transition::opacity())
+            .on_press(move |app: &mut App, tx: &mut Tx| app.show_page(&at, &source, tx)),
+    )
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn view(
     app: &App,
@@ -487,6 +668,8 @@ pub fn view(
     let pages = &app.pages;
     let live = pages.find(&key);
     let failed = live.is_some_and(|page| page.failed);
+    let shot = pages.shots.get(&key);
+    let checking = live.is_some() || shot.is_some_and(|shot| shot.bytes.is_none());
     let code = pages.code.contains(&key) || failed || (!INLINE && !super::MOBILE);
     let title = page::title(html).unwrap_or_else(|| "Page".into());
 
@@ -502,8 +685,8 @@ pub fn view(
         .child(icon(&icons::SPARK, 15.0).color(pal.accent).shrink())
         .child(
             strong(
-                if message.streaming {
-                    "Building the page…".to_string()
+                if message.streaming && title == "Page" {
+                    "Building the page".to_string()
                 } else {
                     title.clone()
                 },
@@ -515,6 +698,16 @@ pub fn view(
             .min_w(0.0),
         );
     if !message.streaming {
+        if pages.checked.contains(&key) {
+            head = head.child(
+                row()
+                    .gap(4.0)
+                    .center_y()
+                    .shrink()
+                    .child(icon(&icons::CHECK, 13.0).color(pal.success))
+                    .child(label("Runs", 11.5, pal.success)),
+            );
+        }
         if live.is_some_and(|page| page.height > HEIGHT) && !code {
             let at = key.clone();
             let large = pages.large.contains(&key);
@@ -557,26 +750,28 @@ pub fn view(
         };
         frame(app, page, &title, width, page.height.min(limit))
     } else if message.streaming {
-        let lines = html.lines().count();
-        row().w_full().px(14.0).pb(14.0).child(label(
-            format!("{lines} lines written"),
-            12.5,
-            pal.muted,
-        ))
+        el()
     } else {
         let (at, source) = (key.clone(), html.to_string());
-        row().w_full().px(14.0).pb(14.0).child(
-            button(
-                pal,
-                format!("{key}-open"),
-                if super::MOBILE {
-                    "Open page"
-                } else {
-                    "Show page"
-                },
-                Kind::Primary,
-            )
-            .on_press(move |app: &mut App, tx: &mut Tx| app.show_page(&at, &source, tx)),
+        let mut body = col().w_full().gap(12.0);
+        if let Some(picture) = shot.and_then(|shot| snapshot(app, &key, shot, &title, html, width))
+        {
+            body = body.child(picture);
+        }
+        body.child(
+            row().w_full().px(14.0).pb(14.0).child(
+                button(
+                    pal,
+                    format!("{key}-open"),
+                    if super::MOBILE {
+                        "Open page"
+                    } else {
+                        "Show page"
+                    },
+                    Kind::Primary,
+                )
+                .on_press(move |app: &mut App, tx: &mut Tx| app.show_page(&at, &source, tx)),
+            ),
         )
     };
 
@@ -588,8 +783,28 @@ pub fn view(
         .clip_rounded(18.0)
         .fill(pal.card)
         .border(1.0, pal.border)
-        .child(head)
-        .child(body);
+        .child(head);
+    let broken = pages.errors.contains_key(&key);
+    if message.streaming {
+        let at = stage(html);
+        let doing = [
+            "Writing the style",
+            "Writing the layout",
+            "Writing what it does",
+        ][at];
+        let note = format!("{doing} · {} lines", html.lines().count());
+        card = card.child(stages(pal, at, note, false));
+    } else if (live.is_some() || shot.is_some()) && broken {
+        card = card.child(stages(pal, 3, "A problem was found".into(), true));
+    } else if checking && !failed && !pages.checked.contains(&key) {
+        card = card.child(stages(
+            pal,
+            3,
+            "Running it to check that it works".into(),
+            false,
+        ));
+    }
+    card = card.child(body);
     if failed {
         card = card.child(
             label(

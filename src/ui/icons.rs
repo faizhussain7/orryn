@@ -116,6 +116,11 @@ icon!(
     "o-share",
     r#"<path d="M12 15V4M8 8l4-4 4 4M5 13v7h14v-7"/>"#
 );
+icon!(
+    STAR,
+    "o-star",
+    r#"<path fill="currentColor" d="M12 3.500l2.600 5.400 5.900.8-4.300 4.100 1 5.900-5.200-2.800-5.200 2.800 1-5.900-4.300-4.100 5.900-.8z"/>"#
+);
 icon!(BACK, "o-back", r#"<path d="M15 5l-7 7 7 7"/>"#);
 icon!(NEXT, "o-next", r#"<path d="M9 5l7 7-7 7"/>"#);
 icon!(

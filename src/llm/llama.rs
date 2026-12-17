@@ -873,9 +873,13 @@ impl InferenceEngine for LlamaEngine {
         cancel: &AtomicBool,
         on_chunk: &mut dyn FnMut(&str) -> bool,
     ) -> Result<GenerationStats, String> {
-        let mut guard = runtime_slot()
-            .lock()
-            .map_err(|_| "Inference lock poisoned".to_string())?;
+        let slot = runtime_slot();
+        let mut guard = slot.lock().unwrap_or_else(|broken| {
+            let mut guard = broken.into_inner();
+            *guard = None;
+            slot.clear_poison();
+            guard
+        });
         let rt = ensure_runtime(&mut guard, &self.path)?;
         let model: &LlamaModel = unsafe { &*rt.model };
 

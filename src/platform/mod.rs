@@ -151,7 +151,34 @@ pub mod pages {
 
     #[cfg(target_os = "android")]
     pub fn events() -> Vec<(String, String)> {
-        super::android::heard()
+        let mut events = super::android::heard();
+        events.extend(super::android::said());
+        events
+    }
+
+    #[cfg(target_os = "android")]
+    pub fn preview(key: &str, document: &str, policy: &str, dark: bool, wake: Wake) -> bool {
+        super::android::watch(wake);
+        super::call(
+            "previewPage",
+            super::json!({ "key": key, "html": document, "policy": policy, "dark": dark }),
+        )
+        .unwrap_or(false)
+    }
+
+    #[cfg(target_os = "android")]
+    pub fn previews() -> Vec<(String, Vec<u8>)> {
+        super::android::seen()
+    }
+
+    #[cfg(not(target_os = "android"))]
+    pub fn preview(_: &str, _: &str, _: &str, _: bool, _: Wake) -> bool {
+        false
+    }
+
+    #[cfg(not(target_os = "android"))]
+    pub fn previews() -> Vec<(String, Vec<u8>)> {
+        Vec::new()
     }
 
     #[cfg(not(target_os = "android"))]
@@ -376,6 +403,18 @@ pub mod updates {
 
     pub fn install(path: &str) -> Result<(), String> {
         call::<bool>("updateInstall", json!({ "path": path })).map(|_| ())
+    }
+
+    pub fn watch(on: bool) {
+        let _ = call::<bool>("updateWatch", json!({ "on": on }));
+    }
+
+    pub fn show(args: Value) {
+        let _ = call::<bool>("updateShow", args);
+    }
+
+    pub fn hide() {
+        let _ = call::<bool>("updateHide", json!({}));
     }
 }
 

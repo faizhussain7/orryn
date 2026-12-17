@@ -93,20 +93,20 @@ pub(super) const TOOLS: &[ToolSpec] = &[
     ),
     tool("open_maps", None, "Show a place or address in Maps"),
     tool("run_command", None, COMMANDS),
+    tool(
+        "plan",
+        None,
+        "Show the user your plan as a live checklist. Use it only for tasks with three or more steps",
+    ),
     tool("save_memory", None, "Remember a fact about the user"),
     tool(
         "browse",
         None,
-        "Use the web. Give words to search it and get sources, or a site or link to open it in Orryn's own browser. An open page comes back as text and a numbered list that tap, type_text and press_key work on, so you can search inside a site, follow links, fill fields and scroll. Not for the user's own files, apps or device",
-    ),
-    tool(
-        "find_pictures",
-        None,
-        "Find pictures of something on the web and show them in the chat. Use it when the user wants to see pictures",
+        "Orryn's own browser, shown to the user. Give words to search the web in it, or a site or link to open. The page comes back as text and a numbered list that tap, type_text and press_key work on, so you can search inside a site, follow links, fill fields and scroll. Set pictures to show that many pictures of the target in the chat instead, whenever seeing it would help the user. Not for the user's own files, apps or device",
     ),
 ];
 
-pub(super) const ONLINE: &[&str] = &["browse", "find_pictures"];
+pub(super) const ONLINE: &[&str] = &["browse"];
 
 const STEPS: &[&str] = &["tap", "type_text", "press_key"];
 
@@ -126,25 +126,32 @@ card "Title"
   row
     stat "Label" "Value"
     progress "Label" 60
+    ring "Label" 72
+    rating "Label" 4.5
   chart "Title"
     Name: 40
+  share "Parts of a whole"
+    Name: 40
+  line "Over time" "First" "Second"
+    Jan: 10 | 20
+  callout "Key point" tone=good
   step "Title" "Detail"
   check "Task"
   link "Name" https://address
   button "Label" > message to send next
 ```
-Pick only the elements that suit the answer, and fill them with real values. When the user would be better served by something interactive, such as a game, calculator or small app, write one complete ```html page with its CSS and JavaScript inside and nothing loaded from the internet."#;
+Combine them freely, pick only what suits the answer, and fill them with real values. You are not limited to these. When a picture of your own would explain it better, such as an illustration, a map of an idea, an animation or a chart of another kind, or when the user needs something interactive, such as a game, calculator or small app, design it yourself as one complete ```html page with its CSS, SVG and JavaScript inside and nothing loaded from the internet."#;
 
 pub fn guide(device: bool, web: bool, shapes: bool) -> String {
     let mut guide = format!("You run in Orryn on the user's {DEVICE}.");
     if device {
-        guide.push_str(" Your tools reach their files, apps and device. When a request needs them, call a tool instead of saying you cannot, even if an earlier reply said so. For bigger tasks, take one step, look at the result, then take the next, until the task is done. To do something inside any app, call use_app once with its name and the task, then go on from the screen it returns with tap, type_text and press_key. Each of them returns the new screen, so never open the app again. Pick the person or thing if it is already listed, or else find it with the app's own search field. If no name matches what the user said, tell them instead of picking someone else. Typed text is not sent until you press Enter or the send button. Do not plan again at each step: look at the newest screen, take the next step, and stop as soon as the screen shows the result. If a step fails, read the error and try a different one. Orryn asks the user for permission by itself when it is needed, so never ask them to press Run.");
+        guide.push_str(" Your tools reach their files, apps and device. When a request needs them, call a tool instead of saying you cannot, even if an earlier reply said so. For bigger tasks, take one step, look at the result, then take the next, until the task is done. When a task needs three or more steps, show them first with plan, then each time one is finished call plan again with the new number together with your next step. To do something inside any app, call use_app once with its name and the task, then go on from the screen it returns with tap, type_text and press_key. Each of them returns the new screen, so never open the app again. Pick the person or thing if it is already listed, or else find it with the app's own search field. If no name matches what the user said, tell them instead of picking someone else. Typed text is not sent until you press Enter or the send button. Do not plan again at each step: look at the newest screen, take the next step, and stop as soon as the screen shows the result. If a step fails, read the error and try a different one. Orryn asks the user for permission by itself when it is needed, so never ask whether to go ahead with something they already requested. Just do it.");
     }
     if web {
         guide.push_str(" Answer from what you know when you can, and use browse only when the question needs the web. Search first when you do not know the site. When the sources do not settle it, or the user names a site or wants something done there, open the page and explore it step by step until you have the answer. Try another page if one does not help.");
     }
     if device || web {
-        guide.push_str(" The user does not see tool results, so answer from them in your own words and keep to what was asked. Never invent results.");
+        guide.push_str(" The user does not see tool results, so answer from them in your own words and keep to what was asked. Never invent results, and never say that something was opened, downloaded, installed or changed unless a tool result shows it. The browser cannot download files.");
     }
     if web && shapes {
         guide.push_str(" To show something from the web live inside the chat, such as a map, a video or a page, write its link alone on its own line. Use links you were given or know are real. For example, a map is https://www.google.com/maps/search/?api=1&query= followed by the place.");
@@ -292,6 +299,8 @@ pub fn openai_tool_schemas(device: bool, web: bool) -> Vec<Value> {
                 web
             } else if STEPS.contains(&spec.name) {
                 device || web && crate::browse::READY
+            } else if spec.name == "plan" {
+                device || web
             } else {
                 device
             }
@@ -309,7 +318,7 @@ pub fn openai_tool_schemas(device: bool, web: bool) -> Vec<Value> {
         .collect()
 }
 
-fn tool_parameters_schema(name: &str) -> Value {
+pub(super) fn tool_parameters_schema(name: &str) -> Value {
     let text = |hint: &str| serde_json::json!({ "type": "string", "description": hint });
     let (properties, required) = match name {
         "device_info" => {
@@ -421,15 +430,16 @@ fn tool_parameters_schema(name: &str) -> Value {
             serde_json::json!({
                 "target": text("A short search phrase without private details, or a site or link such as wikipedia.org"),
                 "find": text("What you need from that page, in a few words"),
+                "pictures": { "type": "integer", "description": "How many pictures to show, 1 to 12. Then target is only what they should show" },
             }),
             vec!["target"],
         ),
-        "find_pictures" => (
+        "plan" => (
             serde_json::json!({
-                "about": text("Only what the pictures should show, without words like image or photo"),
-                "count": { "type": "integer", "description": "How many, 1 to 8" },
+                "steps": { "type": "array", "items": { "type": "string" }, "description": "Short steps in order. Needed the first time, and later only if the plan changes" },
+                "done": { "type": "integer", "description": "How many steps are finished so far" },
             }),
-            vec!["about"],
+            vec!["done"],
         ),
         "run_command" => (
             serde_json::json!({ "command": text("The whole command") }),
