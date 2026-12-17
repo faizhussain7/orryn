@@ -95,14 +95,9 @@ pub(super) const TOOLS: &[ToolSpec] = &[
     tool("run_command", None, COMMANDS),
     tool("save_memory", None, "Remember a fact about the user"),
     tool(
-        "web_search",
+        "browse",
         None,
-        "Search the public web. Only for recent facts, or public facts you are not sure about. Never for the user's own files, folders, apps or device",
-    ),
-    tool(
-        "read_page",
-        None,
-        "Read a web page from a link the user gave or web_search returned",
+        "Use the web. Give words to search it and get sources, or a site or link to open it in Orryn's own browser. An open page comes back as text and a numbered list that tap, type_text and press_key work on, so you can search inside a site, follow links, fill fields and scroll. Not for the user's own files, apps or device",
     ),
     tool(
         "find_pictures",
@@ -111,7 +106,9 @@ pub(super) const TOOLS: &[ToolSpec] = &[
     ),
 ];
 
-pub(super) const ONLINE: &[&str] = &["web_search", "read_page", "find_pictures"];
+pub(super) const ONLINE: &[&str] = &["browse", "find_pictures"];
+
+const STEPS: &[&str] = &["tap", "type_text", "press_key"];
 
 const DEVICE: &str = if cfg!(target_os = "android") {
     "Android phone"
@@ -144,7 +141,7 @@ pub fn guide(device: bool, web: bool, shapes: bool) -> String {
         guide.push_str(" Your tools reach their files, apps and device. When a request needs them, call a tool instead of saying you cannot, even if an earlier reply said so. For bigger tasks, take one step, look at the result, then take the next, until the task is done. To do something inside any app, call use_app once with its name and the task, then go on from the screen it returns with tap, type_text and press_key. Each of them returns the new screen, so never open the app again. Pick the person or thing if it is already listed, or else find it with the app's own search field. If no name matches what the user said, tell them instead of picking someone else. Typed text is not sent until you press Enter or the send button. Do not plan again at each step: look at the newest screen, take the next step, and stop as soon as the screen shows the result. If a step fails, read the error and try a different one. Orryn asks the user for permission by itself when it is needed, so never ask them to press Run.");
     }
     if web {
-        guide.push_str(" Answer from what you know when you can, and search the web only when the question needs it.");
+        guide.push_str(" Answer from what you know when you can, and use browse only when the question needs the web. Search first when you do not know the site. When the sources do not settle it, or the user names a site or wants something done there, open the page and explore it step by step until you have the answer. Try another page if one does not help.");
     }
     if device || web {
         guide.push_str(" The user does not see tool results, so answer from them in your own words and keep to what was asked. Never invent results.");
@@ -293,6 +290,8 @@ pub fn openai_tool_schemas(device: bool, web: bool) -> Vec<Value> {
         .filter(|spec| {
             if ONLINE.contains(&spec.name) {
                 web
+            } else if STEPS.contains(&spec.name) {
+                device || web && crate::browse::READY
             } else {
                 device
             }
@@ -418,13 +417,12 @@ fn tool_parameters_schema(name: &str) -> Value {
             serde_json::json!({ "query": text("Place or address") }),
             vec!["query"],
         ),
-        "web_search" => (
-            serde_json::json!({ "query": text("A short search phrase, without private details") }),
-            vec!["query"],
-        ),
-        "read_page" => (
-            serde_json::json!({ "url": text("The whole link") }),
-            vec!["url"],
+        "browse" => (
+            serde_json::json!({
+                "target": text("A short search phrase without private details, or a site or link such as wikipedia.org"),
+                "find": text("What you need from that page, in a few words"),
+            }),
+            vec!["target"],
         ),
         "find_pictures" => (
             serde_json::json!({
@@ -470,6 +468,7 @@ pub(super) fn works_here(call: &ToolCall) -> bool {
         | ToolCall::ListCalendar { .. }
         | ToolCall::DraftCalendarEvent { .. } => HAS_PEOPLE,
         ToolCall::UseApp { .. }
+        | ToolCall::Browse { .. }
         | ToolCall::Tap { .. }
         | ToolCall::TypeText { .. }
         | ToolCall::PressKey { .. } => HAS_SCREENS,

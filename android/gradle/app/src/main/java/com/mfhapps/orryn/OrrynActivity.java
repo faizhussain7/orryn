@@ -47,6 +47,7 @@ public final class OrrynActivity extends RuneActivity {
 
     @Override
     protected void onDestroy() {
+        OrrynWeb.gone(this);
         OrrynBridge.clearActivity(this);
         super.onDestroy();
     }

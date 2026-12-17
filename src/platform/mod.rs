@@ -332,6 +332,11 @@ pub mod status {
     }
 }
 
+#[cfg(target_os = "android")]
+pub fn web(method: &str, args: Value) -> Result<String, String> {
+    call(method, args)
+}
+
 pub mod keystore {
     use super::*;
 
