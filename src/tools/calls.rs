@@ -2,7 +2,7 @@ use serde_json::Value;
 
 use crate::notify::{Design, Link};
 
-use super::registry::{FACTS, PHONE_FACTS, TOOLS, fact};
+use super::registry::{COMPUTER_FACTS, FACTS, PHONE_FACTS, TOOLS, fact};
 use super::{DevicePerm, ToolCall, parse_event_draft};
 
 const OPEN: &str = "<tool_call>";
@@ -292,9 +292,7 @@ fn parse_xml_function_call(
             Some(vclose) => (val_start[..vclose].trim(), &val_start[vclose + 12..]),
             None => (val_start.trim(), ""),
         };
-        let val = serde_json::from_str::<Value>(val_str)
-            .unwrap_or_else(|_| Value::String(val_str.to_string()));
-        params.insert(key, val);
+        params.insert(key, Value::String(val_str.to_string()));
         rest = next;
     }
     let synth = serde_json::json!({
@@ -369,6 +367,7 @@ fn design(args: &Value) -> Design {
             })
             .collect(),
         tag: text(args, "tag"),
+        ..Design::default()
     }
 }
 
@@ -396,11 +395,19 @@ fn parse_tool_value(val: &Value, seq: usize) -> Option<(crate::llm::ToolCallReco
         .unwrap_or_else(|| format!("call_{seq}"));
 
     let arg_str = |k: &str| -> String {
-        args.get(k)
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .trim()
-            .to_string()
+        match args.get(k) {
+            Some(Value::String(text)) => text.trim().to_string(),
+            Some(Value::Null) | None => String::new(),
+            Some(other) => other.to_string(),
+        }
+    };
+    let arg_yes = |k: &str| {
+        args.get(k).is_some_and(|value| {
+            value == true
+                || value
+                    .as_str()
+                    .is_some_and(|text| text.trim().eq_ignore_ascii_case("true"))
+        })
     };
     let arg_i64 = |k: &str, default: i64| -> i64 {
         args.get(k)
@@ -481,7 +488,14 @@ fn parse_tool_value(val: &Value, seq: usize) -> Option<(crate::llm::ToolCallReco
         }
         "use_app" => {
             let app = [arg_str("app"), arg_str("name")].concat();
-            (!app.is_empty()).then_some(ToolCall::UseApp { app })
+            let task = arg_str("task");
+            (!app.is_empty()).then(|| {
+                if only_opens(&task, &app) {
+                    ToolCall::OpenApp { name: app }
+                } else {
+                    ToolCall::UseApp { app, task }
+                }
+            })
         }
         "tap" | "click" => Some(ToolCall::Tap {
             item: arg_i64("item", 0).max(0) as usize,
@@ -493,6 +507,7 @@ fn parse_tool_value(val: &Value, seq: usize) -> Option<(crate::llm::ToolCallReco
                 Some(Value::Null) | None => String::new(),
                 Some(other) => other.to_string(),
             },
+            enter: arg_yes("enter"),
         }),
         "press_key" => Some(ToolCall::PressKey {
             key: arg_str("key").to_ascii_lowercase(),
@@ -536,6 +551,7 @@ fn parse_tool_value(val: &Value, seq: usize) -> Option<(crate::llm::ToolCallReco
         other
             if FACTS.contains(&other)
                 || PHONE_FACTS.contains(&other)
+                || COMPUTER_FACTS.contains(&other)
                 || other.ends_with("_status") =>
         {
             fact(other)
@@ -551,6 +567,36 @@ fn parse_tool_value(val: &Value, seq: usize) -> Option<(crate::llm::ToolCallReco
         },
         tc,
     ))
+}
+
+fn only_opens(task: &str, app: &str) -> bool {
+    const PLAIN: &[&str] = &[
+        "open", "launch", "start", "show", "the", "app", "just", "it", "up", "for", "user", "me",
+        "on", "mac", "phone", "pc",
+    ];
+    let app = app.to_lowercase();
+    task.to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .all(|word| PLAIN.contains(&word) || app.contains(word))
+}
+
+pub fn unread_call(text: &str) -> String {
+    let names: Vec<&str> = TOOLS
+        .iter()
+        .filter(|spec| super::offered_here(spec.name))
+        .map(|spec| spec.name)
+        .collect();
+    let known = names.iter().find(|name| text.contains(*name));
+    match known {
+        Some(name) => format!(
+            "Nothing was done, because that {name} call was incomplete or not written correctly. Send it again with every required value."
+        ),
+        None => format!(
+            "Nothing was done, because there is no such tool. The tools are: {}.",
+            names.join(", ")
+        ),
+    }
 }
 
 pub fn strip_tool_blocks(text: &str) -> String {

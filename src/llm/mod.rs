@@ -25,6 +25,7 @@ pub struct ToolCallRecord {
 pub enum ChatMsg {
     User(String),
     Assistant {
+        thought: String,
         content: String,
         tool_calls: Vec<ToolCallRecord>,
     },
@@ -90,14 +91,23 @@ pub fn build_engine(
     think: Option<usize>,
     page: bool,
 ) -> Box<dyn InferenceEngine> {
-    engine(state, think, page)
+    engine(state, think, page, false)
+}
+
+pub fn build_step_engine(state: &SharedState, think: Option<usize>) -> Box<dyn InferenceEngine> {
+    engine(state, think, false, true)
 }
 
 pub fn build_quiet_engine(state: &SharedState) -> Box<dyn InferenceEngine> {
-    engine(state, None, false)
+    engine(state, None, false, false)
 }
 
-fn engine(state: &SharedState, think: Option<usize>, page: bool) -> Box<dyn InferenceEngine> {
+fn engine(
+    state: &SharedState,
+    think: Option<usize>,
+    page: bool,
+    steady: bool,
+) -> Box<dyn InferenceEngine> {
     let guard = state.read();
     let active = guard.settings.active_model.clone();
     let info = active.as_ref().and_then(|id| guard.find_model(id));
@@ -131,8 +141,7 @@ fn engine(state: &SharedState, think: Option<usize>, page: bool) -> Box<dyn Infe
 
     #[cfg(feature = "llm")]
     {
-        match llama::LlamaEngine::load(&path, &info.name, think.is_some(), page, think.unwrap_or(0))
-        {
+        match llama::LlamaEngine::load(&path, &info.name, think, page, steady) {
             Ok(engine) => return Box::new(engine),
             Err(err) => {
                 return Box::new(EchoEngine::download_only(&info.name, &err));
@@ -142,7 +151,7 @@ fn engine(state: &SharedState, think: Option<usize>, page: bool) -> Box<dyn Infe
 
     #[cfg(not(feature = "llm"))]
     {
-        let _ = (path, think, page);
+        let _ = (path, think, page, steady);
         Box::new(EchoEngine::download_only(
             &info.name,
             "Model file is on disk, but this build was compiled without the `llm` feature.",

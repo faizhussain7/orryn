@@ -2,11 +2,15 @@ package com.mfhapps.orryn;
 
 import android.accessibilityservice.AccessibilityService;
 import android.accessibilityservice.GestureDescription;
+import android.content.ComponentName;
+import android.content.Context;
 import android.content.Intent;
 import android.graphics.Path;
 import android.graphics.Rect;
 import android.os.Bundle;
+import android.os.Looper;
 import android.os.SystemClock;
+import android.provider.Settings;
 import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
 
@@ -24,13 +28,34 @@ public final class OrrynControlService extends AccessibilityService {
     private static final long QUIET_MS = 450;
     private static final long SETTLE_MS = 3_000;
     private static final long OPEN_MS = 10_000;
+    private static final long CONNECT_MS = 4_000;
 
     private static volatile OrrynControlService live;
     private static volatile long changed;
 
     private final List<AccessibilityNodeInfo> seen = new ArrayList<>();
 
-    static boolean ready() {
+    static boolean allowed(Context context) {
+        if (live != null) {
+            return true;
+        }
+        String enabled = Settings.Secure.getString(context.getContentResolver(),
+                Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES);
+        ComponentName own = new ComponentName(context, OrrynControlService.class);
+        boolean listed = false;
+        for (String name : (enabled == null ? "" : enabled).split(":")) {
+            listed |= own.equals(ComponentName.unflattenFromString(name));
+        }
+        if (!listed) {
+            return false;
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            return true;
+        }
+        long end = SystemClock.uptimeMillis() + CONNECT_MS;
+        while (live == null && SystemClock.uptimeMillis() < end) {
+            SystemClock.sleep(100);
+        }
         return live != null;
     }
 

@@ -74,8 +74,11 @@ pub mod replies {
         let _ = call::<bool>("replyUpdate", view);
     }
 
-    pub fn stop(title: &str, body: &str) {
-        let _ = call::<bool>("replyStop", json!({ "title": title, "body": body }));
+    pub fn stop(title: &str, note: &str, body: &str) {
+        let _ = call::<bool>(
+            "replyStop",
+            json!({ "title": title, "note": note, "body": body }),
+        );
     }
 }
 
@@ -354,8 +357,35 @@ pub mod notices {
     }
 }
 
+#[cfg(target_os = "android")]
+pub mod updates {
+    use super::*;
+
+    pub fn offered() -> bool {
+        call("updateOffered", json!({})).unwrap_or(false)
+    }
+
+    pub fn allowed() -> bool {
+        call("updateAllowed", json!({})).unwrap_or(false)
+    }
+
+    pub fn install(path: &str) -> Result<(), String> {
+        call::<bool>("updateInstall", json!({ "path": path })).map(|_| ())
+    }
+}
+
+#[cfg(not(target_os = "android"))]
+pub mod updates {
+    pub fn offered() -> bool {
+        false
+    }
+}
+
 #[cfg(target_os = "macos")]
 pub use macos::to_front;
+
+#[cfg(target_os = "windows")]
+pub use windows::remove_notice;
 
 #[cfg(not(any(target_os = "android", target_os = "macos")))]
 pub use rune_notify::bring_to_front as to_front;

@@ -95,7 +95,11 @@ impl App {
             Phase::Ready(_) if self.chat.pending() => {
                 self.say("Restart after this reply finishes", tx);
             }
-            Phase::Ready(_) => tx.relaunch(),
+            Phase::Ready(_) => {
+                if self.update.finish(&self.wake()) {
+                    tx.relaunch();
+                }
+            }
             _ => self.update.check(false, self.wake()),
         }
     }
@@ -319,7 +323,7 @@ pub(super) fn splash(pal: &Pal) -> El {
             Transition::opacity(),
         ))
         .on_press(|app: &mut App| app.splash = None)
-        .child(logo::mark(pal, "splash-mark", 84.0, true))
+        .child(logo::drawn(pal, "splash-mark", 96.0))
         .child(display("Orryn", 34.0, pal.text))
         .child(label("Your private super AI", 14.0, pal.accent))
 }

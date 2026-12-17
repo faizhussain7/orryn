@@ -1,79 +1,94 @@
-use rune::{El, Icon, LoopSpec, el, icon};
+use rune::{AnimPlayback, El, Icon, Transition, el, icon};
 
 use super::theme::Pal;
-
-static FULL: Icon = Icon {
-    name: "o-logo",
-    view: 0.0,
-    body: r##"<svg viewBox="221.5 214 560 560">
-<defs>
-<linearGradient id="amber" x1="0" y1="0" x2="1" y2="1">
-<stop offset="0%" stop-color="#F5CA7A"/>
-<stop offset="55%" stop-color="#E5A446"/>
-<stop offset="100%" stop-color="#D48E2E"/>
-</linearGradient>
-<linearGradient id="mid" x1="0" y1="1" x2="0" y2="0">
-<stop offset="0%" stop-color="#E5A446" stop-opacity="1"/>
-<stop offset="68%" stop-color="#E5A446" stop-opacity="0.88"/>
-<stop offset="100%" stop-color="#E5A446" stop-opacity="0.06"/>
-</linearGradient>
-<linearGradient id="inner" x1="0" y1="1" x2="0" y2="0">
-<stop offset="0%" stop-color="#E5A446" stop-opacity="0.92"/>
-<stop offset="100%" stop-color="#E5A446" stop-opacity="0.58"/>
-</linearGradient>
-</defs>
-<g fill="none" stroke-linecap="round" stroke-linejoin="round">
-<path d="M 255 640 L 255 268 Q 255 236 287 236 L 732 236 Q 758 236 740 256 L 274 722 Q 256 740 282 752 L 716 752 Q 748 752 748 720 L 748 408" stroke="url(#amber)" stroke-width="42"/>
-<path d="M 350 550 L 350 362 Q 350 332 380 332 L 610 332" stroke="url(#amber)" stroke-width="40"/>
-<path d="M 372 658 L 622 658 Q 652 658 652 628 L 652 442" stroke="url(#mid)" stroke-width="40"/>
-<path d="M 446 462 L 446 446 Q 446 426 466 426 L 528 426" stroke="url(#amber)" stroke-width="38"/>
-<path d="M 476 562 L 538 562 Q 558 562 558 542 L 558 522" stroke="url(#inner)" stroke-width="38"/>
-</g>
-</svg>"##,
-};
-
-static INK: Icon = Icon {
-    name: "o-logo-ink",
-    view: 0.0,
-    body: r#"<svg viewBox="221.5 214 560 560">
-<g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">
-<path d="M 255 640 L 255 268 Q 255 236 287 236 L 732 236 Q 758 236 740 256 L 274 722 Q 256 740 282 752 L 716 752 Q 748 752 748 720 L 748 408" stroke-width="42"/>
-<path d="M 350 550 L 350 362 Q 350 332 380 332 L 610 332" stroke-width="40"/>
-<path d="M 372 658 L 622 658 Q 652 658 652 628 L 652 442" stroke-width="40" opacity="0.75"/>
-<path d="M 446 462 L 446 446 Q 446 426 466 426 L 528 426" stroke-width="38"/>
-<path d="M 476 562 L 538 562 Q 558 562 558 542 L 558 522" stroke-width="38" opacity="0.7"/>
-</g>
-</svg>"#,
-};
 
 static MARK: Icon = Icon {
     name: "o-mark",
     view: 24.0,
     body: r#"<g fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-<path d="M4.5 15.8V5.5a1.5 1.5 0 0 1 1.5-1.5h13a.8.8 0 0 1 .55 1.35L5.4 19.5a.8.8 0 0 0 .55 1.35H18a1.5 1.5 0 0 0 1.5-1.5v-8.8"/>
-<path d="M8.5 12.2V8.8a1 1 0 0 1 1-1h6"/>
-<path d="M9.5 17h5a1 1 0 0 0 1-1v-4.2"/>
+<path d="M3.7,15.21 L3.7,5.4 Q3.7,3.7 5.4,3.7 L18.8,3.7 Q20.3,3.7 19.35,4.65 L4.65,19.35 Q3.7,20.3 5.2,20.3 L18.6,20.3 Q20.3,20.3 20.3,18.6 L20.3,8.79" />
+<path d="M7.3,11.61 L7.3,8.4 Q7.3,7.3 8.4,7.3 L11.61,7.3" />
+<path d="M16.7,12.39 L16.7,15.6 Q16.7,16.7 15.6,16.7 L12.39,16.7" />
 </g>"#,
 };
 
-fn framed(key: &str, size: f32, glyph: El, busy: bool) -> El {
-    let frame = el().key(key).size(size, size).shrink().child(glyph);
-    if busy {
-        frame.looping(LoopSpec::opacity(1.1, 0.0, 0.3, 1.0))
-    } else {
-        frame
-    }
+static MARK_FLOW: Icon = Icon {
+    name: "o-mark-flow",
+    view: 24.0,
+    body: r#"<g fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+<path d="M3.7,15.21 L3.7,5.4 Q3.7,3.7 5.4,3.7 L18.8,3.7 Q20.3,3.7 19.35,4.65 L4.65,19.35 Q3.7,20.3 5.2,20.3 L18.6,20.3 Q20.3,20.3 20.3,18.6 L20.3,8.79" pathLength="1" stroke-dasharray="1" stroke-dashoffset="0"><animate attributeName="stroke-dashoffset" values="0;0;-1;-2;-2" dur="2.2s" repeatCount="indefinite" calcMode="spline" keyTimes="0;0.08;0.36;0.8;1" keySplines="0 0 1 1;0.5 0 0.9 0.6;0.3 0.2 0.3 1;0 0 1 1"/></path>
+<path d="M7.3,11.61 L7.3,8.4 Q7.3,7.3 8.4,7.3 L11.61,7.3" pathLength="1" stroke-dasharray="1" stroke-dashoffset="0"><animate attributeName="stroke-dashoffset" values="0;0;-1;-2;-2" dur="2.2s" repeatCount="indefinite" calcMode="spline" keyTimes="0;0.14;0.4;0.86;1" keySplines="0 0 1 1;0.5 0 0.9 0.6;0.3 0.2 0.3 1;0 0 1 1"/></path>
+<path d="M16.7,12.39 L16.7,15.6 Q16.7,16.7 15.6,16.7 L12.39,16.7" pathLength="1" stroke-dasharray="1" stroke-dashoffset="0"><animate attributeName="stroke-dashoffset" values="0;0;-1;-2;-2" dur="2.2s" repeatCount="indefinite" calcMode="spline" keyTimes="0;0.14;0.4;0.86;1" keySplines="0 0 1 1;0.5 0 0.9 0.6;0.3 0.2 0.3 1;0 0 1 1"/></path>
+</g>"#,
+};
+
+static FULL: Icon = Icon {
+    name: "o-logo",
+    view: 24.0,
+    body: r#"<g fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round">
+<path d="M3.4,16.64 L3.4,5.1 Q3.4,3.4 5.1,3.4 L19.1,3.4 Q20.6,3.4 19.65,4.35 L4.35,19.65 Q3.4,20.6 4.9,20.6 L18.9,20.6 Q20.6,20.6 20.6,18.9 L20.6,7.36" />
+<path d="M6.2,13.84 L6.2,7.3 Q6.2,6.2 7.3,6.2 L13.84,6.2" />
+<path d="M17.8,10.16 L17.8,16.7 Q17.8,17.8 16.7,17.8 L10.16,17.8" />
+<path d="M9,11.04 L9,9.7 Q9,9 9.7,9 L11.04,9" />
+<path d="M15,12.96 L15,14.3 Q15,15 14.3,15 L12.96,15" />
+</g>"#,
+};
+
+static FULL_FLOW: Icon = Icon {
+    name: "o-logo-flow",
+    view: 24.0,
+    body: r#"<g fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round">
+<path d="M3.4,16.64 L3.4,5.1 Q3.4,3.4 5.1,3.4 L19.1,3.4 Q20.6,3.4 19.65,4.35 L4.35,19.65 Q3.4,20.6 4.9,20.6 L18.9,20.6 Q20.6,20.6 20.6,18.9 L20.6,7.36" pathLength="1" stroke-dasharray="1" stroke-dashoffset="0"><animate attributeName="stroke-dashoffset" values="0;0;-1;-2;-2" dur="2.2s" repeatCount="indefinite" calcMode="spline" keyTimes="0;0.08;0.36;0.8;1" keySplines="0 0 1 1;0.5 0 0.9 0.6;0.3 0.2 0.3 1;0 0 1 1"/></path>
+<path d="M6.2,13.84 L6.2,7.3 Q6.2,6.2 7.3,6.2 L13.84,6.2" pathLength="1" stroke-dasharray="1" stroke-dashoffset="0"><animate attributeName="stroke-dashoffset" values="0;0;-1;-2;-2" dur="2.2s" repeatCount="indefinite" calcMode="spline" keyTimes="0;0.14;0.4;0.86;1" keySplines="0 0 1 1;0.5 0 0.9 0.6;0.3 0.2 0.3 1;0 0 1 1"/></path>
+<path d="M17.8,10.16 L17.8,16.7 Q17.8,17.8 16.7,17.8 L10.16,17.8" pathLength="1" stroke-dasharray="1" stroke-dashoffset="0"><animate attributeName="stroke-dashoffset" values="0;0;-1;-2;-2" dur="2.2s" repeatCount="indefinite" calcMode="spline" keyTimes="0;0.14;0.4;0.86;1" keySplines="0 0 1 1;0.5 0 0.9 0.6;0.3 0.2 0.3 1;0 0 1 1"/></path>
+<path d="M9,11.04 L9,9.7 Q9,9 9.7,9 L11.04,9" pathLength="1" stroke-dasharray="1" stroke-dashoffset="0"><animate attributeName="stroke-dashoffset" values="0;0;-1;-2;-2" dur="2.2s" repeatCount="indefinite" calcMode="spline" keyTimes="0;0.19;0.44;0.92;1" keySplines="0 0 1 1;0.5 0 0.9 0.6;0.3 0.2 0.3 1;0 0 1 1"/></path>
+<path d="M15,12.96 L15,14.3 Q15,15 14.3,15 L12.96,15" pathLength="1" stroke-dasharray="1" stroke-dashoffset="0"><animate attributeName="stroke-dashoffset" values="0;0;-1;-2;-2" dur="2.2s" repeatCount="indefinite" calcMode="spline" keyTimes="0;0.19;0.44;0.92;1" keySplines="0 0 1 1;0.5 0 0.9 0.6;0.3 0.2 0.3 1;0 0 1 1"/></path>
+</g>"#,
+};
+
+static FULL_TRACE: Icon = Icon {
+    name: "o-logo-trace",
+    view: 24.0,
+    body: r#"<g fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round">
+<path d="M3.4,16.64 L3.4,5.1 Q3.4,3.4 5.1,3.4 L19.1,3.4 Q20.6,3.4 19.65,4.35 L4.35,19.65 Q3.4,20.6 4.9,20.6 L18.9,20.6 Q20.6,20.6 20.6,18.9 L20.6,7.36" pathLength="1" stroke-dasharray="1" stroke-dashoffset="1"><animate attributeName="stroke-dashoffset" values="1;0" begin="0s" dur="0.62s" calcMode="spline" keyTimes="0;1" keySplines="0.4 0 0.2 1" fill="freeze"/></path>
+<path d="M6.2,13.84 L6.2,7.3 Q6.2,6.2 7.3,6.2 L13.84,6.2" pathLength="1" stroke-dasharray="1" stroke-dashoffset="1"><animate attributeName="stroke-dashoffset" values="1;0" begin="0.16s" dur="0.46s" calcMode="spline" keyTimes="0;1" keySplines="0.4 0 0.2 1" fill="freeze"/></path>
+<path d="M17.8,10.16 L17.8,16.7 Q17.8,17.8 16.7,17.8 L10.16,17.8" pathLength="1" stroke-dasharray="1" stroke-dashoffset="1"><animate attributeName="stroke-dashoffset" values="1;0" begin="0.16s" dur="0.46s" calcMode="spline" keyTimes="0;1" keySplines="0.4 0 0.2 1" fill="freeze"/></path>
+<path d="M9,11.04 L9,9.7 Q9,9 9.7,9 L11.04,9" pathLength="1" stroke-dasharray="1" stroke-dashoffset="1"><animate attributeName="stroke-dashoffset" values="1;0" begin="0.28s" dur="0.38s" calcMode="spline" keyTimes="0;1" keySplines="0.4 0 0.2 1" fill="freeze"/></path>
+<path d="M15,12.96 L15,14.3 Q15,15 14.3,15 L12.96,15" pathLength="1" stroke-dasharray="1" stroke-dashoffset="1"><animate attributeName="stroke-dashoffset" values="1;0" begin="0.28s" dur="0.38s" calcMode="spline" keyTimes="0;1" keySplines="0.4 0 0.2 1" fill="freeze"/></path>
+</g>"#,
+};
+
+fn framed(
+    key: &str,
+    size: f32,
+    pal: &Pal,
+    still: &'static Icon,
+    live: Option<&'static Icon>,
+) -> El {
+    let (name, glyph) = match live {
+        Some(live) => ("flow", icon(live, size).icon_playback(AnimPlayback::play())),
+        None => ("still", icon(still, size)),
+    };
+    el().key(key).size(size, size).shrink().child(
+        el().key(format!("{key}-{name}"))
+            .size(size, size)
+            .transition(Transition::opacity())
+            .child(glyph.color(pal.accent)),
+    )
 }
 
 pub fn mark(pal: &Pal, key: &str, size: f32, busy: bool) -> El {
-    framed(key, size, icon(&MARK, size).color(pal.accent), busy)
+    framed(key, size, pal, &MARK, busy.then_some(&MARK_FLOW))
 }
 
 pub fn logo(pal: &Pal, key: &str, size: f32, busy: bool) -> El {
-    let glyph = if pal.dark {
-        icon(&FULL, size)
-    } else {
-        icon(&INK, size).color(pal.accent)
-    };
-    framed(key, size, glyph, busy)
+    framed(key, size, pal, &FULL, busy.then_some(&FULL_FLOW))
+}
+
+pub fn drawn(pal: &Pal, key: &str, size: f32) -> El {
+    el().key(key).size(size, size).shrink().child(
+        icon(&FULL_TRACE, size)
+            .icon_playback(AnimPlayback::play().once().snap_on_reduced_motion(true))
+            .color(pal.accent),
+    )
 }

@@ -8,7 +8,7 @@ use std::time::Instant;
 use hf_chat_template::{ChatTemplate, Content, Message, RenderInput};
 use llama_cpp_2::context::LlamaContext;
 use llama_cpp_2::context::params::{KvCacheType, LlamaContextParams};
-use llama_cpp_2::context::session::LlamaStateSeqFlags;
+use llama_cpp_2::context::session::{LlamaStateSeqFlags, SeqState};
 use llama_cpp_2::llama_backend::LlamaBackend;
 use llama_cpp_2::llama_batch::LlamaBatch;
 use llama_cpp_2::model::{LlamaChatMessage, LlamaModel};
@@ -27,6 +27,9 @@ const SMALLEST_CTX: u32 = 1024;
 const RUNTIME_MEMORY: u64 = 300 * 1024 * 1024;
 const REPLY_RESERVE: usize = 1024;
 const N_BATCH: usize = 512;
+const MARKS: usize = if cfg!(target_os = "android") { 2 } else { 4 };
+const MARK_GAP: usize = 16;
+const STEADY_TEMP: f32 = 0.4;
 const N_UBATCH: u32 = 256;
 const CALL_TOKENS: &[&str] = &[
     "<tool_call>",
@@ -54,6 +57,11 @@ const THOUGHT_TOKENS: [&str; 6] = [
     "<|message|>",
 ];
 
+struct Mark {
+    at: usize,
+    state: SeqState,
+}
+
 struct CachedRuntime {
     path: PathBuf,
     ctx: Option<LlamaContext<'static>>,
@@ -61,6 +69,8 @@ struct CachedRuntime {
     n_ctx: u32,
     ctx_limit: u32,
     cached_tokens: Vec<LlamaToken>,
+    marks: Vec<Mark>,
+    rewinds: bool,
     jinja_tmpl: Option<ChatTemplate>,
     tmpl_supports_tools: bool,
     bos_str: String,
@@ -238,6 +248,7 @@ fn grow(rt: &mut CachedRuntime, needed: u32) -> Result<bool, String> {
             if let Err(e) = ctx.decode(&mut batch) {
                 ctx.clear_kv_cache();
                 rt.cached_tokens.clear();
+                rt.marks.clear();
                 rt.ctx = Some(ctx);
                 return Err(format!("Prompt decode failed: {e}"));
             }
@@ -306,6 +317,8 @@ fn ensure_runtime<'a>(
             ctx: Some(ctx),
             model: model_ptr,
             cached_tokens: Vec::new(),
+            marks: Vec::new(),
+            rewinds: !model_ref.is_hybrid() && !model_ref.is_recurrent(),
             jinja_tmpl,
             tmpl_supports_tools,
             bos_str,
@@ -317,7 +330,7 @@ fn ensure_runtime<'a>(
         .ok_or_else(|| "Model runtime unavailable".to_string())
 }
 
-fn sampler(model: &LlamaModel, seed: u32, page: bool) -> LlamaSampler {
+fn sampler(model: &LlamaModel, seed: u32, page: bool, steady: bool) -> LlamaSampler {
     let read = |key: &str, fallback: f32| {
         model
             .meta_val_str(&format!("general.sampling.{key}"))
@@ -326,12 +339,15 @@ fn sampler(model: &LlamaModel, seed: u32, page: bool) -> LlamaSampler {
             .filter(|value| value.is_finite())
             .unwrap_or(fallback)
     };
-    let temp = read("temp", 0.8);
+    let temp = match read("temp", 0.8) {
+        temp if steady => temp.min(STEADY_TEMP),
+        temp => temp,
+    };
     let mut chain = vec![
         LlamaSampler::penalties(
             model.n_vocab(),
             read("penalty_last_n", 64.0) as i32,
-            if page {
+            if page || steady {
                 1.0
             } else {
                 read("penalty_repeat", 1.05)
@@ -357,6 +373,7 @@ pub struct LlamaEngine {
     path: PathBuf,
     think: bool,
     page: bool,
+    steady: bool,
     budget: usize,
 }
 
@@ -364,9 +381,9 @@ impl LlamaEngine {
     pub fn load(
         path: &Path,
         name: &str,
-        think: bool,
+        think: Option<usize>,
         page: bool,
-        budget: usize,
+        steady: bool,
     ) -> Result<Self, String> {
         if !path.exists() {
             return Err(format!("Missing model file: {}", path.display()));
@@ -379,9 +396,10 @@ impl LlamaEngine {
         Ok(Self {
             label: name.to_string(),
             path: path.to_path_buf(),
-            think,
+            think: think.is_some(),
             page,
-            budget,
+            steady,
+            budget: think.unwrap_or(0),
         })
     }
 
@@ -401,9 +419,17 @@ impl LlamaEngine {
                 match m {
                     ChatMsg::User(text) => hf_msgs.push(Message::user(text.clone())),
                     ChatMsg::Assistant {
+                        thought,
                         content,
                         tool_calls,
                     } => {
+                        let mut extra = Map::new();
+                        if !thought.is_empty() {
+                            extra.insert(
+                                "reasoning_content".to_string(),
+                                Value::String(thought.clone()),
+                            );
+                        }
                         let tc_vals: Vec<Value> = tool_calls
                             .iter()
                             .map(|tc| {
@@ -425,7 +451,7 @@ impl LlamaEngine {
                                 Some(Content::Text(content.clone()))
                             },
                             tool_calls: tc_vals,
-                            extra: Map::new(),
+                            extra,
                         });
                     }
                     ChatMsg::Tool {
@@ -515,6 +541,7 @@ impl LlamaEngine {
                 ChatMsg::Assistant {
                     content,
                     tool_calls,
+                    ..
                 } => {
                     let mut body = content.clone();
                     for tc in tool_calls {
@@ -561,6 +588,7 @@ impl LlamaEngine {
                 ChatMsg::Assistant {
                     content,
                     tool_calls,
+                    ..
                 } => {
                     out.push_str("<|im_start|>assistant\n");
                     out.push_str(content);
@@ -597,6 +625,7 @@ fn plain_messages(messages: &[ChatMsg]) -> Vec<ChatMsg> {
         match message {
             ChatMsg::User(text) => plain.push(ChatMsg::User(text.clone())),
             ChatMsg::Assistant {
+                thought,
                 content,
                 tool_calls,
             } => {
@@ -606,6 +635,7 @@ fn plain_messages(messages: &[ChatMsg]) -> Vec<ChatMsg> {
                     body.push_str(&format!("\n<tool_call>\n{payload}\n</tool_call>"));
                 }
                 plain.push(ChatMsg::Assistant {
+                    thought: thought.clone(),
                     content: body.trim().to_string(),
                     tool_calls: Vec::new(),
                 });
@@ -626,68 +656,116 @@ fn plain_messages(messages: &[ChatMsg]) -> Vec<ChatMsg> {
     plain
 }
 
+fn mark(rt: &mut CachedRuntime) {
+    let at = rt.cached_tokens.len();
+    if rt.rewinds || at == 0 || rt.marks.iter().any(|mark| mark.at == at) {
+        return;
+    }
+    let Some(ctx) = rt.ctx.as_ref() else {
+        return;
+    };
+    if let Ok(state) = ctx.state_seq_get(0, LlamaStateSeqFlags::PARTIAL_ONLY) {
+        if rt.marks.len() >= MARKS {
+            rt.marks.remove(1);
+        }
+        rt.marks.push(Mark { at, state });
+    }
+}
+
+fn rewind(rt: &mut CachedRuntime, shared: usize) -> Result<usize, String> {
+    let ctx = rt.ctx.as_mut().ok_or("Inference context missing")?;
+    if shared == rt.cached_tokens.len() {
+        return Ok(shared);
+    }
+    let cut = |ctx: &mut LlamaContext, at: usize| {
+        matches!(
+            ctx.clear_kv_cache_seq(Some(0), Some(at as u32), None),
+            Ok(true)
+        )
+    };
+    let mut kept = 0;
+    if shared > 0 {
+        if cut(ctx, shared) {
+            kept = shared;
+        } else {
+            rt.rewinds = false;
+            rt.marks.retain(|mark| mark.at <= shared);
+            if let Some(mark) = rt.marks.last()
+                && ctx.state_seq_set(&mark.state, 0).is_ok()
+                && cut(ctx, mark.at)
+            {
+                kept = mark.at;
+            }
+        }
+    }
+    if kept == 0 {
+        ctx.clear_kv_cache();
+        rt.marks.clear();
+    }
+    rt.cached_tokens.truncate(kept);
+    Ok(kept)
+}
+
+fn read_in(
+    rt: &mut CachedRuntime,
+    tokens: &[LlamaToken],
+    batch: &mut LlamaBatch,
+    cancel: &AtomicBool,
+) -> Result<bool, String> {
+    let ctx = rt.ctx.as_mut().ok_or("Inference context missing")?;
+    while rt.cached_tokens.len() < tokens.len() {
+        if cancel.load(Ordering::Relaxed) {
+            return Ok(false);
+        }
+        let from = rt.cached_tokens.len();
+        let to = tokens.len().min(from + N_BATCH);
+        batch.clear();
+        for (at, &token) in tokens.iter().enumerate().take(to).skip(from) {
+            batch
+                .add(token, at as i32, &[0], at + 1 == tokens.len())
+                .map_err(|e| format!("Batch add failed: {e}"))?;
+        }
+        ctx.decode(batch)
+            .map_err(|e| format!("Prompt decode failed: {e}"))?;
+        rt.cached_tokens.extend_from_slice(&tokens[from..to]);
+    }
+    Ok(true)
+}
+
 fn feed(
     rt: &mut CachedRuntime,
     tokens: &[LlamaToken],
     batch: &mut LlamaBatch,
     cancel: &AtomicBool,
 ) -> Result<bool, String> {
-    let ctx = rt
-        .ctx
-        .as_mut()
-        .ok_or_else(|| "Inference context missing".to_string())?;
-
-    let mut lcp = 0usize;
-    let max_cmp = rt.cached_tokens.len().min(tokens.len().saturating_sub(1));
-    while lcp < max_cmp && rt.cached_tokens[lcp] == tokens[lcp] {
-        lcp += 1;
-    }
-
-    if lcp > 0
-        && lcp < rt.cached_tokens.len()
-        && !matches!(
-            ctx.clear_kv_cache_seq(Some(0), Some(lcp as u32), None),
-            Ok(true)
-        )
-    {
-        lcp = 0;
-    }
-    if lcp == 0 {
-        ctx.clear_kv_cache();
-    }
-    rt.cached_tokens.truncate(lcp);
-
-    let mut pos: i32 = lcp as i32;
-    let total_prompt = tokens.len();
-    let mut retried = false;
-    'prompt: loop {
-        for chunk in tokens[pos as usize..].chunks(N_BATCH) {
-            if cancel.load(Ordering::Relaxed) {
+    let shared = rt
+        .cached_tokens
+        .iter()
+        .zip(&tokens[..tokens.len().saturating_sub(1)])
+        .take_while(|(old, new)| old == new)
+        .count();
+    let kept = rewind(rt, shared)?;
+    let pause = tokens.len().saturating_sub(MARK_GAP);
+    let mut run = |rt: &mut CachedRuntime| {
+        if !rt.rewinds && pause > rt.cached_tokens.len() {
+            if !read_in(rt, &tokens[..pause], batch, cancel)? {
                 return Ok(false);
             }
-            batch.clear();
-            for (i, &tok) in chunk.iter().enumerate() {
-                let is_last_overall = (pos as usize) + i + 1 == total_prompt;
-                batch
-                    .add(tok, pos + i as i32, &[0], is_last_overall)
-                    .map_err(|e| format!("Batch add failed: {e}"))?;
-            }
-            if let Err(error) = ctx.decode(batch) {
-                if retried {
-                    return Err(format!("Prompt decode failed: {error}"));
-                }
-                retried = true;
-                ctx.clear_kv_cache();
-                rt.cached_tokens.clear();
-                pos = 0;
-                continue 'prompt;
-            }
-            rt.cached_tokens.extend_from_slice(chunk);
-            pos += chunk.len() as i32;
+            mark(rt);
         }
-        break;
+        read_in(rt, tokens, batch, cancel)
+    };
+    match run(rt) {
+        Err(_) if kept > 0 => {
+            if let Some(ctx) = rt.ctx.as_mut() {
+                ctx.clear_kv_cache();
+            }
+            rt.cached_tokens.clear();
+            rt.marks.clear();
+            run(rt)
+        }
+        done => done,
     }
-    Ok(true)
 }
 
 impl InferenceEngine for LlamaEngine {
@@ -725,7 +803,9 @@ impl InferenceEngine for LlamaEngine {
             return;
         }
         let mut batch = LlamaBatch::new(N_BATCH, 1);
-        let _ = feed(rt, &one[..shared], &mut batch, &AtomicBool::new(false));
+        if let Ok(true) = feed(rt, &one[..shared], &mut batch, &AtomicBool::new(false)) {
+            mark(rt);
+        }
     }
 
     fn generate_stream(
@@ -747,6 +827,7 @@ impl InferenceEngine for LlamaEngine {
                 ChatMsg::Assistant {
                     content,
                     tool_calls,
+                    ..
                 },
                 earlier,
             )) if tool_calls.is_empty() => (earlier, content.as_str()),
@@ -809,7 +890,7 @@ impl InferenceEngine for LlamaEngine {
             .map(|d| d.subsec_nanos())
             .unwrap_or(42);
 
-        let mut sampler = sampler(model, seed, self.page);
+        let mut sampler = sampler(model, seed, self.page, self.steady);
 
         let mut generated = 0usize;
         let mut pending_bytes: Vec<u8> = Vec::new();

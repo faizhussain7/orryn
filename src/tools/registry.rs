@@ -69,23 +69,22 @@ pub(super) const TOOLS: &[ToolSpec] = &[
     tool(
         "write_file",
         Some(DevicePerm::Files),
-        "Create a text file or replace its text",
+        "Create a text file or replace its text. When the user names an app to put it in, such as a notes app, use use_app instead",
     ),
-    tool("open_app", None, "Open an installed app by its name"),
     tool(
         "use_app",
-        Some(DevicePerm::Control),
-        "Open any installed app and use it for the user, such as sending a message, playing something or changing something in it. Returns what its screen shows as a numbered list",
+        None,
+        "Open any installed app. Give the task to also use the app for the user, such as sending a message or playing something. It then returns what the screen shows as a numbered list",
     ),
     tool(
         "tap",
         Some(DevicePerm::Control),
-        "Tap a numbered item on the screen that use_app returned. Returns the new screen",
+        "Tap a numbered item on the newest screen. Returns the new screen",
     ),
     tool(
         "type_text",
         Some(DevicePerm::Control),
-        "Put text into a numbered field on the screen, replacing what is in it. Returns the new screen",
+        "Put text into a numbered field on the newest screen, replacing what is in it. Set enter to also press Enter, which sends a message or starts a search in most apps. Returns the new screen",
     ),
     tool(
         "press_key",
@@ -142,7 +141,7 @@ Pick only the elements that suit the answer, and fill them with real values. Whe
 pub fn guide(device: bool, web: bool, shapes: bool) -> String {
     let mut guide = format!("You run in Orryn on the user's {DEVICE}.");
     if device {
-        guide.push_str(" Your tools reach their files, apps and device. When a request needs them, call a tool instead of saying you cannot, even if an earlier reply said so. For bigger tasks, take one step, look at the result, then take the next, until the task is done. To do something inside any app, call use_app with its name, then tap, type_text and press_key, reading the new screen after each step. Find people and things with the app's own search field, pick the closest match, and say it is done only when the screen shows it. If a step fails, read the error and try a corrected one. Orryn asks the user for permission by itself when it is needed, so never ask them to press Run.");
+        guide.push_str(" Your tools reach their files, apps and device. When a request needs them, call a tool instead of saying you cannot, even if an earlier reply said so. For bigger tasks, take one step, look at the result, then take the next, until the task is done. To do something inside any app, call use_app once with its name and the task, then go on from the screen it returns with tap, type_text and press_key. Each of them returns the new screen, so never open the app again. Pick the person or thing if it is already listed, or else find it with the app's own search field. If no name matches what the user said, tell them instead of picking someone else. Typed text is not sent until you press Enter or the send button. Do not plan again at each step: look at the newest screen, take the next step, and stop as soon as the screen shows the result. If a step fails, read the error and try a different one. Orryn asks the user for permission by itself when it is needed, so never ask them to press Run.");
     }
     if web {
         guide.push_str(" Answer from what you know when you can, and search the web only when the question needs it.");
@@ -168,6 +167,7 @@ const COMMANDS: &str = if cfg!(target_os = "android") {
 };
 
 pub(super) const PHONE_FACTS: &[&str] = &["sim", "sensors", "camera_and_microphone"];
+pub(super) const COMPUTER_FACTS: &[&str] = &["running_apps_by_memory", "running_apps_by_processor"];
 pub(super) const FACTS: &[&str] = &[
     "battery",
     "storage",
@@ -183,6 +183,22 @@ pub(super) const FACTS: &[&str] = &[
 pub(super) fn fact(about: &str) -> Option<ToolCall> {
     let about = about.to_ascii_lowercase();
     let has = |words: &[&str]| words.iter().any(|word| about.contains(word));
+    if COMPUTER_FACTS.contains(&about.as_str()) {
+        let memory = about.ends_with("memory");
+        let command = match (cfg!(target_os = "windows"), memory) {
+            (true, true) => {
+                "Get-Process | Sort-Object WorkingSet64 -Descending | Select-Object -First 15 Name, WorkingSet64"
+            }
+            (true, false) => {
+                "Get-Process | Sort-Object CPU -Descending | Select-Object -First 15 Name, CPU"
+            }
+            (false, true) => "ps -Acmo pmem,rss,comm | head -16",
+            (false, false) => "ps -Acro pcpu,comm | head -16",
+        };
+        return Some(ToolCall::RunCommand {
+            command: command.into(),
+        });
+    }
     Some(if has(&["permission"]) {
         ToolCall::ListPermissions
     } else if has(&["location", "gps"]) {
@@ -197,12 +213,12 @@ pub(super) fn fact(about: &str) -> Option<ToolCall> {
         ToolCall::SensorsStatus
     } else if has(&["camera", "microphone", "hardware"]) {
         ToolCall::HardwareStatus
-    } else if has(&["memor", "vault"]) {
+    } else if has(&["saved", "memories", "vault"]) {
         ToolCall::ListMemories
     } else if has(&["sim", "carrier"]) {
         ToolCall::PhoneStatus
     } else if has(&[
-        "battery", "storage", "network", "wifi", "disk", "device", "status", "ram",
+        "battery", "storage", "network", "wifi", "disk", "device", "status", "ram", "memory",
     ]) {
         ToolCall::DeviceStatus
     } else {
@@ -302,6 +318,9 @@ fn tool_parameters_schema(name: &str) -> Value {
             if ON_PHONE {
                 facts.extend(PHONE_FACTS);
             }
+            if ON_COMPUTER {
+                facts.extend(COMPUTER_FACTS);
+            }
             (
                 serde_json::json!({ "about": { "type": "string", "enum": facts } }),
                 vec!["about"],
@@ -372,11 +391,13 @@ fn tool_parameters_schema(name: &str) -> Value {
             }),
             vec!["path", "text"],
         ),
-        "open_app" => (
-            serde_json::json!({ "name": text("App name") }),
-            vec!["name"],
+        "use_app" => (
+            serde_json::json!({
+                "app": text("App name"),
+                "task": text("What to do in the app, in one sentence with every name and text needed. Leave out only when the user just wants it open"),
+            }),
+            vec!["app"],
         ),
-        "use_app" => (serde_json::json!({ "app": text("App name") }), vec!["app"]),
         "tap" => (
             serde_json::json!({ "item": { "type": "integer", "description": "Number from the screen" } }),
             vec!["item"],
@@ -385,6 +406,7 @@ fn tool_parameters_schema(name: &str) -> Value {
             serde_json::json!({
                 "item": { "type": "integer", "description": "Number of the field" },
                 "text": text("What to type"),
+                "enter": { "type": "boolean", "description": "Press Enter afterwards" },
             }),
             vec!["item", "text"],
         ),

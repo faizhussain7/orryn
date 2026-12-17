@@ -67,7 +67,7 @@ jobs:
 
           **Windows.** Unzip into a folder you own and run `orryn.exe`. Keep `orryn-browser.exe` beside it. SmartScreen may warn you because the app is not code signed: choose **More info**, then **Run anyway**.
 
-          On macOS and Windows, later versions install from **Settings > Startup and updates**. Checksums are in `SHA256SUMS.txt`.
+          Later versions install from **Settings** inside the app, on every platform. Checksums are in `SHA256SUMS.txt`.
           NOTES
           cat intro.md >notes.md
           if [ -f "docs/releases/$VERSION.md" ]; then cat "docs/releases/$VERSION.md" >>notes.md; fi

@@ -51,11 +51,11 @@ pub fn register() {
 }
 
 #[cfg(target_os = "android")]
-pub fn live(now: &View, _last: &View) {
+pub fn live(now: &View) -> bool {
     let ask = now.ask.as_ref();
     crate::platform::replies::update(serde_json::json!({
         "title": now.title,
-        "text": now.text,
+        "status": now.status,
         "steps": now.steps,
         "done": now.done,
         "chip": now.chip,
@@ -66,75 +66,123 @@ pub fn live(now: &View, _last: &View) {
         "accept": ask.map_or("", |ask| ask.accept),
         "short": ask.is_some_and(|ask| ask.whole),
     }));
+    true
 }
+
+#[cfg(target_os = "android")]
+pub fn settled() {}
 
 #[cfg(not(target_os = "android"))]
 const REPLY_ID: &str = "orryn-reply";
 #[cfg(not(target_os = "android"))]
 const ASK_ID: &str = "orryn-ask";
+#[cfg(not(target_os = "android"))]
+const WORK_ID: &str = "orryn-working";
 
 #[cfg(not(target_os = "android"))]
-pub fn live(now: &View, last: &View) {
-    static SHOWN: Mutex<Option<(Instant, String)>> = Mutex::new(None);
-    const CALM: Duration = Duration::from_secs(8);
-    if MOBILE {
-        return;
-    }
+pub fn settled() {
+    #[cfg(target_os = "windows")]
+    crate::platform::remove_notice(WORK_ID);
+    #[cfg(not(target_os = "windows"))]
+    rune_notify::remove(&[WORK_ID]);
+}
+
+#[cfg(not(target_os = "android"))]
+pub fn live(now: &View) -> bool {
+    static SHOWN: Mutex<Option<(Instant, i64)>> = Mutex::new(None);
     static ASKED: Mutex<String> = Mutex::new(String::new());
+    const FIRST: i64 = 4_000;
+    const CALM: Duration = Duration::from_secs(3);
+    if MOBILE {
+        return true;
+    }
     let mut asked = ASKED.lock();
-    let Some(ask) = &now.ask else {
-        if last.ask.is_some() {
-            rune_notify::remove(&[ASK_ID]);
-            asked.clear();
+    if now.ask.is_none() && !asked.is_empty() {
+        rune_notify::remove(&[ASK_ID]);
+        asked.clear();
+    }
+    let mut shown = SHOWN.lock();
+    let mine = shown
+        .filter(|(_, started)| *started == now.started)
+        .map(|(at, _)| at);
+    if rune_notify::app_focused() {
+        if mine.is_some() {
+            settled();
+            *shown = None;
         }
-        let age = chrono::Utc::now().timestamp_millis() - now.started;
-        let mut shown = SHOWN.lock();
-        let due = shown
-            .as_ref()
-            .is_none_or(|(at, title)| at.elapsed() >= CALM && *title != now.title);
-        if due && age > 4_000 && !rune_notify::app_focused() {
-            *shown = Some((Instant::now(), now.title.clone()));
-            let body = if now.text.is_empty() {
-                &now.steps
-            } else {
-                &now.text
-            };
-            rune_notify::post(
-                &Notification::new(REPLY_ID, now.title.clone())
-                    .body(body.clone())
-                    .sound(false),
-            );
+        return false;
+    }
+    if let Some(ask) = &now.ask {
+        if *asked == ask.token {
+            return true;
         }
-        return;
+        settled();
+        *shown = None;
+        asked.clone_from(&ask.token);
+        let mut notice = Notification::new(ASK_ID, ask.title)
+            .body(ask.text.clone())
+            .info("token", ask.token.clone());
+        if ask.whole {
+            notice = notice.action("allow", ask.accept).action("skip", "Skip");
+        }
+        return rune_notify::post(&notice);
+    }
+    let age = chrono::Utc::now().timestamp_millis() - now.started;
+    if age < FIRST || mine.is_some_and(|at| at.elapsed() < CALM) {
+        return false;
+    }
+    *shown = Some((Instant::now(), now.started));
+    let steps: Vec<String> = now.steps.iter().map(|step| format!("✓ {step}")).collect();
+    let design = Design {
+        title: now.title.clone(),
+        subtitle: if cfg!(target_os = "windows") {
+            String::new()
+        } else {
+            now.status.clone()
+        },
+        body: steps.join("\n"),
+        working: now.status.clone(),
+        silent: true,
+        quiet: mine.is_some(),
+        ..Design::default()
     };
-    if *asked == ask.token || rune_notify::app_focused() {
-        return;
-    }
-    asked.clone_from(&ask.token);
-    let mut notice = Notification::new(ASK_ID, ask.title)
-        .body(ask.text.clone())
-        .info("token", ask.token.clone());
-    if ask.whole {
-        notice = notice.action("allow", ask.accept).action("skip", "Skip");
-    }
-    rune_notify::post(&notice);
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    crate::platform::designs::post(WORK_ID, &design);
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    rune_notify::post(
+        &Notification::new(WORK_ID, design.title)
+            .body(design.working)
+            .sound(false),
+    );
+    true
 }
 
 #[cfg(target_os = "android")]
-pub fn finished(title: String, body: String) {
-    crate::platform::replies::stop(&title, &body);
+pub fn finished(title: &str, note: &str, body: &str) {
+    crate::platform::replies::stop(title, note, body);
 }
 
 #[cfg(not(target_os = "android"))]
-pub fn finished(title: String, body: String) {
+pub fn finished(title: &str, note: &str, body: &str) {
     if MOBILE {
         return;
     }
     rune_notify::remove(&[ASK_ID]);
+    settled();
     if title.is_empty() || rune_notify::app_focused() {
         rune_notify::remove(&[REPLY_ID]);
+    } else if cfg!(target_os = "macos") {
+        designed_as(
+            REPLY_ID,
+            &Design {
+                title: title.into(),
+                subtitle: note.into(),
+                body: body.into(),
+                ..Design::default()
+            },
+        );
     } else {
-        send(REPLY_ID, title, body, None);
+        post(REPLY_ID, title, format!("{note}\n{body}"));
     }
 }
 
@@ -229,6 +277,8 @@ pub struct Design {
     pub pinned: bool,
     pub buttons: Vec<Link>,
     pub tag: String,
+    pub working: String,
+    pub quiet: bool,
 }
 
 impl Design {
@@ -280,13 +330,31 @@ pub fn designed(design: &Design) -> bool {
     } else {
         format!("orryn-made-{}", design.tag)
     };
+    let tidy = |text: &str| crate::background::readable(text);
+    designed_as(
+        &id,
+        &Design {
+            title: tidy(&design.title).replace('\n', " "),
+            subtitle: tidy(&design.subtitle).replace('\n', " "),
+            body: tidy(&design.body),
+            lines: design
+                .lines
+                .iter()
+                .map(|line| tidy(line).trim_start_matches("• ").replace('\n', " "))
+                .collect(),
+            ..design.clone()
+        },
+    )
+}
+
+fn designed_as(id: &str, design: &Design) -> bool {
     #[cfg(any(target_os = "android", target_os = "macos", target_os = "windows"))]
     {
-        crate::platform::designs::post(&id, design)
+        crate::platform::designs::post(id, design)
     }
     #[cfg(not(any(target_os = "android", target_os = "macos", target_os = "windows")))]
     {
-        post(&id, design.title.clone(), design.body.clone());
+        post(id, design.title.clone(), design.body.clone());
         true
     }
 }

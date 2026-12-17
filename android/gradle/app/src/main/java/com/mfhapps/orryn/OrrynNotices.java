@@ -1,5 +1,6 @@
 package com.mfhapps.orryn;
 
+import android.annotation.TargetApi;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
@@ -10,6 +11,8 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Color;
 import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
 
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -46,15 +49,40 @@ final class OrrynNotices {
                         .setOnlyAlertOnce(true);
         if (progressing) {
             int percent = args.getInt("progress");
-            builder.setProgress(100, Math.max(percent, 0), percent < 0)
-                    .setOngoing(true)
-                    .setCategory(Notification.CATEGORY_PROGRESS);
+            builder.setOngoing(true).setCategory(Notification.CATEGORY_PROGRESS);
+            if (Build.VERSION.SDK_INT >= 36) {
+                promote(builder, percent < 0 ? "Model" : percent + "%");
+                builder.setStyle(bar(percent));
+            } else {
+                builder.setProgress(100, Math.max(percent, 0), percent < 0);
+            }
         } else {
             builder.setStyle(new Notification.BigTextStyle().bigText(body))
                     .setAutoCancel(true);
+            String note = args.optString("note");
+            if (!note.isEmpty()) {
+                builder.setSubText(note);
+            }
         }
         manager.notify(args.getString("id").hashCode(), builder.build());
         return true;
+    }
+
+    @TargetApi(36)
+    static void promote(Notification.Builder builder, String chip) {
+        Bundle live = new Bundle();
+        live.putBoolean("android.requestPromotedOngoing", true);
+        builder.addExtras(live).setShortCriticalText(chip);
+    }
+
+    @TargetApi(36)
+    private static Notification.ProgressStyle bar(int percent) {
+        Notification.ProgressStyle style = new Notification.ProgressStyle();
+        if (percent < 0) {
+            return style.setProgressIndeterminate(true);
+        }
+        return style.addProgressSegment(
+                new Notification.ProgressStyle.Segment(100).setColor(AMBER)).setProgress(percent);
     }
 
     static boolean design(Context context, JSONObject args) throws JSONException {

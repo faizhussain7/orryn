@@ -1,5 +1,6 @@
 package com.mfhapps.orryn;
 
+import android.annotation.TargetApi;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
@@ -10,12 +11,12 @@ import android.content.Intent;
 import android.content.pm.ServiceInfo;
 import android.net.Uri;
 import android.os.Build;
-import android.os.Bundle;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.PowerManager;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 public final class OrrynReplyService extends Service {
@@ -28,6 +29,8 @@ public final class OrrynReplyService extends Service {
     private static final int AMBER = 0xFFE5A446;
     private static final int ID = 0x0512;
     private static final int QUESTION_ID = 0x0513;
+    private static final int SEGMENT = 100;
+    private static final int MOST_SEGMENTS = 7;
     private static final long LONGEST_REPLY_MS = 20 * 60 * 1000L;
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
 
@@ -152,6 +155,7 @@ public final class OrrynReplyService extends Service {
         String text = view.optString("question");
         Notification.Builder builder = plain(QUESTIONS, view.optString("asks"))
                 .setContentText(text)
+                .setSubText(view.optString("title"))
                 .setStyle(new Notification.BigTextStyle().bigText(text))
                 .setCategory(Notification.CATEGORY_STATUS)
                 .setVisibility(Notification.VISIBILITY_PRIVATE)
@@ -170,38 +174,54 @@ public final class OrrynReplyService extends Service {
     private Notification notice() {
         manager().createNotificationChannel(new NotificationChannel(CHANNEL,
                 "Replies in progress", NotificationManager.IMPORTANCE_LOW));
-        String title = view.optString("title", "Starting…");
-        String text = view.optString("text");
-        String steps = view.optString("steps");
-        String whole = steps.isEmpty() ? text : text.isEmpty() ? steps : steps + "\n" + text;
+        String title = view.optString("title", "Working on your reply");
+        String status = view.optString("status", "Getting ready");
+        boolean waiting = !view.optString("token").isEmpty();
+        int done = view.optInt("done");
         Notification.Builder builder = plain(CHANNEL, title)
-                .setContentText(text)
-                .setStyle(new Notification.BigTextStyle().bigText(whole))
-                .setProgress(0, 0, view.optString("token").isEmpty())
+                .setContentText(status)
                 .setCategory(Notification.CATEGORY_PROGRESS)
                 .setVisibility(Notification.VISIBILITY_PRIVATE)
-                .setPublicVersion(plain(CHANNEL, "Orryn is working").build())
+                .setPublicVersion(plain(CHANNEL, "Orryn is working on a reply").build())
                 .setOngoing(true)
                 .setOnlyAlertOnce(true)
+                .setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
                 .addAction(new Notification.Action.Builder(
                         null, "Stop", act(STOP, null)).build());
-        int done = view.optInt("done");
-        if (done > 0) {
-            builder.setSubText(done == 1 ? "1 step done" : done + " steps done");
-        }
         long started = view.optLong("started");
         if (started > 0) {
             builder.setWhen(started).setShowWhen(true).setUsesChronometer(true);
         }
-        if (Build.VERSION.SDK_INT >= 31) {
-            builder.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE);
-        }
         if (Build.VERSION.SDK_INT >= 36) {
-            Bundle live = new Bundle();
-            live.putBoolean("android.requestPromotedOngoing", true);
-            builder.addExtras(live).setShortCriticalText(view.optString("chip", "Orryn"));
+            if (done > 0) {
+                builder.setSubText(done == 1 ? "1 step done" : done + " steps done");
+            }
+            OrrynNotices.promote(builder, view.optString("chip", "Orryn"));
+            builder.setStyle(track(done, waiting));
+        } else {
+            StringBuilder whole = new StringBuilder();
+            JSONArray steps = view.optJSONArray("steps");
+            for (int at = 0; steps != null && at < steps.length(); at++) {
+                whole.append("✓  ").append(steps.optString(at)).append('\n');
+            }
+            builder.setStyle(new Notification.BigTextStyle().bigText(whole.append(status)))
+                    .setProgress(0, 0, !waiting);
         }
         return builder.build();
+    }
+
+    @TargetApi(36)
+    private static Notification.ProgressStyle track(int done, boolean waiting) {
+        Notification.ProgressStyle style = new Notification.ProgressStyle();
+        if (done == 0) {
+            return style.setProgressIndeterminate(!waiting);
+        }
+        int shown = Math.min(done, MOST_SEGMENTS);
+        for (int at = 0; at <= shown; at++) {
+            style.addProgressSegment(
+                    new Notification.ProgressStyle.Segment(SEGMENT).setColor(AMBER));
+        }
+        return style.setStyledByProgress(true).setProgress(shown * SEGMENT + SEGMENT / 2);
     }
 
     private void finish() {

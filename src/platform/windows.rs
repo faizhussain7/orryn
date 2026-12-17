@@ -7,11 +7,12 @@ use windows::Devices::Bluetooth::{BluetoothDevice, BluetoothLEDevice};
 use windows::Devices::Enumeration::DeviceInformation;
 use windows::Devices::Geolocation::{GeolocationAccessStatus, Geolocator};
 use windows::Devices::Radios::{Radio, RadioKind, RadioState};
+use windows::Foundation::TypedEventHandler;
 use windows::Security::Authorization::AppCapabilityAccess::{
     AppCapability, AppCapabilityAccessStatus,
 };
 use windows::UI::Notifications::{ToastNotification, ToastNotificationManager};
-use windows::core::{HSTRING, Result as Outcome};
+use windows::core::{HSTRING, IInspectable, Result as Outcome};
 use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 
 use super::desktop::Status;
@@ -156,6 +157,22 @@ fn source(path: &str) -> String {
     escaped(&format!("file:///{path}"))
 }
 
+const GROUP: &str = "orryn";
+
+fn tag(id: &str) -> String {
+    id.chars().take(60).collect()
+}
+
+pub fn remove_notice(id: &str) {
+    if let Ok(history) = ToastNotificationManager::History() {
+        let _ = history.RemoveGroupedTagWithId(
+            &HSTRING::from(tag(id)),
+            &HSTRING::from(GROUP),
+            &HSTRING::from("com.mfhapps.orryn"),
+        );
+    }
+}
+
 pub fn notify(id: &str, design: &Design) -> bool {
     let mut shown = String::new();
     if !design.image.is_empty() {
@@ -174,6 +191,12 @@ pub fn notify(id: &str, design: &Design) -> bool {
         if !text.is_empty() {
             shown.push_str(&format!("<text>{}</text>", escaped(text)));
         }
+    }
+    if !design.working.is_empty() {
+        shown.push_str(&format!(
+            "<progress value=\"indeterminate\" status=\"{}\"/>",
+            escaped(&design.working)
+        ));
     }
     if let Some(percent) = design.percent {
         let percent = percent.min(100);
@@ -210,8 +233,15 @@ pub fn notify(id: &str, design: &Design) -> bool {
         let document = XmlDocument::new()?;
         document.LoadXml(&HSTRING::from(layout))?;
         let toast = ToastNotification::CreateToastNotification(&document)?;
-        let tag: String = id.chars().take(60).collect();
-        toast.SetTag(&HSTRING::from(tag))?;
+        toast.SetTag(&HSTRING::from(tag(id)))?;
+        toast.SetGroup(&HSTRING::from(GROUP))?;
+        toast.SetSuppressPopup(design.quiet)?;
+        toast.Activated(&TypedEventHandler::<ToastNotification, IInspectable>::new(
+            |_, _| {
+                super::to_front();
+                Ok(())
+            },
+        ))?;
         ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from("com.mfhapps.orryn"))?
             .Show(&toast)
     })()

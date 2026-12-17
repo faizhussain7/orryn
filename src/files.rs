@@ -313,7 +313,15 @@ fn writable(asked: &str) -> Result<(PathBuf, String), String> {
     let root = root()?;
     let asked = asked.trim().trim_matches('"').replace('\\', "/");
     let (folder, name) = asked.rsplit_once('/').unwrap_or(("", &asked));
+    let wanted = folder.trim_end_matches('/').rsplit('/').next();
     let folder = resolve(&root, folder, Some(true))?;
+    let place = shown(&root, &folder);
+    if !asked.contains(&place) && place.matches('/').count() > 1 {
+        return Err(format!(
+            "There is no \"{}\" folder there. Save to Documents/{name}, or use the whole path {place}/{name} if the user means that folder",
+            wanted.unwrap_or_default()
+        ));
+    }
     let bad = |c: char| c.is_control() || ":*?\"<>|".contains(c);
     if name.is_empty() || name.contains(bad) || private(name) || !folder.is_dir() {
         return Err(format!("\"{asked}\" is not a place Orryn can save to"));

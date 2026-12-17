@@ -180,7 +180,12 @@ pub fn icon_button(p: &Pal, key: impl Into<String>, glyph: &'static rune::Icon, 
         .shrink()
         .hover(p.raised)
         .press_scale(0.92)
-        .child(icon(glyph, 18.0).color(p.secondary))
+        .child(
+            icon(glyph, 18.0)
+                .key(glyph.name)
+                .transition(super::motion::swap())
+                .color(p.secondary),
+        )
 }
 
 pub fn pill(p: &Pal, key: impl Into<String>, title: impl Into<String>, on: bool) -> El {

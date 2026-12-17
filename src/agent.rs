@@ -14,6 +14,7 @@ use crate::reader;
 use crate::reasoning;
 use crate::screen;
 use crate::state::SharedState;
+use crate::thinking::Thinking;
 use crate::tools::{self, Approval, Check, DevicePerm, ToolCall, ToolOutput};
 use crate::web;
 
@@ -23,6 +24,10 @@ const WEB_RESULTS: usize = if PHONE { 4 } else { 5 };
 const WEB_PAGES: usize = if PHONE { 2 } else { 4 };
 const KEPT_RESULTS: usize = if PHONE { 8_000 } else { 30_000 };
 const CONTROL_WAIT: Duration = Duration::from_secs(120);
+const STEP_THOUGHT: usize = 200;
+const REPEATS: usize = 2;
+const STUCK_HINT: usize = 3;
+const STUCK: usize = 5;
 const PAGE_CHARS: usize = if PHONE { 700 } else { 1800 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -98,7 +103,7 @@ fn kept(text: &str) -> String {
 
 fn result(call: &ToolCall, out: &ToolOutput) -> String {
     if call.on_screen() {
-        let listed = out.llm_context.split_once('\n').map(|(_, rest)| rest);
+        let listed = out.llm_context.split("\n\n").nth(1);
         return match listed.filter(|_| out.ok) {
             Some(listed) => format!("```text\n{}\n```", listed.replace("```", "")),
             None => out.llm_context.clone(),
@@ -202,7 +207,7 @@ impl Turn {
             session: request.session.clone(),
             reply: request.reply,
         };
-        let held = background::hold(&worker.session, worker.reply, &turn);
+        let held = background::hold(&worker.session, worker.reply, &request.prompt, &turn);
         let spawned = std::thread::Builder::new()
             .name("orryn-llm".into())
             .spawn(move || {
@@ -277,14 +282,21 @@ impl Worker {
             partial,
             ..
         } = request;
-        let think = {
+        let (think, quick) = {
             let state = self.state.read();
-            state.settings.thinking.effort(
+            let settings = &state.settings;
+            let think = settings.thinking.effort(
                 &prompt,
                 page && crate::page::wanted(&prompt),
                 attachment.is_some(),
-                state.settings.thinking_limit,
-            )
+                settings.thinking_limit,
+            );
+            let quick = match (settings.thinking, think) {
+                (Thinking::Auto, Some(0)) => Some(STEP_THOUGHT),
+                (Thinking::Auto, Some(limit)) => Some(limit.min(STEP_THOUGHT)),
+                _ => think,
+            };
+            (think, quick)
         };
         let mut material = String::new();
 
@@ -427,7 +439,15 @@ impl Worker {
         let mut private = contents;
         let mut outside = contents && !ran;
         let mut asked = 0u64;
-        let mut apps: HashSet<String> = HashSet::new();
+        let mut work = screen::Work::default();
+        let mut stepping = false;
+        let mut declined = false;
+        let mut turned_down: HashSet<String> = HashSet::new();
+        let mut opened: Option<String> = None;
+        let mut stuck = 0usize;
+        let mut reminded = false;
+        let mut repeats = 0usize;
+        let mut unread = 0usize;
         let mut nudged = false;
         let links: Vec<String> = messages
             .iter()
@@ -452,6 +472,7 @@ impl Worker {
             let opening = if allow_tools { "" } else { partial.as_str() };
             if !opening.is_empty() {
                 messages.push(ChatMsg::Assistant {
+                    thought: String::new(),
                     content: opening.to_string(),
                     tool_calls: Vec::new(),
                 });
@@ -475,7 +496,9 @@ impl Worker {
             let mut saw_tool_tag = false;
             let mut last_wake = Instant::now();
             let mut last_save = Instant::now();
-            let outcome = engine.generate_stream(
+            let stepper = (stepping || force_synthesis)
+                .then(|| llm::build_step_engine(&self.state, quick.filter(|_| !force_synthesis)));
+            let outcome = stepper.as_ref().unwrap_or(&engine).generate_stream(
                 &messages,
                 if allow_tools { &schemas } else { &[] },
                 &context,
@@ -551,12 +574,8 @@ impl Worker {
                 break;
             }
 
-            let requested = tools::extract_llm_tool_calls(reasoning::answer(&raw));
-            let had_calls = !requested.is_empty();
-            let calls: Vec<_> = requested
-                .into_iter()
-                .filter(|(_, call)| seen_calls.insert(format!("{call:?}")))
-                .collect();
+            let calls = tools::extract_llm_tool_calls(reasoning::answer(&raw));
+            let thought = reasoning::split(&cleaned).thought.to_string();
 
             let keep = |whole: bool| {
                 let parts = reasoning::split(&cleaned);
@@ -584,24 +603,43 @@ impl Worker {
             };
             if calls.is_empty() {
                 let answer = reasoning::answer(&cleaned);
-                let push = ((device_tools || web_tools) && !had_calls && !nudged)
-                    .then(|| stalled(answer, seen_calls.is_empty()))
+                let garbled =
+                    unread < REPEATS && tools::contains_tool_start(reasoning::answer(&raw));
+                let waiting = (stepping && !declined && !reminded)
+                    .then(|| screen::unsent(&work))
                     .flatten();
+                let push = if garbled {
+                    unread += 1;
+                    Some(tools::unread_call(reasoning::answer(&raw)))
+                } else if waiting.is_some() {
+                    reminded = true;
+                    waiting
+                } else if nudged {
+                    None
+                } else {
+                    let push = stalled(answer, seen_calls.is_empty() && !stepping);
+                    nudged = push.is_some();
+                    push.map(str::to_string)
+                };
                 if let Some(push) = push {
-                    nudged = true;
                     keep(false);
                     messages.push(ChatMsg::Assistant {
-                        content: answer.to_string(),
+                        thought,
+                        content: if garbled {
+                            reasoning::answer(&raw).to_string()
+                        } else {
+                            answer.to_string()
+                        },
                         tool_calls: Vec::new(),
                     });
-                    messages.push(ChatMsg::User(push.into()));
+                    messages.push(ChatMsg::User(push));
                     continue;
                 }
                 if !answer.is_empty() {
                     self.publish(|p| p.text = cleaned.clone());
                     break;
                 }
-                if !force_synthesis && (!had_calls || !fallbacks.is_empty() || round == 0) {
+                if !force_synthesis {
                     force_synthesis = true;
                     keep(false);
                     continue;
@@ -614,21 +652,52 @@ impl Worker {
             let mut records = Vec::with_capacity(calls.len());
             let mut results = Vec::with_capacity(calls.len());
             let mut moved = false;
+            let before = screen::items();
+            let screens = calls.iter().all(|(_, call)| call.on_screen());
+            let mut fresh = false;
             for (record, call) in calls {
                 if self.cancelled() {
                     break;
+                }
+                let call = match (&opened, &call) {
+                    (
+                        Some(app),
+                        ToolCall::Tap { .. }
+                        | ToolCall::TypeText { .. }
+                        | ToolCall::PressKey { .. },
+                    ) if work.apps.is_empty() => ToolCall::UseApp {
+                        app: app.clone(),
+                        task: prompt.clone(),
+                    },
+                    _ => call,
+                };
+                if let ToolCall::OpenApp { name } = &call {
+                    opened = Some(name.clone());
                 }
                 let known = match &call {
                     ToolCall::ReadPage { url } => links.contains(url) || cited.contains(url),
                     _ => true,
                 };
                 let opens_map = matches!(call, ToolCall::OpenMaps { .. });
-                let refused = if call.looks_up() && private {
+                let repeated = !call.on_screen() && !seen_calls.insert(format!("{call:?}"));
+                fresh |= !repeated;
+                let refused = if turned_down.contains(&format!("{call:?}")) {
+                    Some(
+                        "NOT DONE. The user already said no to exactly this. Do not ask again. Tell them it was not done.",
+                    )
+                } else if repeated {
+                    Some(
+                        "You already did this and have its result above. Use that result, or take a different step.",
+                    )
+                } else if call.looks_up() && private {
                     Some(
                         "The web cannot be used after private content was read in the same reply. Answer from what you have.",
                     )
-                } else if moved && matches!(call, ToolCall::Tap { .. } | ToolCall::TypeText { .. })
-                {
+                } else if moved && matches!(call, ToolCall::UseApp { .. }) {
+                    Some(
+                        "Not opened yet. Finish the task in the app that is already open, then open this one.",
+                    )
+                } else if moved && !screen::still_there(&call, &before) {
                     Some(
                         "Not done, because the screen changed. Read the new screen and use its numbers.",
                     )
@@ -642,7 +711,7 @@ impl Worker {
                             && !matches!(call, ToolCall::DraftCalendarEvent { .. }))
                 {
                     Some(
-                        "That tool cannot be used after outside text was read in the same reply. Tell the user to ask for it in a new message.",
+                        "That tool cannot be used after outside text was read in the same reply. Go on without it if you can, or tell the user to ask for it in a new message.",
                     )
                 } else {
                     None
@@ -687,15 +756,20 @@ impl Worker {
                 );
                 let out = if call.on_screen() {
                     moved = true;
-                    let out = self.use_screen(&call, &mut asked, outside || web_read, &mut apps);
-                    if out.ok {
-                        seen_calls.clear();
-                        seen_calls.insert("screen".into());
+                    let mut out =
+                        self.use_screen(&call, &mut asked, outside || web_read, &mut work);
+                    declined |= out.summary_label == tools::SKIPPED;
+                    stuck = if out.ok && work.moved { 0 } else { stuck + 1 };
+                    if stuck >= STUCK_HINT {
+                        out.llm_context.push_str("\n\nThe last steps changed nothing. If there is no clear next step, stop and tell the user plainly what was done and what is in the way.");
                     }
                     out
                 } else if acts {
                     asked += 1;
                     let out = self.act(&call, asked, outside || web_read);
+                    if out.summary_label == tools::SKIPPED {
+                        turned_down.insert(format!("{call:?}"));
+                    }
                     if out.ok {
                         seen_calls.clear();
                         seen_calls.insert(format!("{call:?}"));
@@ -725,10 +799,14 @@ impl Worker {
                 records.push(record);
             }
             messages.push(ChatMsg::Assistant {
+                thought,
                 content: reasoning::answer(&cleaned).to_string(),
                 tool_calls: records,
             });
             messages.extend(results);
+            stepping = screens;
+            repeats = if fresh { 0 } else { repeats + 1 };
+            force_synthesis |= repeats >= REPEATS || stuck >= STUCK;
             trim_results(&mut messages);
         }
 
@@ -865,7 +943,7 @@ impl Worker {
             text: if PHONE {
                 "Android opens Accessibility settings. Choose Orryn, switch it on, then come back here."
             } else {
-                "macOS opens Privacy & Security. Switch on Orryn under Accessibility, then come back here."
+                "macOS opens Privacy & Security. Switch on Orryn under Accessibility, then come back here. Orryn goes on by itself."
             }
             .into(),
             note: PHONE.then(|| {
@@ -891,20 +969,20 @@ impl Worker {
         call: &ToolCall,
         asked: &mut u64,
         outside: bool,
-        apps: &mut HashSet<String>,
+        work: &mut screen::Work,
     ) -> ToolOutput {
         let start = Instant::now();
         let app = match call {
-            ToolCall::UseApp { app } => app.clone(),
+            ToolCall::UseApp { app, .. } => app.clone(),
             _ => screen::app_name(),
         };
-        self.show_step("Waiting for your OK".into(), app.clone());
+        self.show_step(call.step_label(), app.clone());
         *asked += 1;
         let mut out = if !self.controls(*asked) {
             tools::permission_needed_output(DevicePerm::Control, DevicePerm::Control.subtitle())
         } else {
             let access = self.state.read().settings.access;
-            let refused = match screen::check(call, access, outside, apps) {
+            let refused = match screen::check(call, access, outside, work) {
                 Check::Go => None,
                 Check::Refuse(out) => Some(out),
                 Check::Ask(approval) => {
@@ -917,7 +995,7 @@ impl Worker {
                 Some(out) => out,
                 None => {
                     self.show_step(call.step_label(), app);
-                    screen::perform(call, apps)
+                    screen::perform(call, work)
                 }
             }
         };
@@ -985,7 +1063,7 @@ impl Worker {
                 .retain(|s| !(s.kind == StepKind::Web && s.status == StepStatus::Running));
             p.steps.push(AgentStep::running(
                 StepKind::Web,
-                "Searching web…",
+                "Searching the web…",
                 Some(query.to_string()),
             ));
         });
@@ -1143,13 +1221,20 @@ impl Worker {
 
 fn trim_results(messages: &mut [ChatMsg]) {
     const SHORT: usize = 400;
-    let mut kept = 0usize;
-    for message in messages.iter_mut().rev() {
-        let ChatMsg::Tool { content, .. } = message else {
-            continue;
-        };
-        kept += content.len();
-        if kept > KEPT_RESULTS && kept > content.len() && content.chars().count() > SHORT {
+    let mut results: Vec<&mut String> = messages
+        .iter_mut()
+        .filter_map(|message| match message {
+            ChatMsg::Tool { content, .. } => Some(content),
+            _ => None,
+        })
+        .collect();
+    let total: usize = results.iter().map(|content| content.len()).sum();
+    if total <= KEPT_RESULTS {
+        return;
+    }
+    results.pop();
+    for content in results {
+        if content.chars().count() > SHORT {
             let start: String = content.chars().take(SHORT).collect();
             *content = format!("{start}\n[the rest was left out]");
         }

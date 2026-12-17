@@ -80,7 +80,7 @@ Attachments grew too: documents up to 60 MB, plus older Office files, RTF, EPUB,
 | **What the model is told** | A short note about its tools and layouts, [public in the code](src/tools/registry.rs). With device tools, Web and Rich replies all off, there is no built-in system prompt. Saved memories and anything you attach or search for are added only when you use them |
 | **Limits** | No message cap and no plan. Your model and hardware set the pace, and one reply can take up to 24 steps |
 | **Downloaded models** | Checked against their published SHA-256 |
-| **When it goes online** | Listing and downloading models from Hugging Face, the web features you turn on, pages you open in the browser and, on macOS and Windows, an update check on GitHub at launch that you can turn off |
+| **When it goes online** | Listing and downloading models from Hugging Face, the web features you turn on, pages you open in the browser and an update check on GitHub at launch that you can turn off |
 
 Encryption covers chats and memories. Settings, downloaded models and browsing data are stored as ordinary files. Details and limits are in [SECURITY.md](SECURITY.md).
 
@@ -218,7 +218,7 @@ One interface adapts to portrait, landscape and desktop windows, in dark or ligh
 
 **[Download Orryn](https://github.com/faizhussain7/orryn/releases)** for Android 12 or later (64-bit ARM), Apple silicon Macs or 64-bit Windows. The desktop builds are not signed with a developer certificate.
 
-From 0.7.0 the Mac and Windows apps update themselves: **Settings > Startup and updates** checks GitHub, downloads the new version, checks its SHA-256 and restarts.
+Orryn updates itself from **Settings**, on the Mac and Windows from 0.7.0 and on Android from 1.6.0. It checks GitHub, downloads the new version, checks its SHA-256 and installs it. Android asks you to confirm.
 
 The Mac app is not notarized yet, so macOS blocks it the first time. Drag Orryn to Applications, open it once and choose **Done**, then go to **System Settings > Privacy & Security** and click **Open Anyway**.
 
