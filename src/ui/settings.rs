@@ -90,17 +90,19 @@ fn assistant(app: &App, pal: &Pal, kit: &Kit, settings: &AppSettings) -> El {
         .child(choice(
             pal,
             "When the model acts",
-            "Deleting, stopping and sending things always ask, and so does anything after a file or web page was read",
+            settings.access.meaning(),
             &[
                 (Access::Ask.label(), 0),
                 (Access::Edits.label(), 1),
                 (Access::Run.label(), 2),
+                (Access::Full.label(), 3),
             ],
             settings.access as u64,
             |s, value| {
                 s.access = match value {
                     1 => Access::Edits,
                     2 => Access::Run,
+                    3 => Access::Full,
                     _ => Access::Ask,
                 }
             },
@@ -405,9 +407,16 @@ fn updates(app: &App, pal: &Pal, kit: &Kit, settings: &AppSettings, card: El) ->
         pal,
         kit,
         "Check for updates",
-        "Ask GitHub for a newer version when Orryn opens",
+        if MOBILE {
+            "Ask GitHub for a newer version when Orryn opens and twice a day, and tell you about it"
+        } else {
+            "Ask GitHub for a newer version when Orryn opens"
+        },
         settings.check_updates,
-        |s| s.check_updates = !s.check_updates,
+        |s| {
+            s.check_updates = !s.check_updates;
+            crate::update::watch(s.check_updates);
+        },
     ));
     let (hint, action) = match app.update.phase() {
         Phase::Idle => (

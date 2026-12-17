@@ -104,6 +104,17 @@ impl App {
         }
     }
 
+    pub(super) fn update_wanted(&mut self, tx: &mut Tx) {
+        match self.update.phase() {
+            Phase::Checking => return,
+            Phase::Idle => return self.update.check(false, self.wake()),
+            Phase::Available(_) => self.update.install(self.wake()),
+            _ => {}
+        }
+        crate::update::answered();
+        self.go(Tab::Settings, tx);
+    }
+
     pub fn window_placed(&mut self, placement: WindowPlacement, tx: &mut Tx) {
         if placement.maximized || placement.minimized || placement.full_screen {
             return;

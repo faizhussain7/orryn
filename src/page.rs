@@ -1,4 +1,18 @@
-pub const GUIDE: &str = "Answer with one complete HTML page in a ```html block, with all CSS and JavaScript written inside it. Nothing can load from the internet. The CSS variables --bg --surface --text --muted --accent --border match the app. window.orryn.send(text) sends a message to this chat.";
+pub const GUIDE: &str = "Answer with one complete HTML page in a ```html block, with all CSS and JavaScript written inside it. Nothing can load from the internet. The CSS variables --bg --surface --text --muted --accent --border match the app. window.orryn.send(text) sends a message to this chat. Ready classes you can use: card, stack, row, grid, badge, primary for the main button, muted, big for a large number, and bar with a child whose width is the share. Give it a title, start with the style, then the layout, then the script. Make it whole: every control works, it fits a phone and a wide window, and it shows something helpful when empty, when finished and when the input is wrong.";
+
+pub const CHANGE: &str = "Change the page you wrote last. Say in one short sentence what you changed, then give only the parts that change in one ```edit block. Each part is written like this:
+<<<<<<< FIND
+the old lines, copied exactly from the page, enough of them to appear only once
+=======
+the new lines
+>>>>>>> END
+Use as many parts as needed and leave everything else out. If most of the page changes, answer with the whole page in a ```html block instead.";
+
+pub const WHOLE: &str = "Answer with the whole corrected page in one ```html block.";
+
+const FIND: &str = "<<<<<<<";
+const SPLIT: &str = "=====";
+const END: &str = ">>>>>>>";
 
 pub const POLICY: &str = "default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' data: blob:; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; worker-src blob:; connect-src data: blob:; frame-src 'none'; form-action 'none'; base-uri 'none'";
 
@@ -123,6 +137,90 @@ pub fn title(html: &str) -> Option<String> {
     (!title.is_empty()).then(|| title.chars().take(80).collect())
 }
 
+pub fn changing(answer: &str) -> Option<(&str, usize)> {
+    let at = answer.find("```edit").or_else(|| answer.find(FIND))?;
+    Some((answer[..at].trim(), answer.matches(FIND).count()))
+}
+
+fn place(html: &str, old: &str) -> Option<std::ops::Range<usize>> {
+    let old = old.trim_matches('\n');
+    if old.trim().is_empty() {
+        return None;
+    }
+    let mut exact = html.match_indices(old);
+    if let Some((at, _)) = exact.next() {
+        return exact.next().is_none().then(|| at..at + old.len());
+    }
+    let wanted: Vec<&str> = old
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+    let mut start = 0;
+    let lines: Vec<(usize, &str)> = html
+        .split_inclusive('\n')
+        .map(|line| {
+            let at = start;
+            start += line.len();
+            (at, line)
+        })
+        .filter(|(_, line)| !line.trim().is_empty())
+        .collect();
+    let mut found = lines
+        .windows(wanted.len())
+        .filter(|part| part.iter().zip(&wanted).all(|((_, a), b)| a.trim() == *b));
+    let part = found.next()?;
+    if found.next().is_some() {
+        return None;
+    }
+    let (last, line) = part[part.len() - 1];
+    Some(part[0].0..last + line.trim_end_matches('\n').len())
+}
+
+pub fn revised(page: &str, answer: &str) -> Result<Option<String>, String> {
+    if !answer.contains(FIND) {
+        return Ok(None);
+    }
+    let mut html = page.to_string();
+    let mut part: Option<(String, Option<String>)> = None;
+    let mut count = 0;
+    for line in answer.lines() {
+        let mark = line.trim();
+        if mark.starts_with(FIND) {
+            part = Some((String::new(), None));
+        } else if mark.starts_with(END) {
+            let Some((old, Some(new))) = part.take() else {
+                return Err("One part was not written in the right form.".into());
+            };
+            let Some(at) = place(&html, &old) else {
+                let start: String = old.trim().chars().take(80).collect();
+                return Err(format!(
+                    "The old lines starting with \"{start}\" are not in the page exactly once."
+                ));
+            };
+            html.replace_range(at, new.trim_end_matches('\n'));
+            count += 1;
+        } else if let Some((old, new)) = &mut part {
+            if mark.starts_with(SPLIT) && mark.chars().all(|c| c == '=') && new.is_none() {
+                *new = Some(String::new());
+            } else {
+                let side = new.as_mut().unwrap_or(old);
+                side.push_str(line);
+                side.push('\n');
+            }
+        }
+    }
+    if count == 0 || part.is_some() {
+        return Err("The change was cut off.".into());
+    }
+    let said = changing(answer).map_or("", |(said, _)| said);
+    Ok(Some(
+        format!("{said}\n\n```html\n{}\n```", html.trim_end())
+            .trim_start()
+            .to_string(),
+    ))
+}
+
 fn themed(html: &str) -> bool {
     let lower = html.to_ascii_lowercase();
     let uses = ["var(--bg", "var(--surface", "var(--text"]
@@ -135,7 +233,42 @@ fn themed(html: &str) -> bool {
     }
 }
 
+fn without(html: &str, open: &str, end: &str, unwanted: impl Fn(&str) -> bool) -> String {
+    let mut out = String::with_capacity(html.len());
+    let mut rest = html;
+    while let Some(at) = rest.to_ascii_lowercase().find(open) {
+        let Some(size) = rest[at..].find(end).map(|size| size + end.len()) else {
+            break;
+        };
+        out.push_str(&rest[..at]);
+        let piece = &rest[at..at + size];
+        if !unwanted(&piece.to_ascii_lowercase()) {
+            out.push_str(piece);
+        }
+        rest = &rest[at + size..];
+    }
+    out.push_str(rest);
+    out
+}
+
+pub fn mended(html: &str) -> String {
+    let away = |piece: &str| piece.contains("//");
+    let html = without(html, "<link", ">", away);
+    let mut html = without(&html, "@import", ";", away);
+    let lower = html.to_ascii_lowercase();
+    for (open, close) in [("<style", "</style>"), ("<script", "</script>")] {
+        let unclosed = lower
+            .rfind(open)
+            .is_some_and(|at| !lower[at..].contains(close));
+        if unclosed {
+            html.push_str(close);
+        }
+    }
+    html
+}
+
 pub fn document(html: &str, dark: bool, draft: bool) -> String {
+    let html = &mended(html);
     let theme = draft || themed(html);
     let (scheme, colors) = match theme && dark {
         true => (
@@ -188,6 +321,35 @@ mod tests {
         assert!(!wanted("create a snake game in python"));
         assert!(edits("please make it blue"));
         assert!(!edits("what does it do"));
+    }
+
+    #[test]
+    fn a_change_rewrites_only_its_own_lines() {
+        let page = "<style>\n  p { color: red; }\n</style>\n<p>One</p>\n<p>Two</p>";
+        let edit = |old: &str, new: &str| {
+            format!("Done.\n```edit\n<<<<<<< FIND\n{old}\n=======\n{new}\n>>>>>>> END\n```")
+        };
+        let fixed = revised(page, &edit("p { color: red; }", "p { color: blue; }"))
+            .unwrap()
+            .unwrap();
+        assert!(fixed.starts_with("Done.") && fixed.contains("blue") && fixed.contains("Two"));
+        let loose = revised(page, &edit("<style>\np { color: red; }", "<style>"));
+        assert!(!loose.unwrap().unwrap().contains("color"));
+        let removed = revised(page, &edit("<p>One</p>", "")).unwrap().unwrap();
+        assert!(!removed.contains("One"));
+        assert!(revised(page, &edit("<p>Three</p>", "x")).is_err());
+        assert!(revised(page, &edit("<p>", "x")).is_err());
+        assert!(revised(page, "<<<<<<< FIND\n<p>One</p>").is_err());
+        assert!(revised(page, "It is blue now.").unwrap().is_none());
+    }
+
+    #[test]
+    fn common_faults_are_mended_without_the_model() {
+        let html = "<link rel=\"stylesheet\" href=\"https://fonts.example/a\"><style>@import url('https://x.y/z'); p{color:red}</style><p>\u{130}</p><script>let a = 1";
+        let fixed = mended(html);
+        assert!(!fixed.contains("https://"));
+        assert!(fixed.contains("p{color:red}") && fixed.ends_with("let a = 1</script>"));
+        assert_eq!(mended("<p>hi</p>"), "<p>hi</p>");
     }
 
     #[test]

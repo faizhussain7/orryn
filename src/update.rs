@@ -1,5 +1,5 @@
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
@@ -40,6 +40,45 @@ impl Phase {
             self,
             Self::Checking | Self::Downloading(..) | Self::Installing(_) | Self::Ready(_)
         )
+    }
+}
+
+static WANTED: AtomicBool = AtomicBool::new(false);
+static WAKE: Mutex<Option<Wake>> = Mutex::new(None);
+
+pub fn want() {
+    WANTED.store(true, Ordering::Release);
+    if let Some(wake) = WAKE.lock().as_ref() {
+        wake();
+    }
+}
+
+pub fn wanted() -> bool {
+    WANTED.load(Ordering::Acquire)
+}
+
+pub fn answered() {
+    WANTED.store(false, Ordering::Release);
+}
+
+pub fn ready(wake: Wake) {
+    *WAKE.lock() = Some(wake);
+}
+
+#[cfg(target_os = "android")]
+pub fn watch(on: bool) {
+    crate::platform::updates::watch(on && supported());
+}
+
+#[cfg(not(target_os = "android"))]
+pub fn watch(_on: bool) {}
+
+#[cfg(target_os = "android")]
+pub fn look() {
+    if supported()
+        && let Ok(Some(release)) = latest()
+    {
+        crate::notify::update_available(&release.version);
     }
 }
 
@@ -93,12 +132,21 @@ impl Updater {
                 Ok(Some(release)) => {
                     let version = release.version.clone();
                     this.shared.lock().release = Some(release);
-                    this.set(Phase::Available(version), &wake);
+                    this.set(Phase::Available(version.clone()), &wake);
+                    if quiet {
+                        crate::notify::ask_once();
+                        crate::notify::update_available(&version);
+                    }
                 }
                 Ok(None) => this.set(Phase::Current, &wake),
                 Err(_) if quiet => this.set(Phase::Idle, &wake),
                 Err(error) => this.set(Phase::Failed(error), &wake),
             });
+    }
+
+    fn advance(&self, phase: Phase, wake: &Wake) {
+        crate::notify::updating(&phase);
+        self.set(phase, wake);
     }
 
     pub fn install(&self, wake: Wake) {
@@ -118,15 +166,17 @@ impl Updater {
             .name("orryn-update".into())
             .spawn(move || {
                 let work = work_dir();
+                crate::notify::ask_once();
+                this.advance(Phase::Downloading(release.version.clone(), 0), &wake);
                 let result = allowed()
                     .and_then(|()| fetch(&release, &work, &this, &wake))
                     .and_then(|file| {
-                        this.set(Phase::Installing(release.version.clone()), &wake);
+                        this.advance(Phase::Installing(release.version.clone()), &wake);
                         install(&file, &work)
                     });
                 match result {
-                    Ok(()) => this.set(Phase::Ready(release.version.clone()), &wake),
-                    Err(error) => this.set(Phase::Failed(error), &wake),
+                    Ok(()) => this.advance(Phase::Ready(release.version.clone()), &wake),
+                    Err(error) => this.advance(Phase::Failed(error), &wake),
                 }
             });
     }
@@ -311,7 +361,7 @@ fn fetch(
             let percent = (done * 100).checked_div(total).unwrap_or(0).min(100) as u8;
             if percent != shown {
                 shown = percent;
-                updater.set(Phase::Downloading(release.version.clone(), percent), wake);
+                updater.advance(Phase::Downloading(release.version.clone(), percent), wake);
             }
             std::thread::sleep(Duration::from_millis(100));
         }

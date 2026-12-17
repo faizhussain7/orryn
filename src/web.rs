@@ -772,7 +772,7 @@ fn entity(name: &str) -> Option<char> {
     })
 }
 
-fn url_encode(input: &str) -> String {
+pub fn url_encode(input: &str) -> String {
     let mut out = String::new();
     for b in input.bytes() {
         match b {
@@ -786,7 +786,7 @@ fn url_encode(input: &str) -> String {
     out
 }
 
-fn url_decode(input: &str) -> String {
+pub fn url_decode(input: &str) -> String {
     let bytes = input.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;

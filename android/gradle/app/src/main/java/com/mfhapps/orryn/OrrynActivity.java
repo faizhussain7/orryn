@@ -1,5 +1,6 @@
 package com.mfhapps.orryn;
 
+import android.content.Intent;
 import android.os.Bundle;
 
 import dev.rune.RuneActivity;
@@ -9,6 +10,13 @@ public final class OrrynActivity extends RuneActivity {
     protected void onCreate(Bundle savedInstanceState) {
         OrrynBridge.setActivity(this);
         super.onCreate(savedInstanceState);
+        OrrynUpdates.read(getIntent());
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        OrrynUpdates.read(intent);
     }
 
     static boolean visible;
@@ -48,6 +56,7 @@ public final class OrrynActivity extends RuneActivity {
     @Override
     protected void onDestroy() {
         OrrynWeb.gone(this);
+        OrrynPreview.gone(this);
         OrrynBridge.clearActivity(this);
         super.onDestroy();
     }

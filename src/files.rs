@@ -346,6 +346,89 @@ pub fn write(asked: &str, text: &str) -> Result<String, String> {
     Ok(format!("Saved {shown}"))
 }
 
+pub struct Saved {
+    pub path: String,
+    pub written: String,
+    pub before: Option<String>,
+}
+
+fn mark(bytes: &[u8]) -> String {
+    use sha2::Digest;
+    sha2::Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+fn older() -> PathBuf {
+    crate::paths::data_dir().join("older")
+}
+
+fn keep(path: &Path, folder: &Path) -> Result<Option<String>, String> {
+    const MOST: usize = 50;
+    if !path.exists() {
+        return Ok(None);
+    }
+    let failed = |e| format!("Could not keep the old version, so nothing was changed: {e}");
+    std::fs::create_dir_all(folder).map_err(failed)?;
+    let name = uuid::Uuid::new_v4().to_string();
+    std::fs::copy(path, folder.join(&name)).map_err(failed)?;
+    let mut kept: Vec<(SystemTime, PathBuf)> = std::fs::read_dir(folder)
+        .map_err(failed)?
+        .flatten()
+        .filter(|item| item.file_name().to_string_lossy() != name)
+        .filter_map(|item| Some((item.metadata().ok()?.modified().ok()?, item.path())))
+        .collect();
+    kept.sort();
+    let extra = (kept.len() + 1).saturating_sub(MOST);
+    for (_, path) in kept.into_iter().take(extra) {
+        let _ = std::fs::remove_file(path);
+    }
+    Ok(Some(name))
+}
+
+pub fn save(asked: &str, text: &str) -> Result<Saved, String> {
+    let (path, shown) = writable(asked)?;
+    let before = keep(&path, &older())?;
+    std::fs::write(path, text).map_err(|e| format!("Could not save that file: {e}"))?;
+    Ok(Saved {
+        path: shown,
+        written: mark(text.as_bytes()),
+        before,
+    })
+}
+
+fn put_back(path: &Path, shown: &str, written: &str, old: Option<&Path>) -> Result<String, String> {
+    let now = std::fs::read(path).map_err(|_| format!("{shown} is not there any more"))?;
+    if mark(&now) != written {
+        return Err(format!(
+            "{shown} was changed after Orryn saved it, so it was left as it is"
+        ));
+    }
+    match old {
+        Some(old) => {
+            let bytes = std::fs::read(old)
+                .map_err(|_| format!("The old version of {shown} is no longer kept"))?;
+            std::fs::write(path, bytes).map_err(|e| format!("Could not undo that: {e}"))?;
+            Ok(format!("Put the old {shown} back"))
+        }
+        None => {
+            std::fs::remove_file(path).map_err(|e| format!("Could not undo that: {e}"))?;
+            Ok(format!("Removed {shown}"))
+        }
+    }
+}
+
+pub fn undo(asked: &str, written: &str, before: Option<&str>) -> Result<String, String> {
+    let (path, shown) = writable(asked)?;
+    let old = match before {
+        Some(name) if uuid::Uuid::parse_str(name).is_ok() => Some(older().join(name)),
+        Some(_) => return Err("The old version is no longer kept".into()),
+        None => None,
+    };
+    put_back(&path, &shown, written, old.as_deref())
+}
+
 pub fn picture(asked: &str) -> Result<PathBuf, String> {
     resolve(&root()?, asked, Some(false))
 }
@@ -430,4 +513,29 @@ pub fn wanted(prompt: &str) -> bool {
     !teaching
         && (has(THINGS) && has(ACTIONS)
             || has(DEVICES) && has(&["access", "browse", "explore", "search"]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn undo_restores_the_old_file_but_never_newer_edits() {
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let folder = root.join("older");
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("a.txt");
+        assert_eq!(keep(&path, &folder).unwrap(), None);
+        std::fs::write(&path, "old").unwrap();
+        let name = keep(&path, &folder).unwrap().unwrap();
+        std::fs::write(&path, "new").unwrap();
+        let (old, written) = (folder.join(name), mark(b"new"));
+        assert!(put_back(&path, "a.txt", &mark(b"other"), Some(&old)).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "new");
+        put_back(&path, "a.txt", &written, Some(&old)).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "old");
+        put_back(&path, "a.txt", &mark(b"old"), None).unwrap();
+        assert!(!path.exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
 }

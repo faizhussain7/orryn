@@ -664,6 +664,17 @@ impl App {
             GenUiAction::GrantPermission(perm) => self.grant(perm, tx),
             GenUiAction::GrantAllPermissions => self.grant_all(tx),
             GenUiAction::RunCommand(command) => self.run_command(command, tx),
+            GenUiAction::Undo {
+                path,
+                written,
+                before,
+            } => {
+                let outcome = crate::files::undo(&path, &written, before.as_deref());
+                if outcome.is_ok() {
+                    self.checked.insert(format!("undone {path} {written}"));
+                }
+                report(self, outcome, tx);
+            }
             GenUiAction::WriteFile { path, text } => {
                 report(self, crate::files::write(&path, &text), tx)
             }
@@ -742,7 +753,12 @@ impl App {
             }
             if self.state.read().settings.check_updates {
                 self.update.check(true, self.wake());
+                crate::update::watch(true);
             }
+            crate::update::ready(self.wake());
+        }
+        if !self.frozen && crate::update::wanted() {
+            self.update_wanted(tx);
         }
         if self.chat.pending() {
             tx.wake_after(Duration::from_millis(100));

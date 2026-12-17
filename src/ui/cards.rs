@@ -1,9 +1,9 @@
-use rune::{El, Tx, col, el, row};
+use rune::{El, Tx, col, el, icon, row};
 use rune_kit::{BarChart, Kit};
 
 use super::theme::{Kind, Pal, button, chip, divider, label, panel, strong};
 use super::{App, icons};
-use crate::genui::{GenUiAction, MetricItem, NativeAction, Picture, UiBlock};
+use crate::genui::{GenUiAction, MetricItem, NativeAction, Picture, SourceItem, UiBlock};
 use crate::surface::number;
 
 fn act(element: El, action: GenUiAction) -> El {
@@ -15,11 +15,19 @@ fn header(pal: &Pal, title: &str, note: Option<String>) -> El {
         .w_full()
         .gap(8.0)
         .center_y()
-        .child(strong(title, 13.0, pal.text).grow(1.0).min_w(0.0).wrap());
+        .child(strong(title, 14.0, pal.text).grow(1.0).min_w(0.0).wrap());
     if let Some(note) = note {
         line = line.child(chip(note, pal.secondary, pal.raised));
     }
     line
+}
+
+pub(super) fn trend(pal: &Pal, hint: &str) -> rune::Color {
+    match hint.trim_start().chars().next() {
+        Some('+' | '↑' | '▲') => pal.success,
+        Some('-' | '−' | '↓' | '▼') => pal.danger,
+        _ => pal.muted,
+    }
 }
 
 fn metrics(pal: &Pal, items: &[MetricItem], width: f32) -> El {
@@ -29,28 +37,22 @@ fn metrics(pal: &Pal, items: &[MetricItem], width: f32) -> El {
     for item in items {
         let mut cell = col()
             .w(tile)
-            .padding(10.0)
-            .gap(3.0)
-            .radius(10.0)
+            .px(14.0)
+            .py(12.0)
+            .gap(4.0)
+            .radius(14.0)
             .fill(pal.raised)
             .child(label(item.label.clone(), 11.0, pal.muted).truncate())
             .child(
                 strong(
                     item.value.clone(),
-                    16.0,
+                    19.0,
                     if item.accent { pal.accent } else { pal.text },
                 )
                 .truncate(),
             );
         if let Some(hint) = &item.hint {
-            let color = if hint.starts_with('+') {
-                pal.success
-            } else if hint.starts_with('-') {
-                pal.danger
-            } else {
-                pal.muted
-            };
-            cell = cell.child(label(hint.clone(), 11.0, color).truncate());
+            cell = cell.child(label(hint.clone(), 11.5, trend(pal, hint)).truncate());
         }
         grid = grid.child(cell);
     }
@@ -115,7 +117,7 @@ pub(super) fn picture(
             el().pixels(image.pixels())
                 .size(height * w as f32 / h.max(1) as f32, height)
                 .max_w(width)
-                .clip_rounded(10.0)
+                .clip_rounded(14.0)
                 .transition(rune::Transition::opacity())
         }
         None => rune_kit::Skeleton::new()
@@ -132,6 +134,159 @@ pub(super) fn picture(
         .gap(4.0)
         .child(frame)
         .child(label(caption, 11.0, pal.muted).w_full().truncate())
+}
+
+pub(super) fn plan(
+    pal: &Pal,
+    steps: &[String],
+    done: usize,
+    live: bool,
+    kit: &Kit,
+    key: &str,
+) -> El {
+    let mut list = col().w_full().gap(9.0);
+    for (at, step) in steps.iter().enumerate() {
+        let (finished, now) = (at < done, at == done && live);
+        let mark = if now {
+            rune_kit::Spinner::new()
+                .fps(super::motion::LOOP)
+                .build(kit)
+                .size(12.0, 12.0)
+        } else if finished {
+            icon(&icons::CHECK, 12.0).color(pal.success)
+        } else {
+            el().size(5.0, 5.0).radius(2.5).fill(pal.border_strong)
+        };
+        let color = if now {
+            pal.text
+        } else if finished {
+            pal.secondary
+        } else {
+            pal.muted
+        };
+        list = list.child(
+            row()
+                .key(format!("{key}-plan{at}"))
+                .w_full()
+                .gap(10.0)
+                .items_start()
+                .child(
+                    row()
+                        .size(20.0, 20.0)
+                        .radius(10.0)
+                        .center()
+                        .shrink()
+                        .fill(if finished {
+                            pal.success.alpha(0.14)
+                        } else {
+                            pal.raised
+                        })
+                        .child(mark),
+                )
+                .child(
+                    label(step.clone(), 13.0, color)
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .pt(1.0)
+                        .wrap(),
+                ),
+        );
+    }
+    let mut bars = row().w_full().gap(4.0);
+    for at in 0..steps.len() {
+        bars = bars.child(el().grow(1.0).h(4.0).radius(2.0).fill(if at < done {
+            pal.success
+        } else {
+            pal.raised
+        }));
+    }
+    panel(pal)
+        .key(format!("{key}-plan"))
+        .shrink()
+        .child(header(
+            pal,
+            "Plan",
+            Some(format!("{done} of {} done", steps.len())),
+        ))
+        .child(bars)
+        .child(list)
+}
+
+fn sources(pal: &Pal, items: &[SourceItem], key: &str) -> El {
+    let mut line = row()
+        .key(format!("{key}-sources"))
+        .w_full()
+        .gap(8.0)
+        .scroll_x();
+    for (index, item) in items.iter().enumerate() {
+        let letter: String = item
+            .domain
+            .chars()
+            .find(|c| c.is_alphanumeric())
+            .map(|c| c.to_uppercase().collect())
+            .unwrap_or_default();
+        let site = row()
+            .w_full()
+            .gap(7.0)
+            .center_y()
+            .child(
+                row()
+                    .size(20.0, 20.0)
+                    .radius(7.0)
+                    .center()
+                    .shrink()
+                    .fill(pal.accent_soft)
+                    .child(strong(letter, 11.0, pal.accent)),
+            )
+            .child(
+                label(item.domain.clone(), 11.5, pal.muted)
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .truncate(),
+            )
+            .child(strong(format!("{}", index + 1), 11.0, pal.muted).shrink());
+        let tile = col()
+            .key(format!("{key}-source{index}"))
+            .role("link")
+            .label(format!("{}, {}", item.title, item.domain))
+            .focusable(true)
+            .w(212.0)
+            .shrink()
+            .px(12.0)
+            .py(11.0)
+            .gap(7.0)
+            .radius(16.0)
+            .fill(pal.card)
+            .border(1.0, pal.border)
+            .hover_brightness(1.08)
+            .press_scale(0.98)
+            .child(site)
+            .child(
+                strong(item.title.clone(), 12.5, pal.text)
+                    .w_full()
+                    .truncate(),
+            )
+            .child(
+                label(item.snippet.clone(), 11.5, pal.secondary)
+                    .w_full()
+                    .truncate(),
+            );
+        line = line.child(act(tile, GenUiAction::OpenUrl(item.url.clone())));
+    }
+    col()
+        .key(key)
+        .w_full()
+        .gap(8.0)
+        .shrink()
+        .child(
+            row()
+                .gap(7.0)
+                .center_y()
+                .child(rune::icon(&icons::WEB, 14.0).color(pal.accent))
+                .child(strong("Sources", 12.5, pal.secondary))
+                .child(label(items.len().to_string(), 12.0, pal.muted)),
+        )
+        .child(line)
 }
 
 pub fn block(app: &App, pal: &Pal, kit: &Kit, block: &UiBlock, key: &str, width: f32) -> El {
@@ -158,7 +313,7 @@ pub fn block(app: &App, pal: &Pal, kit: &Kit, block: &UiBlock, key: &str, width:
             ))
             .child(grid)
         }
-        UiBlock::Sources { .. } => el(),
+        UiBlock::Sources { items, .. } => sources(pal, items, key),
         UiBlock::Metrics { title, items } => card
             .child(header(pal, title, None))
             .child(metrics(pal, items, width)),
@@ -186,6 +341,57 @@ pub fn block(app: &App, pal: &Pal, kit: &Kit, block: &UiBlock, key: &str, width:
                         .join(", ")
                 )),
             )),
+        UiBlock::Plan { steps, done } => plan(pal, steps, *done, false, kit, key),
+        UiBlock::Saved {
+            path,
+            written,
+            before,
+        } => {
+            let undone = app.checked.contains(&format!("undone {path} {written}"));
+            let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
+            let note = match (undone, before) {
+                (true, _) => "Undone",
+                (false, Some(_)) => "Replaced. The old version is kept",
+                (false, None) => "New file",
+            };
+            let place = if folder.is_empty() {
+                note.to_string()
+            } else {
+                format!("{note} · {folder}")
+            };
+            let mut line = row()
+                .w_full()
+                .gap(12.0)
+                .center_y()
+                .child(
+                    row()
+                        .size(34.0, 34.0)
+                        .radius(11.0)
+                        .center()
+                        .shrink()
+                        .fill(pal.raised)
+                        .child(icon(&icons::FILE, 16.0).color(pal.accent)),
+                )
+                .child(
+                    col()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .gap(2.0)
+                        .child(strong(name, 13.0, pal.text).w_full().truncate())
+                        .child(label(place, 11.5, pal.muted).w_full().truncate()),
+                );
+            if !undone {
+                line = line.child(act(
+                    button(pal, format!("{key}-undo"), "Undo", Kind::Secondary).shrink(),
+                    GenUiAction::Undo {
+                        path: path.clone(),
+                        written: written.clone(),
+                        before: before.clone(),
+                    },
+                ));
+            }
+            card.child(line)
+        }
         UiBlock::Table {
             title,
             headers,
@@ -323,10 +529,10 @@ pub fn block(app: &App, pal: &Pal, kit: &Kit, block: &UiBlock, key: &str, width:
                                 .child(label(detail, 11.5, pal.muted).shrink()),
                         )
                         .child(
-                            el().w_full().h(5.0).radius(2.5).fill(pal.raised).child(
-                                el().h(5.0)
-                                    .w(track * percent / 100.0)
-                                    .radius(2.5)
+                            el().w_full().h(8.0).radius(4.0).fill(pal.raised).child(
+                                el().h(8.0)
+                                    .w((track * percent / 100.0).max(8.0))
+                                    .radius(4.0)
                                     .fill(pal.accent),
                             ),
                         ),

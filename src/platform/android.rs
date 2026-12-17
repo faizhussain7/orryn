@@ -46,6 +46,61 @@ pub extern "system" fn Java_com_mfhapps_orryn_OrrynBridge_nativePage(
     wake();
 }
 
+type Seen = (String, Vec<u8>);
+
+static PREVIEW: parking_lot::Mutex<Option<crate::agent::Wake>> = parking_lot::Mutex::new(None);
+static SAID: parking_lot::Mutex<Vec<(String, String)>> = parking_lot::Mutex::new(Vec::new());
+static SEEN: parking_lot::Mutex<Vec<Seen>> = parking_lot::Mutex::new(Vec::new());
+
+pub fn watch(wake: crate::agent::Wake) {
+    *PREVIEW.lock() = Some(wake);
+}
+
+pub fn said() -> Vec<(String, String)> {
+    std::mem::take(&mut *SAID.lock())
+}
+
+pub fn seen() -> Vec<Seen> {
+    std::mem::take(&mut *SEEN.lock())
+}
+
+fn previewed() {
+    let wake = PREVIEW.lock().clone();
+    if let Some(wake) = wake {
+        wake();
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_mfhapps_orryn_OrrynBridge_nativePreviewSaid(
+    mut env: JNIEnv,
+    _class: JClass,
+    key: JString,
+    message: JString,
+) {
+    let key = env.get_string(&key).map(String::from);
+    let message = env.get_string(&message).map(String::from);
+    if let (Ok(key), Ok(message)) = (key, message) {
+        SAID.lock().push((key, message));
+        previewed();
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_mfhapps_orryn_OrrynBridge_nativePreviewDone(
+    mut env: JNIEnv,
+    _class: JClass,
+    key: JString,
+    picture: jni::objects::JByteArray,
+) {
+    let Ok(key) = env.get_string(&key).map(String::from) else {
+        return;
+    };
+    let picture = env.convert_byte_array(&picture).unwrap_or_default();
+    SEEN.lock().push((key, picture));
+    previewed();
+}
+
 static HOST: OnceLock<(JavaVM, GlobalRef)> = OnceLock::new();
 
 #[unsafe(no_mangle)]
@@ -82,6 +137,22 @@ pub extern "system" fn Java_com_mfhapps_orryn_OrrynReplyService_nativeAnswer(
     if let Ok(token) = env.get_string(&token).map(String::from) {
         crate::background::answer(&token, yes != 0);
     }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_mfhapps_orryn_OrrynUpdates_nativeWanted(
+    _env: JNIEnv,
+    _class: JClass,
+) {
+    crate::update::want();
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_mfhapps_orryn_OrrynUpdateCheck_nativeLook(
+    _env: JNIEnv,
+    _class: JClass,
+) {
+    let _ = std::panic::catch_unwind(crate::update::look);
 }
 
 pub fn call(method: &str, args: &str) -> Result<String, String> {

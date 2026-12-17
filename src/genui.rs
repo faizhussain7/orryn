@@ -35,6 +35,11 @@ pub enum GenUiAction {
     CopyText(String),
     SaveMemory(String),
     SendPrompt(String),
+    Undo {
+        path: String,
+        written: String,
+        before: Option<String>,
+    },
     OpenUrl(String),
     ViewPictures(Vec<Picture>, usize),
     SetValue(String, String),
@@ -177,6 +182,15 @@ pub enum UiBlock {
         copy_payload: Option<String>,
         save_memory: Option<String>,
         native_action: Option<NativeAction>,
+    },
+    Plan {
+        steps: Vec<String>,
+        done: usize,
+    },
+    Saved {
+        path: String,
+        written: String,
+        before: Option<String>,
     },
     Suggestions {
         items: Vec<SuggestionChip>,

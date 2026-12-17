@@ -14,6 +14,7 @@ const LABEL: usize = if PHONE { 60 } else { 100 };
 const TYPED: usize = 4_000;
 const TRIES: usize = 2;
 const REMEMBERED: usize = 8;
+const UPDATES: usize = 4;
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct App {
@@ -63,6 +64,10 @@ pub struct Work {
     tried: HashMap<String, usize>,
     pub moved: bool,
     last: String,
+    shown: String,
+    updates: usize,
+    sent: String,
+    whole: String,
 }
 
 static NOW: Mutex<Option<Screen>> = Mutex::new(None);
@@ -108,11 +113,21 @@ pub fn address() -> Option<String> {
         .map(|now| now.url.clone())
 }
 
+pub fn heading() -> String {
+    NOW.lock()
+        .as_ref()
+        .map(|screen| screen.title.clone())
+        .unwrap_or_default()
+}
+
 pub fn doing(call: &ToolCall) -> String {
     let name = |number: usize| item(number).map_or_else(|| "an item".into(), |i| called(&i));
     match call {
         ToolCall::UseApp { app, .. } => format!("Opening {app}…"),
-        ToolCall::Browse { url, .. } => format!("Opening {}…", browse::host_of(url)),
+        ToolCall::Browse { url, .. } => match browse::searched(url) {
+            Some(words) => format!("Searching the web for “{}”…", short(&words, 60)),
+            None => format!("Opening {}…", browse::host_of(url)),
+        },
         ToolCall::Tap { item } => format!("Pressing {} in {}…", name(*item), app_name()),
         ToolCall::TypeText { text, enter, .. } => {
             let then = if *enter { " and pressing Enter" } else { "" };
@@ -291,6 +306,35 @@ fn risky(item: &Item, web: bool) -> bool {
     }
 }
 
+fn written(screen: &Screen) -> bool {
+    screen
+        .items
+        .iter()
+        .any(|item| item.edit && !item.value.is_empty() && !searches(item))
+}
+
+fn matters(item: &Item, screen: &Screen) -> bool {
+    const LIGHT: &[&str] = &[
+        "ok", "yes", "done", "save", "join", "answer", "decline", "log", "logout", "follow",
+        "unfollow", "update", "install", "accept", "agree", "allow", "clear",
+    ];
+    if !item.label.chars().any(|c| c.is_ascii_alphanumeric()) {
+        return written(screen);
+    }
+    let label = words(&item.label);
+    let most = if label.len() <= 4 { label.len() } else { 1 };
+    let heavy = Item {
+        label: label
+            .into_iter()
+            .take(most)
+            .filter(|word| !LIGHT.contains(&word.as_str()))
+            .collect::<Vec<_>>()
+            .join(" "),
+        ..item.clone()
+    };
+    heavy.label.is_empty() && written(screen) || !heavy.label.is_empty() && commits(&heavy)
+}
+
 fn refuse(text: impl Into<String>) -> Check {
     Check::Refuse(failed(text))
 }
@@ -338,7 +382,7 @@ pub fn check(call: &ToolCall, access: Access, outside: bool, work: &Work) -> Che
                 "Orryn does not use {kind}. The user has to do that."
             ));
         }
-        if apps.contains(&found.id) || access == Access::Run && !outside {
+        if apps.contains(&found.id) || access.works_alone() {
             return Check::Go;
         }
         return Check::Ask(Approval {
@@ -352,6 +396,7 @@ pub fn check(call: &ToolCall, access: Access, outside: bool, work: &Work) -> Che
             }),
             accept: "Allow",
             always: (!outside).then_some(Access::Run),
+            rest: true,
         });
     }
     let Some(screen) = NOW.lock().clone().filter(|now| apps.contains(&now.id)) else {
@@ -370,6 +415,9 @@ pub fn check(call: &ToolCall, access: Access, outside: bool, work: &Work) -> Che
         ));
     }
     let ask = |what: String| {
+        if access == Access::Full {
+            return Check::Go;
+        }
         let scene = scene(&screen, work);
         Check::Ask(Approval {
             id: 0,
@@ -382,13 +430,18 @@ pub fn check(call: &ToolCall, access: Access, outside: bool, work: &Work) -> Che
             note: Some("This can send, buy, change or delete something, so Orryn asks.".into()),
             accept: "Allow",
             always: None,
+            rest: true,
         })
     };
     let missing = || refuse("There is no item with that number. Use a number from the screen.");
     match call {
         ToolCall::Tap { item: number } => match item(*number) {
             Some(item) if !item.tap => refuse("That item is only text and cannot be tapped."),
-            Some(item) if item.kind != "field" && risky(&item, web) => {
+            Some(item)
+                if item.kind != "field"
+                    && risky(&item, web)
+                    && (access != Access::Run || matters(&item, &screen)) =>
+            {
                 ask(format!("Press {} in {}", called(&item), screen.name))
             }
             Some(_) => Check::Go,
@@ -406,16 +459,24 @@ pub fn check(call: &ToolCall, access: Access, outside: bool, work: &Work) -> Che
             Some(_) if text.chars().count() > TYPED || text.contains('\0') => {
                 refuse("That text is too long to type.")
             }
-            Some(field) if *enter && !plain_search(&field, text) => ask(format!(
-                "Type “{}” into {} and press Enter in {}",
-                short(text, 300),
-                called(&field),
-                screen.name
-            )),
+            Some(field)
+                if *enter
+                    && !plain_search(&field, text)
+                    && !(access == Access::Run && searches(&field)) =>
+            {
+                ask(format!(
+                    "Type “{}” into {} and press Enter in {}",
+                    short(text, 300),
+                    called(&field),
+                    screen.name
+                ))
+            }
             Some(_) => Check::Go,
             None => missing(),
         },
-        ToolCall::PressKey { key } if key == "enter" => {
+        ToolCall::PressKey { key }
+            if key == "enter" && (access != Access::Run || written(&screen)) =>
+        {
             ask(format!("Press Enter in {}", screen.name))
         }
         ToolCall::PressKey { key } if KEYS.contains(&key.as_str()) => Check::Go,
@@ -532,6 +593,38 @@ pub fn unsent(work: &Work) -> Option<String> {
     })
 }
 
+fn changes(old: &str, new: &str) -> Option<String> {
+    const FEWEST: usize = 8;
+    if old == new {
+        return Some(
+            "[Everything is the same as on the screen before, with the same numbers.]".into(),
+        );
+    }
+    let (before, now): (Vec<&str>, Vec<&str>) = (old.lines().collect(), new.lines().collect());
+    let fresh: Vec<&str> = now
+        .iter()
+        .copied()
+        .filter(|line| !before.contains(line))
+        .collect();
+    let gone: Vec<&str> = before
+        .iter()
+        .copied()
+        .filter(|line| !now.contains(line))
+        .collect();
+    if now.len() < FEWEST || (fresh.len() + gone.len()) * 2 > now.len() {
+        return None;
+    }
+    let mut text = String::from(
+        "[Only what changed is listed. Every other line of the screen before is still there with the same number.]",
+    );
+    for (title, lines) in [("New:", fresh), ("Gone:", gone)] {
+        if !lines.is_empty() {
+            text.push_str(&format!("\n{title}\n{}", lines.join("\n")));
+        }
+    }
+    Some(text)
+}
+
 fn report(work: &mut Work, screen: Screen, label: String, note: &str, ok: bool) -> ToolOutput {
     let listing = listed(&screen);
     let mut head = vec![format!("{label}.")];
@@ -587,6 +680,9 @@ fn report(work: &mut Work, screen: Screen, label: String, note: &str, ok: bool) 
             .to_string(),
         )
     };
+    let changed = (!next.is_empty() && work.shown == screen.id && work.updates < UPDATES)
+        .then(|| changes(&work.last, &listing))
+        .flatten();
     if ok {
         work.done.push(label.clone());
         if work.done.len() > REMEMBERED {
@@ -594,6 +690,22 @@ fn report(work: &mut Work, screen: Screen, label: String, note: &str, ok: bool) 
         }
     }
     work.last = listing;
+    let full = format!("{}\n\n{shown}\n\n{next}", head.join("\n"))
+        .trim_end()
+        .to_string();
+    let part = changed.map(|part| {
+        format!("{}\n\n{part}\n\n{next}", head.join("\n"))
+            .trim_end()
+            .to_string()
+    });
+    work.updates = if part.is_some() { work.updates + 1 } else { 0 };
+    work.shown = if next.is_empty() {
+        String::new()
+    } else {
+        screen.id.clone()
+    };
+    work.sent = part.unwrap_or_else(|| full.clone());
+    work.whole = full;
     let detail = screen.name.clone();
     *NOW.lock() = Some(screen);
     ToolOutput {
@@ -604,9 +716,7 @@ fn report(work: &mut Work, screen: Screen, label: String, note: &str, ok: bool) 
         },
         detail,
         ok,
-        llm_context: format!("{}\n\n{shown}\n\n{next}", head.join("\n"))
-            .trim_end()
-            .to_string(),
+        llm_context: work.sent.clone(),
         fallback_reply: String::new(),
         ui_blocks: Vec::new(),
     }
@@ -617,6 +727,36 @@ fn press(id: &str, key: &str) -> Result<Screen, String> {
         browse::press(key)
     } else {
         screens::press(id, key)
+    }
+}
+
+impl Work {
+    pub fn toward(goal: &str) -> Self {
+        Self {
+            goal: short(goal, 400),
+            ..Self::default()
+        }
+    }
+
+    pub fn restore(&mut self, sent: &mut String) -> bool {
+        let Some(before) = sent.strip_suffix(self.sent.as_str()) else {
+            return false;
+        };
+        if self.sent.is_empty() {
+            return false;
+        }
+        *sent = format!("{before}{}", self.whole);
+        self.sent.clone_from(&self.whole);
+        self.updates = 0;
+        true
+    }
+
+    pub fn holds(&self, content: &str) -> bool {
+        !self.sent.is_empty() && content.ends_with(&self.sent)
+    }
+
+    pub fn forget(&mut self) {
+        self.shown.clear();
     }
 }
 
@@ -741,5 +881,27 @@ pub fn perform(call: &ToolCall, work: &mut Work) -> ToolOutput {
             }
             _ => failed(format!("That step did not work: {problem}.")),
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::changes;
+
+    #[test]
+    fn a_small_change_sends_only_what_changed() {
+        let old: Vec<String> = (1..=12)
+            .map(|at| format!("{at} button: Row {at}"))
+            .collect();
+        let mut new = old.clone();
+        new[3] = "4 button: Opened".into();
+        let part = changes(&old.join("\n"), &new.join("\n")).unwrap();
+        assert!(part.contains("New:\n4 button: Opened") && part.contains("Gone:\n4 button: Row 4"));
+        assert!(!part.contains("Row 7"));
+        let other: Vec<String> = (1..=12)
+            .map(|at| format!("{at} link: Other {at}"))
+            .collect();
+        assert!(changes(&old.join("\n"), &other.join("\n")).is_none());
+        assert!(changes("a", "a").unwrap().contains("same"));
     }
 }

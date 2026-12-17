@@ -19,8 +19,12 @@ pub enum Kind {
     Link,
     Stat,
     Progress,
+    Ring,
+    Rating,
+    Callout,
     Chart,
     Line,
+    Share,
     Table,
     Step,
     Bullet,
@@ -51,8 +55,12 @@ impl Kind {
             "link" => Self::Link,
             "stat" | "metric" => Self::Stat,
             "progress" => Self::Progress,
+            "ring" | "gauge" => Self::Ring,
+            "rating" | "stars" => Self::Rating,
+            "callout" | "alert" | "tip" | "quote" => Self::Callout,
             "chart" | "bars" => Self::Chart,
-            "line" => Self::Line,
+            "line" | "lines" | "trend" => Self::Line,
+            "share" | "pie" | "donut" | "breakdown" => Self::Share,
             "table" => Self::Table,
             "step" => Self::Step,
             "bullet" | "item" => Self::Bullet,
@@ -68,7 +76,7 @@ impl Kind {
     }
 
     fn holds_lines(self) -> bool {
-        matches!(self, Self::Chart | Self::Line | Self::Table)
+        matches!(self, Self::Chart | Self::Line | Self::Share | Self::Table)
     }
 
     fn names_value(self) -> bool {
@@ -592,6 +600,19 @@ pub fn defaults(nodes: &[Node], values: &mut HashMap<String, String>) {
     }
 }
 
+pub fn series(cells: &str) -> Vec<&str> {
+    let split: Vec<&str> = if cells.contains('|') {
+        cells.split('|').collect()
+    } else {
+        cells.split(", ").collect()
+    };
+    split
+        .into_iter()
+        .map(str::trim)
+        .filter(|cell| !cell.is_empty())
+        .collect()
+}
+
 pub fn number(cell: &str) -> Option<(f64, String)> {
     let cell = cell
         .trim()
@@ -896,6 +917,15 @@ mod tests {
             panic!("no surface");
         };
         assert!(nodes[0].children.is_empty());
+    }
+
+    #[test]
+    fn charts_keep_every_series() {
+        let nodes = parse("line \"Money\" \"In\" \"Out\"\n  Jan: 1,200 | 900\n  Feb: 1,400, 800");
+        assert_eq!(nodes[0].args.len(), 3);
+        assert_eq!(series("1,200 | 900"), ["1,200", "900"]);
+        assert_eq!(series("1,400, 800"), ["1,400", "800"]);
+        assert_eq!(series("12 %"), ["12 %"]);
     }
 
     #[test]

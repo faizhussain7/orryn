@@ -220,6 +220,91 @@ pub fn clear_progress() {
     rune_notify::remove(&[DOWNLOAD_ID]);
 }
 
+#[cfg(target_os = "android")]
+const UPDATE_ID: &str = "orryn-update";
+
+#[cfg(target_os = "android")]
+pub fn ask_once() {
+    use crate::tools::{DevicePerm, check_permission, request_permission};
+    let asked = crate::paths::data_dir().join("notices-asked");
+    if check_permission(DevicePerm::Notifications) || asked.exists() {
+        return;
+    }
+    let _ = std::fs::write(asked, b"");
+    request_permission(DevicePerm::Notifications);
+}
+
+#[cfg(not(target_os = "android"))]
+pub fn ask_once() {}
+
+#[cfg(target_os = "android")]
+pub fn update_available(version: &str) {
+    use crate::tools::{DevicePerm, check_permission};
+    let told = crate::paths::data_dir().join("update-told");
+    if std::fs::read_to_string(&told).is_ok_and(|last| last == version)
+        || !check_permission(DevicePerm::Notifications)
+    {
+        return;
+    }
+    let _ = std::fs::write(told, version);
+    crate::platform::notices::post(serde_json::json!({
+        "id": UPDATE_ID,
+        "title": format!("Orryn {version} is available"),
+        "body": concat!("You have ", env!("CARGO_PKG_VERSION"), ". Tap to update."),
+        "update": true,
+    }));
+}
+
+#[cfg(not(target_os = "android"))]
+pub fn update_available(_version: &str) {}
+
+#[cfg(target_os = "android")]
+pub fn updating(phase: &crate::update::Phase) {
+    use crate::platform::{notices, updates};
+    use crate::update::Phase;
+    static LAST: Mutex<Option<Instant>> = Mutex::new(None);
+    let show = |title: String, body: String, percent: i32| {
+        updates::show(serde_json::json!({
+            "title": title,
+            "body": body,
+            "progress": percent,
+            "chip": "Update",
+        }));
+    };
+    match phase {
+        Phase::Downloading(version, percent) => {
+            let mut last = LAST.lock();
+            if *percent == 0 {
+                notices::cancel(UPDATE_ID);
+            } else if last.is_some_and(|at| at.elapsed() < Duration::from_millis(700)) {
+                return;
+            }
+            *last = Some(Instant::now());
+            show(
+                format!("Updating Orryn to {version}"),
+                format!("Downloading, {percent}%"),
+                i32::from(*percent),
+            );
+        }
+        Phase::Installing(version) => show(
+            format!("Updating Orryn to {version}"),
+            "Installing".into(),
+            -1,
+        ),
+        Phase::Failed(reason) => {
+            updates::hide();
+            post(UPDATE_ID, "Orryn was not updated", reason.clone());
+        }
+        _ => {
+            updates::hide();
+            notices::cancel(UPDATE_ID);
+        }
+    }
+}
+
+#[cfg(not(target_os = "android"))]
+pub fn updating(_phase: &crate::update::Phase) {}
+
 fn outcome(title: String, body: String) {
     clear_progress();
     if MOBILE || !rune_notify::app_focused() {

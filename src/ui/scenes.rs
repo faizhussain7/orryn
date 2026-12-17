@@ -106,6 +106,7 @@ fn conversation(app: &mut App) {
         status: StepStatus::Done,
         elapsed_ms: Some(420),
         output: None,
+        call: None,
     };
     app.chat.messages = vec![
         Message {

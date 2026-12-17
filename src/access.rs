@@ -7,6 +7,7 @@ pub enum Access {
     Ask,
     Edits,
     Run,
+    Full,
 }
 
 impl Access {
@@ -14,8 +15,12 @@ impl Access {
         match self {
             Self::Ask => Self::Edits,
             Self::Edits => Self::Run,
-            Self::Run => Self::Ask,
+            Self::Run | Self::Full => Self::Ask,
         }
+    }
+
+    pub fn works_alone(self) -> bool {
+        matches!(self, Self::Run | Self::Full)
     }
 
     pub fn label(self) -> &'static str {
@@ -23,6 +28,7 @@ impl Access {
             Self::Ask => "Ask first",
             Self::Edits => "Auto edits",
             Self::Run => "Auto run",
+            Self::Full => "Full auto",
         }
     }
 
@@ -31,6 +37,7 @@ impl Access {
             Self::Ask => "Ask",
             Self::Edits => "Edits",
             Self::Run => "Run",
+            Self::Full => "Full",
         }
     }
 
@@ -38,7 +45,10 @@ impl Access {
         match self {
             Self::Ask => "Ask first: you approve every command and file",
             Self::Edits => "Auto edits: new files are saved, commands still ask",
-            Self::Run => "Auto run: works by itself, and still asks before risky steps",
+            Self::Run => {
+                "Auto run: works by itself, and asks only before sending, buying or deleting"
+            }
+            Self::Full => "Full auto: does not ask, except before wiping a disk or a main folder",
         }
     }
 }

@@ -8,7 +8,7 @@ use crate::page;
 use crate::reader;
 use crate::reasoning;
 use crate::state::{ChatSession, OrrynState, SavedMessage, SharedState, read_picture};
-use crate::surface::has_page;
+use crate::surface::{Part, has_page, split};
 use crate::tools;
 use crate::web;
 
@@ -382,6 +382,9 @@ impl Chat {
             && slash_tool.is_none()
             && image.is_none()
             && (self.create || page::wanted(&prompt) || self.shows_page() && page::edits(&prompt));
+        let base = (page && !self.create && !page::wanted(&prompt))
+            .then(|| self.page_shown())
+            .flatten();
         Request {
             prompt,
             history,
@@ -393,6 +396,7 @@ impl Chat {
             device_tools: device_tools && !page,
             web_tools: web_on && !page,
             page,
+            base,
             ran,
             image,
             attachment: None,
@@ -401,6 +405,19 @@ impl Chat {
             partial: String::new(),
             steps: Vec::new(),
         }
+    }
+
+    fn page_shown(&self) -> Option<String> {
+        const SHORT: usize = 40;
+        let reply = self.messages.iter().rev().find(|m| !m.user)?;
+        split(reasoning::answer(&reply.body))
+            .into_iter()
+            .rev()
+            .find_map(|part| match part {
+                Part::Page(html) => Some(html),
+                _ => None,
+            })
+            .filter(|html| html.lines().count() > SHORT)
     }
 
     fn shows_page(&self) -> bool {
@@ -417,7 +434,7 @@ impl Chat {
         }
         let mut history = self.history();
         history.push(ChatMsg::User(format!(
-            "The page has this problem: {error}\nAnswer with the whole page, corrected."
+            "The page has this problem: {error}\nCorrect it."
         )));
         let prompt = self
             .messages
@@ -434,6 +451,7 @@ impl Chat {
         request.device_tools = false;
         request.web_tools = false;
         request.page = true;
+        request.base = self.page_shown();
         let Some(reply) = self.messages.last_mut() else {
             return false;
         };
@@ -488,16 +506,17 @@ impl Chat {
             .filter(|m| {
                 m.user || (!reasoning::answer(&m.body).trim().is_empty() && m.body != INTERRUPTED)
             })
-            .map(|m| {
+            .flat_map(|m| {
                 if m.user {
-                    ChatMsg::User(m.body.clone())
-                } else {
-                    ChatMsg::Assistant {
-                        thought: String::new(),
-                        content: with_files(reasoning::answer(&m.body), &m.blocks),
-                        tool_calls: Vec::new(),
-                    }
+                    return vec![ChatMsg::User(m.body.clone())];
                 }
+                let mut told = crate::agent::retold(m.id, &m.steps);
+                told.push(ChatMsg::Assistant {
+                    thought: String::new(),
+                    content: with_files(reasoning::answer(&m.body), &m.blocks),
+                    tool_calls: Vec::new(),
+                });
+                told
             })
             .collect()
     }

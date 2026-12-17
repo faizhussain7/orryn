@@ -23,14 +23,21 @@ final class OrrynNotices {
     private static final String ALERTS = "orryn.alerts";
     private static final String URGENT = "orryn.urgent";
     private static final String QUIET = "orryn.quiet";
+    static final String UPDATE = "orryn-update";
     private static final int AMBER = 0xFFE5A446;
 
     private OrrynNotices() {}
 
     static boolean post(Context context, JSONObject args) throws JSONException {
+        context.getSystemService(NotificationManager.class)
+                .notify(args.getString("id").hashCode(), build(context, args));
+        return true;
+    }
+
+    static Notification build(Context context, JSONObject args) throws JSONException {
         NotificationManager manager = context.getSystemService(NotificationManager.class);
         manager.createNotificationChannel(new NotificationChannel(
-                DOWNLOADS, "Model downloads", NotificationManager.IMPORTANCE_LOW));
+                DOWNLOADS, "Downloads and updates", NotificationManager.IMPORTANCE_LOW));
         manager.createNotificationChannel(new NotificationChannel(
                 ALERTS, "Alerts and reminders", NotificationManager.IMPORTANCE_DEFAULT));
 
@@ -51,7 +58,7 @@ final class OrrynNotices {
             int percent = args.getInt("progress");
             builder.setOngoing(true).setCategory(Notification.CATEGORY_PROGRESS);
             if (Build.VERSION.SDK_INT >= 36) {
-                promote(builder, percent < 0 ? "Model" : percent + "%");
+                promote(builder, percent < 0 ? args.optString("chip", "Model") : percent + "%");
                 builder.setStyle(bar(percent));
             } else {
                 builder.setProgress(100, Math.max(percent, 0), percent < 0);
@@ -63,9 +70,32 @@ final class OrrynNotices {
             if (!note.isEmpty()) {
                 builder.setSubText(note);
             }
+            if (args.optBoolean("update")) {
+                PendingIntent update = PendingIntent.getActivity(context, 3,
+                        new Intent(context, OrrynActivity.class)
+                                .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                                .putExtra(OrrynUpdates.WANTED, true),
+                        PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+                builder.setContentIntent(update).addAction(
+                        new Notification.Action.Builder(null, "Update", update).build());
+            }
         }
-        manager.notify(args.getString("id").hashCode(), builder.build());
-        return true;
+        return builder.build();
+    }
+
+    static void confirm(Context context, Intent screen) {
+        NotificationManager manager = context.getSystemService(NotificationManager.class);
+        manager.createNotificationChannel(new NotificationChannel(
+                URGENT, "Urgent notifications", NotificationManager.IMPORTANCE_HIGH));
+        manager.notify(UPDATE.hashCode(), new Notification.Builder(context, URGENT)
+                .setSmallIcon(R.drawable.ic_stat_orryn)
+                .setColor(AMBER)
+                .setContentTitle("The Orryn update is ready")
+                .setContentText("Tap to install it")
+                .setContentIntent(PendingIntent.getActivity(context, 4, screen,
+                        PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT))
+                .setAutoCancel(true)
+                .build());
     }
 
     @TargetApi(36)

@@ -55,6 +55,10 @@ public final class OrrynBridge {
 
     static native void nativePage(String message);
 
+    static native void nativePreviewSaid(String key, String message);
+
+    static native void nativePreviewDone(String key, byte[] picture);
+
     static void attach(Context context) {
         app = context.getApplicationContext();
         nativeAttach(app);
@@ -114,6 +118,9 @@ public final class OrrynBridge {
                 PageActivity.prepare(args.getString("title"), args.getString("html"),
                         args.getString("policy"), args.getBoolean("dark"));
                 return start(new Intent(app, PageActivity.class));
+            case "previewPage":
+                return OrrynPreview.show(activity.get(), args.getString("key"), args.getString("html"),
+                        args.getString("policy"), args.getBoolean("dark"));
             case "openSystem": return openSystem(args.getString("screen"));
             case "replyStart":
                 OrrynReplyService.begin(app);
@@ -153,6 +160,9 @@ public final class OrrynBridge {
                                 new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
                                         Uri.fromParts("package", app.getPackageName(), null)));
             case "updateInstall": return OrrynUpdates.install(app, args.getString("path"));
+            case "updateWatch": return OrrynUpdateCheck.watch(app, args.getBoolean("on"));
+            case "updateShow": return OrrynUpdateService.show(app, args);
+            case "updateHide": return OrrynUpdateService.hide(app);
             case "systemBars": return OrrynBars.set(activity.get(), args.getBoolean("dark"));
             case "openFile": return openFile(args.getString("path"));
             case "openApp": return openApp(args.getString("name"));
