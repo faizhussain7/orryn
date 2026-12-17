@@ -7,6 +7,7 @@ use parking_lot::{Condvar, Mutex};
 use serde::{Deserialize, Serialize};
 
 use crate::background;
+use crate::browse;
 use crate::chat;
 use crate::genui::{Picture, UiBlock};
 use crate::llm::{self, ChatMsg, GenerationStats};
@@ -28,6 +29,7 @@ const STEP_THOUGHT: usize = if PHONE { 80 } else { 200 };
 const MUSING: usize = if PHONE { 80 } else { 200 };
 const REDRAW: Duration = Duration::from_millis(if PHONE { 120 } else { 33 });
 const REPEATS: usize = 2;
+const CITED: usize = 12;
 const STUCK_HINT: usize = 3;
 const STUCK: usize = 5;
 const PAGE_CHARS: usize = if PHONE { 700 } else { 1800 };
@@ -710,6 +712,10 @@ impl Worker {
                 if let ToolCall::OpenApp { name } = &call {
                     opened = Some(name.clone());
                 }
+                let on_web = matches!(call, ToolCall::Browse { .. })
+                    || screen::on_web()
+                        && call.on_screen()
+                        && !matches!(call, ToolCall::UseApp { .. });
                 let known = match &call {
                     ToolCall::ReadPage { url } => links.contains(url) || cited.contains(url),
                     _ => true,
@@ -725,7 +731,7 @@ impl Worker {
                     Some(
                         "You already did this and have its result above. Use that result, or take a different step.",
                     )
-                } else if call.looks_up() && private {
+                } else if (call.looks_up() || on_web) && private {
                     Some(
                         "The web cannot be used after private content was read in the same reply. Answer from what you have.",
                     )
@@ -792,8 +798,38 @@ impl Worker {
                 );
                 let out = if call.on_screen() {
                     moved = true;
-                    let mut out =
-                        self.use_screen(&call, &mut asked, outside || web_read, &mut work);
+                    let free = match &call {
+                        ToolCall::Browse { url, .. } => {
+                            links.contains(url)
+                                || cited.contains(url)
+                                || !(outside || web_read)
+                                || browse::named_in(&prompt, url)
+                        }
+                        _ => true,
+                    };
+                    let mut out = if free {
+                        self.use_screen(&call, &mut asked, outside || web_read, &mut work)
+                    } else {
+                        self.visit(&call, &mut asked, &mut work)
+                    };
+                    if let ToolCall::Browse { url, .. } = &call
+                        && !out.ok
+                        && out.summary_label != tools::SKIPPED
+                    {
+                        let mut found = String::new();
+                        if self.read_link(url, &prompt, &mut found) {
+                            out.ok = true;
+                            out.llm_context = found;
+                        }
+                    }
+                    if on_web
+                        && out.ok
+                        && let Some(url) = screen::address()
+                        && !cited.contains(&url)
+                        && cited.len() < CITED
+                    {
+                        cited.push(url);
+                    }
                     declined |= out.summary_label == tools::SKIPPED;
                     stuck = if out.ok && work.moved { 0 } else { stuck + 1 };
                     if stuck >= STUCK_HINT {
@@ -814,9 +850,13 @@ impl Worker {
                 } else {
                     self.run_tool_step(&call, None, false)
                 };
-                contents |= call.reads_contents();
-                outside |= call.reads_contents();
-                private |= call.private() || web_read;
+                if on_web {
+                    web_read = true;
+                } else {
+                    contents |= call.reads_contents();
+                    outside |= call.reads_contents();
+                    private |= call.private() || web_read;
+                }
                 let payload = if !out.llm_context.is_empty() {
                     out.llm_context
                 } else if !out.fallback_reply.is_empty() {
@@ -1000,6 +1040,30 @@ impl Worker {
         granted
     }
 
+    fn visit(&self, call: &ToolCall, asked: &mut u64, work: &mut screen::Work) -> ToolOutput {
+        let ToolCall::Browse { url, .. } = call else {
+            return tools::skipped();
+        };
+        self.show_step("Waiting for your OK".into(), url.clone());
+        *asked += 1;
+        let allowed = self.allowed(Approval {
+            id: *asked,
+            title: "Open this page?",
+            text: url.clone(),
+            note: Some(
+                "This link did not come from you or from the search results, so Orryn asks.".into(),
+            ),
+            accept: "Open",
+            always: None,
+        });
+        if allowed {
+            return self.use_screen(call, asked, true, work);
+        }
+        let mut out = tools::skipped();
+        self.close_step(call, &mut out, Instant::now());
+        out
+    }
+
     fn use_screen(
         &self,
         call: &ToolCall,
@@ -1010,15 +1074,22 @@ impl Worker {
         let mut start = Instant::now();
         let app = match call {
             ToolCall::UseApp { app, .. } => app.clone(),
+            ToolCall::Browse { url, .. } => url.clone(),
             _ => screen::app_name(),
         };
         self.show_step(call.step_label(), app.clone());
         *asked += 1;
-        let mut out = if !self.controls(*asked) {
+        let web = matches!(call, ToolCall::Browse { .. })
+            || screen::on_web() && !matches!(call, ToolCall::UseApp { .. });
+        let mut out = if !web && !self.controls(*asked) {
             tools::permission_needed_output(DevicePerm::Control, DevicePerm::Control.subtitle())
         } else {
             let access = self.state.read().settings.access;
+            let resumed = (web && !matches!(call, ToolCall::Browse { .. }))
+                .then(|| screen::resume(work))
+                .flatten();
             let refused = match screen::check(call, access, outside, work) {
+                _ if resumed.is_some() => None,
                 Check::Go => None,
                 Check::Refuse(out) => Some(out),
                 Check::Ask(approval) => {
@@ -1027,7 +1098,7 @@ impl Worker {
                     (!self.allowed(Approval { id, ..approval })).then(tools::skipped)
                 }
             };
-            match refused {
+            match resumed.or(refused) {
                 Some(out) => out,
                 None => {
                     self.show_step(call.step_label(), app);

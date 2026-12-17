@@ -1,3 +1,4 @@
+mod browse;
 mod cards;
 mod chat;
 mod desktop;
@@ -145,6 +146,7 @@ pub struct App {
     pub follow: FollowUps,
     pub viewer: Option<viewer::Viewer>,
     pub pages: pages::Pages,
+    pub browser: browse::Browser,
     pub meter: crate::meter::Meter,
     system_dark: AtomicBool,
     bars: AtomicU8,
@@ -202,6 +204,7 @@ impl App {
             follow: FollowUps::default(),
             viewer: None,
             pages: pages::Pages::default(),
+            browser: browse::Browser::default(),
             meter: Default::default(),
             system_dark: AtomicBool::new(true),
             bars: AtomicU8::new(0),
@@ -232,6 +235,7 @@ impl App {
             app.refresh_disk();
             crate::update::tidy();
             crate::agent::prepare(&app.state);
+            crate::browse::listen(app.wake());
         }
         app
     }
@@ -486,6 +490,7 @@ impl App {
     }
 
     pub fn new_chat(&mut self, tx: &mut Tx) {
+        browse::close();
         self.follow.stop();
         self.chat.new_session(&self.state);
         self.checked.clear();
@@ -497,6 +502,7 @@ impl App {
     }
 
     pub fn open_session(&mut self, id: &str, tx: &mut Tx) {
+        browse::close();
         self.follow.stop();
         self.chat.open_session(id, &self.state);
         self.checked.clear();
@@ -750,6 +756,7 @@ impl App {
         }
         changed |= self.follow.changed();
         changed |= self.sync_pages(tx);
+        changed |= !self.frozen && self.browser.sync(tx);
         if !self.frozen && self.tab == Tab::Chat && self.state.read().settings.show_usage {
             if !MOBILE || self.chat.pending() {
                 self.meter.watch(self.chat.pending(), self.wake());
@@ -970,15 +977,31 @@ fn view(app: &App, cx: &mut Cx<App>) -> El {
     } else {
         0.0
     };
-    let content_w = width - left - right - nav_w;
+    let room_w = width - left - right - nav_w;
+    let browser = browse::place(
+        app,
+        room_w,
+        height - top - bottom,
+        wide || rail,
+        keyboard > 0.0,
+    );
+    let content_w = match browser {
+        browse::Place::Beside(taken) => room_w - taken,
+        _ => room_w,
+    };
+    let taken_h = match browser {
+        browse::Place::Above(taken) => taken,
+        browse::Place::Strip => browse::STRIP,
+        _ => 0.0,
+    };
     let typing = rail && keyboard > 0.0;
     let warning = app.state.read().storage_warning.clone();
-    let glass = !wide && !typing && warning.is_none();
+    let glass = !wide && !typing && warning.is_none() && taken_h == 0.0;
     let layout = Layout {
         wide,
         width: width - left - right,
         content_w,
-        height: height - top - bottom,
+        height: height - top - bottom - taken_h,
         touch: cx.touch_controls(),
         under_bar: if glass { TOP_BAR + top } else { 0.0 },
         over_dock: if !wide && !rail && keyboard <= 0.0 {
@@ -1018,6 +1041,34 @@ fn view(app: &App, cx: &mut Cx<App>) -> El {
                 ),
         );
     }
+    match browser {
+        browse::Place::Above(taken) => {
+            main = main
+                .child(
+                    col()
+                        .key("browser-above")
+                        .w_full()
+                        .h(taken - 1.0)
+                        .shrink()
+                        .child(browse::panel(app, &pal, content_w)),
+                )
+                .child(theme::divider(&pal));
+        }
+        browse::Place::Strip => {
+            main = main
+                .child(browse::strip(&pal).h(browse::STRIP - 1.0))
+                .child(theme::divider(&pal));
+        }
+        _ => {}
+    }
+    app.browser.arrange(
+        matches!(browser, browse::Place::Above(_) | browse::Place::Beside(_))
+            && !browse::covered(app),
+    );
+    let beside = match browser {
+        browse::Place::Beside(taken) => Some((taken, browse::panel(app, &pal, taken))),
+        _ => None,
+    };
     let body = col()
         .key(format!("page-{}", app.tab.title()))
         .w_full()
@@ -1060,7 +1111,7 @@ fn view(app: &App, cx: &mut Cx<App>) -> El {
     }
 
     let shell = if wide {
-        row()
+        let mut shell = row()
             .w_full()
             .h_full()
             .fill(pal.surface)
@@ -1091,16 +1142,52 @@ fn view(app: &App, cx: &mut Cx<App>) -> El {
                             .border(1.0, pal.border)
                             .child(main),
                     ),
-            )
+            );
+        if let Some((taken, panel)) = beside {
+            shell = shell.child(
+                col()
+                    .key("browser-beside")
+                    .w(taken)
+                    .h_full()
+                    .shrink()
+                    .pt(if bar > 0.0 { 0.0 } else { 8.0 })
+                    .pb(8.0)
+                    .pr(8.0)
+                    .child(
+                        col()
+                            .w_full()
+                            .h_full()
+                            .radius(22.0)
+                            .clip_rounded(22.0)
+                            .fill(pal.card)
+                            .border(1.0, pal.border)
+                            .child(panel),
+                    ),
+            );
+        }
+        shell
     } else if rail {
-        row()
+        let mut shell = row()
             .w_full()
             .h_full()
             .fill(pal.bg)
             .pl(left)
             .pr(right)
             .child(rail_bar(app, &pal).pt(top + 8.0))
-            .child(main.pb(bottom.max(keyboard)))
+            .child(main.pb(bottom.max(keyboard)));
+        if let Some((taken, panel)) = beside {
+            shell = shell.child(
+                col()
+                    .key("browser-beside")
+                    .w(taken)
+                    .h_full()
+                    .shrink()
+                    .pt(top)
+                    .pb(bottom)
+                    .child(panel),
+            );
+        }
+        shell
     } else {
         if keyboard > 0.0 {
             main = main.pb(keyboard);

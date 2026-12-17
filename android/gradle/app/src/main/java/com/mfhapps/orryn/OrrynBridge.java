@@ -138,6 +138,14 @@ public final class OrrynBridge {
                         args.getString("text"));
             case "screenPress":
                 return OrrynControlService.press(args.getString("id"), args.getString("key"));
+            case "webGo": return OrrynWeb.go(activity.get(), args.getString("url"), args.getString("guard"));
+            case "webRun": return OrrynWeb.run(args.getString("script"), args.getLong("wait"));
+            case "webBack": return OrrynWeb.back();
+            case "webReload": return OrrynWeb.reload();
+            case "webClose": return OrrynWeb.close();
+            case "webPlace":
+                return OrrynWeb.place(args.getBoolean("shown"), args.getDouble("x"),
+                        args.getDouble("y"), args.getDouble("width"), args.getDouble("height"));
             case "updateOffered": return OrrynUpdates.offered(app);
             case "updateAllowed":
                 return app.getPackageManager().canRequestPackageInstalls()

@@ -1,8 +1,9 @@
 pub mod access;
 pub mod agent;
 pub mod background;
+mod browse;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-pub mod browser;
+mod browser;
 pub mod chat;
 pub mod crypto;
 pub mod device;

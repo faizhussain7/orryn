@@ -415,6 +415,10 @@ pub enum ToolCall {
         perm: DevicePerm,
     },
     ListTools,
+    Browse {
+        url: String,
+        find: String,
+    },
     WebSearch {
         query: String,
     },
@@ -431,7 +435,11 @@ impl ToolCall {
     pub fn on_screen(&self) -> bool {
         matches!(
             self,
-            Self::UseApp { .. } | Self::Tap { .. } | Self::TypeText { .. } | Self::PressKey { .. }
+            Self::UseApp { .. }
+                | Self::Browse { .. }
+                | Self::Tap { .. }
+                | Self::TypeText { .. }
+                | Self::PressKey { .. }
         )
     }
 
@@ -513,6 +521,7 @@ impl ToolCall {
             Self::OpenFile { path } => format!("Opening \"{path}\"…"),
             Self::OpenApp { name } => format!("Opening {name}…"),
             Self::UseApp { .. }
+            | Self::Browse { .. }
             | Self::Tap { .. }
             | Self::TypeText { .. }
             | Self::PressKey { .. } => crate::screen::doing(self),
@@ -701,6 +710,7 @@ pub fn run_tool(call: &ToolCall, state: &SharedState) -> ToolOutput {
         ToolCall::RunCommand { .. }
         | ToolCall::WriteFile { .. }
         | ToolCall::UseApp { .. }
+        | ToolCall::Browse { .. }
         | ToolCall::Tap { .. }
         | ToolCall::TypeText { .. }
         | ToolCall::PressKey { .. } => {

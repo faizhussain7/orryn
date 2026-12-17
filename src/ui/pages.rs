@@ -386,12 +386,7 @@ fn toggle(set: &mut HashSet<String>, key: &str) {
 }
 
 fn frame(app: &App, page: &Page, title: &str, width: f32, height: f32) -> El {
-    let covered = app.menu.is_some()
-        || app.chat_menu.is_some()
-        || app.sheet.is_some()
-        || app.viewer.is_some()
-        || app.dropping
-        || app.splash.is_some();
+    let covered = super::browse::covered(app);
     let mut frame = el()
         .key(format!("{}-view", page.key))
         .w(width - 2.0)

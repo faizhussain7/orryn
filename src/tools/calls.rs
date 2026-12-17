@@ -528,8 +528,13 @@ fn parse_tool_value(val: &Value, seq: usize) -> Option<(crate::llm::ToolCallReco
         "use_app" => {
             let app = [arg_str("app"), arg_str("name")].concat();
             let task = arg_str("task");
+            let ours = ["browser", "web browser", "orryn browser", "orryn's browser"]
+                .contains(&app.to_lowercase().trim());
             (!app.is_empty()).then(|| {
-                if only_opens(&task, &app) {
+                if ours && !task.is_empty() {
+                    let link = task.split_whitespace().find_map(crate::browse::address);
+                    on_web(link.as_deref().unwrap_or(&task), task.clone())
+                } else if only_opens(&task, &app) {
                     ToolCall::OpenApp { name: app }
                 } else {
                     ToolCall::UseApp { app, task }
@@ -559,13 +564,16 @@ fn parse_tool_value(val: &Value, seq: usize) -> Option<(crate::llm::ToolCallReco
                 text: text.to_string(),
             })
         }
-        "web_search" | "search_web" => {
-            let query = arg_str("query");
-            (!query.is_empty()).then_some(ToolCall::WebSearch { query })
-        }
-        "read_page" | "open_page" | "fetch_page" => {
-            let url = arg_str("url");
-            (!url.is_empty()).then_some(ToolCall::ReadPage { url })
+        "browse" | "web" | "web_search" | "search_web" | "read_page" | "open_page"
+        | "fetch_page" | "open_url" | "open_website" => {
+            let target = ["target", "url", "link", "query", "search"]
+                .iter()
+                .map(|key| arg_str(key))
+                .find(|value| !value.is_empty());
+            let find = arg_str("find");
+            target
+                .or_else(|| (!find.is_empty()).then(|| find.clone()))
+                .map(|target| on_web(&target, find))
         }
         "find_pictures" | "find_images" | "image_search" => {
             let about = [arg_str("about"), arg_str("query")].concat();
@@ -606,6 +614,16 @@ fn parse_tool_value(val: &Value, seq: usize) -> Option<(crate::llm::ToolCallReco
         },
         tc,
     ))
+}
+
+fn on_web(target: &str, find: String) -> ToolCall {
+    match crate::browse::address(target) {
+        Some(url) if crate::browse::READY => ToolCall::Browse { url, find },
+        Some(url) => ToolCall::ReadPage { url },
+        None => ToolCall::WebSearch {
+            query: target.trim().to_string(),
+        },
+    }
 }
 
 fn only_opens(task: &str, app: &str) -> bool {
