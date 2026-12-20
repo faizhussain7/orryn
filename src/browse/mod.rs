@@ -264,6 +264,27 @@ pub fn site_in(prompt: &str) -> Option<String> {
     })
 }
 
+pub fn single_task(prompt: &str) -> bool {
+    let steps = prompt
+        .lines()
+        .filter(|line| {
+            let line = line.trim_start();
+            line.split_once(|c: char| !c.is_ascii_digit())
+                .is_some_and(|(number, rest)| {
+                    !number.is_empty() && (rest.starts_with('.') || rest.starts_with(')'))
+                })
+        })
+        .count();
+    let mut sites: Vec<String> = prompt
+        .split_whitespace()
+        .filter_map(address)
+        .map(|url| host_of(&url))
+        .collect();
+    sites.sort();
+    sites.dedup();
+    steps < 2 && sites.len() < 2 && prompt.split_whitespace().count() <= 45
+}
+
 pub fn search_for(query: &str) -> String {
     format!("{SEARCH}{}", crate::web::url_encode(query.trim()))
 }
@@ -345,7 +366,7 @@ pub fn press(key: &str) -> Result<Screen, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{address, host_of, named_in, search_for, searched, site_in};
+    use super::{address, host_of, named_in, search_for, searched, single_task, site_in};
 
     #[test]
     fn addresses_are_told_from_words() {
@@ -377,6 +398,15 @@ mod tests {
         let url = search_for("running shoes & socks");
         assert_eq!(searched(&url).as_deref(), Some("running shoes & socks"));
         assert_eq!(searched("https://wikipedia.org"), None);
+    }
+
+    #[test]
+    fn a_long_list_of_tasks_does_not_open_a_site_first() {
+        assert!(single_task("Open wikipedia.org and find the Eiffel Tower"));
+        let list =
+            "Do these:\n1. Make a page.\n2. Open wikipedia.org and read it.\n3. Open bbc.com";
+        assert!(!single_task(list));
+        assert!(!single_task("compare bbc.com and wikipedia.org news"));
     }
 
     #[test]

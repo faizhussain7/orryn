@@ -15,6 +15,7 @@ const TYPED: usize = 4_000;
 const TRIES: usize = 2;
 const REMEMBERED: usize = 8;
 const UPDATES: usize = 4;
+const MOST_SCROLLS: usize = 5;
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct App {
@@ -68,6 +69,7 @@ pub struct Work {
     last: String,
     shown: String,
     updates: usize,
+    scrolls: usize,
     sent: String,
     whole: String,
 }
@@ -719,7 +721,7 @@ fn report(work: &mut Work, screen: Screen, label: String, note: &str, ok: bool) 
         (
             listing.clone(),
             if web {
-                "If this answers the task, reply to the user with the facts and the page's link. If not, take the next step now: tap a link, type in a field, scroll, or browse somewhere else."
+                "If this answers the task, reply to the user with the facts and the page's link. If not, take the next step now: tap a link, type in a field, read an exact part with the browser tool's extract, scroll once or twice, or browse somewhere else. Do not keep scrolling."
             } else {
             "If this screen shows that the task is done, tell the user in one sentence. If not, take the next step now with these numbers."
             }
@@ -824,6 +826,20 @@ pub fn resume(work: &mut Work) -> Option<ToolOutput> {
 pub fn perform(call: &ToolCall, work: &mut Work) -> ToolOutput {
     let label = doing(call).trim_end_matches('…').to_string();
     work.moved = false;
+    match call {
+        ToolCall::PressKey { key } if key.starts_with("scroll") => {
+            work.scrolls += 1;
+            if work.scrolls > MOST_SCROLLS {
+                return failed(
+                    "You have scrolled several times already. Use the browser tool with extract to read an exact part of the page, or answer from what you have read.",
+                );
+            }
+        }
+        ToolCall::Browse { .. } | ToolCall::Tap { .. } | ToolCall::TypeText { .. } => {
+            work.scrolls = 0;
+        }
+        _ => {}
+    }
     if let ToolCall::UseApp { task, .. } = call {
         work.goal = task.clone();
     }
