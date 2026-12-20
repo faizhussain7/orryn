@@ -118,6 +118,19 @@ fn assistant(app: &App, pal: &Pal, kit: &Kit, settings: &AppSettings) -> El {
         .child(switch_line(
             pal,
             kit,
+            "Keep browser sign-ins",
+            "Orryn's browser stays signed in between visits. Turning it off deletes what it kept",
+            settings.keep_logins,
+            |s| {
+                s.keep_logins = !s.keep_logins;
+                if !s.keep_logins {
+                    crate::browse::wipe();
+                }
+            },
+        ))
+        .child(switch_line(
+            pal,
+            kit,
             "Rich replies",
             "Tables, charts, steps and checklists",
             settings.show_cards,
@@ -535,12 +548,13 @@ fn coffee(pal: &Pal) -> El {
         .child(line(
             pal,
             "PayPal",
-            format!("Copies {} and opens PayPal", support::EMAIL),
+            "Opens PayPal. You choose the amount",
             button(pal, "pay-paypal", "Open", Kind::Secondary).on_press(
                 |app: &mut App, tx: &mut Tx| {
-                    tx.copy(support::EMAIL.to_string());
-                    support::open_paypal();
-                    app.say("PayPal email copied", tx);
+                    if !support::open_paypal() {
+                        tx.copy(support::PAYPAL_LINK.to_string());
+                        app.say("Could not open PayPal. Link copied", tx);
+                    }
                 },
             ),
         ))

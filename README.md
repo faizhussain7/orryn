@@ -76,7 +76,7 @@ Attachments grew too: documents up to 60 MB, plus older Office files, RTF, EPUB,
 | **Where replies are made** | On your device, with llama.cpp |
 | **Chats and memories** | Encrypted with ChaCha20-Poly1305 |
 | **The key** | Protected by Android Keystore, macOS Keychain or Windows Credential Manager |
-| **The browser** | Orryn's own, with its tabs, bookmarks and history kept apart from your everyday browser |
+| **The browser** | Orryn's own, with its tabs, bookmarks and history kept apart from your everyday browser. The model can also use it: wait for a page, read exact parts, use tabs, take screenshots and download files you approve |
 | **What the model is told** | A short note about its tools and layouts, [public in the code](src/tools/registry.rs). With device tools, Web and Rich replies all off, there is no built-in system prompt. Saved memories and anything you attach or search for are added only when you use them |
 | **Limits** | No message cap and no plan. Your model and hardware set the pace, and one reply can take up to 24 steps |
 | **Downloaded models** | Checked against their published SHA-256 |
@@ -101,7 +101,7 @@ Encryption covers chats and memories. Settings, downloaded models and browsing d
 
 ## Replies that take shape
 
-Tables, code, diagrams and math are drawn as part of the reply. Ask for a calculator, game, chart or tool and the model writes a working page: live inside the chat on macOS and Windows. On Android the chat shows a picture of the finished page, and a tap opens it full screen. Ask for a change and the model can rewrite only that part. Pages cannot reach the internet, your files or your memories.
+Tables, code, diagrams and math are drawn as part of the reply. Ask for a calculator, game, chart or tool and the model writes a working page: live inside the chat on macOS and Windows. On Android the chat shows a picture of the finished page, and a tap opens it full screen. Ask for a change and the model can rewrite only that part. Pages keep their own data between visits and can read device facts such as battery or calendar through a short allowed list. They cannot reach the internet or your files.
 
 <table>
   <tr>
@@ -309,7 +309,7 @@ Orryn is free. If it helps you, you can support it:
 |---|---|
 | **UPI ID** | `faizhussain7@sbi` |
 | **UPI number** | `8688848217` |
-| **PayPal** | `mfaizhussain7@gmail.com` |
+| **PayPal** | [paypal.com/qrcodes/p2pqrc/CR7X8Q3Z78SU6](https://www.paypal.com/qrcodes/p2pqrc/CR7X8Q3Z78SU6) |
 
 The same details are in the app under **Settings > Buy me a coffee**.
 

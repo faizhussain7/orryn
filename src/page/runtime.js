@@ -21,13 +21,65 @@
       } });
     } catch {}
   }
+  const stored = new Map(Object.entries(__SAVED__));
+  let flushing = 0;
+  const flush = () => {
+    clearTimeout(flushing);
+    flushing = 0;
+    if (!draft) post('save', JSON.stringify(Object.fromEntries(stored)));
+  };
+  const name = key => String(key).slice(0, 80);
+  const waiting = new Map();
+  let asked = 0;
+  Object.defineProperty(window, '__orrynReply', { value: (id, ok, text) => {
+    const call = waiting.get(id);
+    if (!call) return;
+    waiting.delete(id);
+    clearTimeout(call.timer);
+    if (ok) call.resolve(String(text)); else call.reject(new Error(String(text)));
+  } });
   const orryn = {
     send(text) {
       if (navigator.userActivation && !navigator.userActivation.isActive) return false;
       post('send', String(text).slice(0, 2000));
       return true;
+    },
+    save(key, value) {
+      let text;
+      try { text = JSON.stringify(value); } catch { return false; }
+      if (text === undefined) return false;
+      const next = new Map(stored).set(name(key), text);
+      if (JSON.stringify(Object.fromEntries(next)).length > 60000) return false;
+      stored.set(name(key), text);
+      if (!flushing) flushing = setTimeout(flush, 300);
+      return true;
+    },
+    load(key, fallback) {
+      const text = stored.get(name(key));
+      if (text === undefined) return fallback;
+      try { return JSON.parse(text); } catch { return fallback; }
+    },
+    tool(tool, args) {
+      return new Promise((resolve, reject) => {
+        if (draft) return reject(new Error('Tools are not available while the page is being written'));
+        if (asked >= 20) return reject(new Error('This page has used all its tool calls'));
+        if (waiting.size >= 3) return reject(new Error('Wait for the other tool calls to finish'));
+        const id = ++asked;
+        const timer = setTimeout(() => {
+          if (waiting.delete(id)) reject(new Error('The tool took too long'));
+        }, 45000);
+        waiting.set(id, { resolve, reject, timer });
+        post('tool', JSON.stringify({ id, tool: String(tool).slice(0, 40), args: args ?? {} }));
+      });
+    },
+    remove(key) {
+      if (!stored.delete(name(key))) return false;
+      if (!flushing) flushing = setTimeout(flush, 300);
+      return true;
     }
   };
+  addEventListener('pagehide', () => { if (flushing) flush(); });
+  addEventListener('visibilitychange', () => { if (flushing && document.hidden) flush(); });
   if (draft) orryn.draft = html => { if (document.body) document.body.innerHTML = html; };
   Object.defineProperty(window, 'orryn', { value: Object.freeze(orryn) });
 

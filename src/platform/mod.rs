@@ -150,6 +150,14 @@ pub mod pages {
     }
 
     #[cfg(target_os = "android")]
+    pub fn reply(script: &str) {
+        let _ = super::call::<bool>("replyPage", super::json!({ "script": script }));
+    }
+
+    #[cfg(not(target_os = "android"))]
+    pub fn reply(_: &str) {}
+
+    #[cfg(target_os = "android")]
     pub fn events() -> Vec<(String, String)> {
         let mut events = super::android::heard();
         events.extend(super::android::said());

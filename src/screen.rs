@@ -47,6 +47,8 @@ pub struct Screen {
     pub missing: bool,
     #[serde(default)]
     pub at: u32,
+    #[serde(default)]
+    pub challenge: bool,
 }
 
 impl Screen {
@@ -132,6 +134,9 @@ pub fn doing(call: &ToolCall) -> String {
         ToolCall::TypeText { text, enter, .. } => {
             let then = if *enter { " and pressing Enter" } else { "" };
             format!("Typing “{}”{then} in {}…", short(text, 40), app_name())
+        }
+        ToolCall::Browser { action, .. } => {
+            format!("Using the browser: {}…", action.replace('_', " "))
         }
         ToolCall::PressKey { key } => match key.as_str() {
             "back" => format!("Going back in {}…", app_name()),
@@ -409,6 +414,7 @@ pub fn check(call: &ToolCall, access: Access, outside: bool, work: &Work) -> Che
         && let Some(kind) = blocked(&browse::host_of(&screen.url), "")
             .filter(|kind| kind.starts_with("bank") || kind.starts_with("password"))
         && !matches!(call, ToolCall::PressKey { key } if key != "enter")
+        && !matches!(call, ToolCall::Browser { action, .. } if browse::reads_only(action))
     {
         return refuse(format!(
             "Orryn reads but does not press or type in {kind}. The user has to do that."
@@ -474,6 +480,43 @@ pub fn check(call: &ToolCall, access: Access, outside: bool, work: &Work) -> Che
             Some(_) => Check::Go,
             None => missing(),
         },
+        ToolCall::Browser { .. } if !web => {
+            refuse("This works only on a page open in the browser. Use browse first.")
+        }
+        ToolCall::Browser {
+            action,
+            text,
+            item: number,
+            ..
+        } => {
+            if !browse::ACTIONS.contains(&action.as_str()) {
+                refuse("Unknown browser action.")
+            } else if matches!(
+                action.as_str(),
+                "select" | "check" | "hover" | "drag" | "upload" | "download"
+            ) && item(*number).is_none()
+            {
+                missing()
+            } else if matches!(action.as_str(), "select" | "check")
+                && item(*number).is_some_and(|field| field.kind == "password")
+            {
+                refuse("Orryn does not use password fields. The user has to do that.")
+            } else if browse::asks_first(action) {
+                ask(if action == "upload" {
+                    format!("Attach the file {} to this page", short(text, 200))
+                } else if action == "download" {
+                    let name = item(*number).map_or_else(String::new, |item| called(&item));
+                    format!(
+                        "Download {name} from {} to your Downloads/Orryn folder",
+                        screen.name
+                    )
+                } else {
+                    format!("Run this script on {}:\n{}", screen.name, short(text, 400))
+                })
+            } else {
+                Check::Go
+            }
+        }
         ToolCall::PressKey { key }
             if key == "enter" && (access != Access::Run || written(&screen)) =>
         {
@@ -664,6 +707,9 @@ fn report(work: &mut Work, screen: Screen, label: String, note: &str, ok: bool) 
             ));
             if screen.missing {
                 head.push("The words to find are not on this page.".into());
+            }
+            if screen.challenge {
+                head.push("This page asks for a human check, such as a CAPTCHA. Do not try to get past it. Tell the user to complete it in the browser window, then go on.".into());
             }
         }
         head.push(format!(
@@ -870,10 +916,38 @@ pub fn perform(call: &ToolCall, work: &mut Work) -> ToolOutput {
             })
         }
         ToolCall::PressKey { key } => press(&current, key),
+        ToolCall::Browser {
+            action,
+            item,
+            to,
+            text,
+            selector,
+            seconds,
+        } if web => browse::extra(&browse::Request {
+            action,
+            item: *item,
+            to: *to,
+            text,
+            selector,
+            seconds: *seconds,
+        })
+        .map(|(screen, said)| {
+            note = said;
+            screen
+        }),
         _ => Err("Nothing was done.".into()),
     };
     match outcome {
-        Ok(screen) => report(work, screen, label, &note, true),
+        Ok(screen) => {
+            let mut output = report(work, screen, label, &note, true);
+            if let Some(picture) = browse::take_shot() {
+                output.ui_blocks.push(crate::genui::UiBlock::Gallery {
+                    title: "Screenshot".into(),
+                    items: vec![picture],
+                });
+            }
+            output
+        }
         Err(problem) => match if web { browse::look() } else { screens::look() } {
             Ok(screen) if !matches!(call, ToolCall::UseApp { .. } | ToolCall::Browse { .. }) => {
                 let label = format!("That step did not work: {}", problem.trim_end_matches('.'));

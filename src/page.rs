@@ -1,4 +1,4 @@
-pub const GUIDE: &str = "Answer with one complete HTML page in a ```html block, with all CSS and JavaScript written inside it. Nothing can load from the internet. The CSS variables --bg --surface --text --muted --accent --border match the app. window.orryn.send(text) sends a message to this chat. Ready classes you can use: card, stack, row, grid, badge, primary for the main button, muted, big for a large number, and bar with a child whose width is the share. Give it a title, start with the style, then the layout, then the script. Make it whole: every control works, it fits a phone and a wide window, and it shows something helpful when empty, when finished and when the input is wrong.";
+pub const GUIDE: &str = "Answer with one complete HTML page in a ```html block, with all CSS and JavaScript written inside it. Nothing can load from the internet. The CSS variables --bg --surface --text --muted --accent --border match the app. window.orryn.send(text) sends a message to this chat. Ready classes you can use: card, stack, row, grid, badge, primary for the main button, muted, big for a large number, bar with a child whose width is the share, field around a span label and an input, chip and seg (add on to the chosen one) for choices, list with li rows, kpi for a number with a label, empty for an empty state, error for a message under a field, scroll around a wide table, and input.switch for a toggle. A dialog, details with summary, progress and meter are already styled. window.orryn.save(key, value), window.orryn.load(key, fallback) and window.orryn.remove(key) keep small data between visits, so use them for anything the user would want back, such as a list, a score or a setting. await window.orryn.tool(name, args) reads from the device and returns text: \"device_status\" for battery, storage and network, \"calendar\" with {days}, \"contacts\" with {query}, \"location\" and \"memories\". It can fail, so catch the error and show it. Give it a title, start with the style, then the layout, then the script. Make it whole: every control works, it fits a phone and a wide window, and it shows something helpful when empty, when finished and when the input is wrong.";
 
 pub const CHANGE: &str = "Change the page you wrote last. Say in one short sentence what you changed, then give only the parts that change in one ```edit block. Each part is written like this:
 <<<<<<< FIND
@@ -267,7 +267,19 @@ pub fn mended(html: &str) -> String {
     html
 }
 
-pub fn document(html: &str, dark: bool, draft: bool) -> String {
+fn escaped(saved: &str) -> String {
+    let object = serde_json::from_str::<serde_json::Value>(saved)
+        .ok()
+        .filter(serde_json::Value::is_object)
+        .unwrap_or_else(|| serde_json::json!({}));
+    object
+        .to_string()
+        .replace('<', "\\u003c")
+        .replace('\u{2028}', "\\u2028")
+        .replace('\u{2029}', "\\u2029")
+}
+
+pub fn document(html: &str, dark: bool, draft: bool, saved: &str) -> String {
     let html = &mended(html);
     let theme = draft || themed(html);
     let (scheme, colors) = match theme && dark {
@@ -291,7 +303,8 @@ pub fn document(html: &str, dark: bool, draft: bool) -> String {
     let lines = head.matches('\n').count();
     head = head
         .replace("__DRAFT__", if draft { "true" } else { "false" })
-        .replace("__OFFSET__", &lines.to_string());
+        .replace("__OFFSET__", &lines.to_string())
+        .replace("__SAVED__", &escaped(saved));
     head.push_str(html);
     head
 }
@@ -354,9 +367,9 @@ mod tests {
 
     #[test]
     fn a_page_keeps_its_own_colours_and_never_loses_the_policy() {
-        let own = document("<style>body{background:#fff}</style>", true, false);
+        let own = document("<style>body{background:#fff}</style>", true, false, "{}");
         assert!(own.contains("color-scheme: light"));
-        let plain = document("<body><p>hi</p></body>", true, false);
+        let plain = document("<body><p>hi</p></body>", true, false, "{}");
         assert!(plain.contains("color-scheme: dark"));
         assert!(plain.find(POLICY) < plain.find("<p>hi"));
         assert!(!plain.contains("__OFFSET__"));

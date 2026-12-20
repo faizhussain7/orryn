@@ -18,8 +18,22 @@ public final class PageActivity extends Activity {
     private static volatile String html;
     private static volatile String policy = "";
     private static volatile boolean dark;
+    private static volatile PageActivity current;
 
     private WebView web;
+
+    static boolean reply(String script) {
+        PageActivity page = current;
+        if (page == null) {
+            return false;
+        }
+        page.runOnUiThread(() -> {
+            if (page.web != null) {
+                page.web.evaluateJavascript(script, null);
+            }
+        });
+        return true;
+    }
 
     static void prepare(String name, String document, String rules, boolean night) {
         title = name;
@@ -71,6 +85,7 @@ public final class PageActivity extends Activity {
                     | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
             bars.setSystemBarsAppearance(dark ? 0 : light, light);
         }
+        current = this;
         web.loadUrl(PageWeb.HOME);
     }
 
@@ -78,7 +93,7 @@ public final class PageActivity extends Activity {
         return PageWeb.create(this, html, policy, paper, new PageWeb.Listener() {
             @Override
             public void said(String kind, String message) {
-                if (kind.equals("send") || kind.equals("error")) {
+                if (kind.equals("send") || kind.equals("error") || kind.equals("save") || kind.equals("tool")) {
                     OrrynBridge.nativePage(message);
                 }
                 if (kind.equals("send")) {
@@ -107,6 +122,9 @@ public final class PageActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        if (current == this) {
+            current = null;
+        }
         if (web != null) {
             web.destroy();
             web = null;

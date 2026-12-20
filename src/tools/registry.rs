@@ -100,13 +100,18 @@ pub(super) const TOOLS: &[ToolSpec] = &[
     ),
     tool("save_memory", None, "Remember a fact about the user"),
     tool(
+        "browser",
+        None,
+        "More controls for the page open in Orryn's browser, after browse. wait for text or an element to appear, extract exact parts of the page (links with addresses, a table, a list, headings, one section or an element by selector), select a choice, check or uncheck a box, hover, drag, work with tabs (tab_open, tab_switch, tab_close, tab_list), read the page's console messages and network requests, read cookie and storage names (never their values) with storage, take a screenshot that is shown to the user, wait_idle until the page stops loading, wait_url until the address changes, download a file by its item number into Downloads/Orryn, run a short script, or upload a file the user names. If the page shows a human check such as a CAPTCHA, the user has to complete it in the browser. Never try to get past it",
+    ),
+    tool(
         "browse",
         None,
         "Orryn's own browser, shown to the user. Give words to search the web in it, or a site or link to open. The page comes back as text and a numbered list that tap, type_text and press_key work on, so you can search inside a site, follow links, fill fields and scroll. Set pictures to show that many pictures of the target in the chat instead, whenever seeing it would help the user. Not for the user's own files, apps or device",
     ),
 ];
 
-pub(super) const ONLINE: &[&str] = &["browse"];
+pub(super) const ONLINE: &[&str] = &["browse", "browser"];
 
 const STEPS: &[&str] = &["tap", "type_text", "press_key"];
 
@@ -139,8 +144,15 @@ card "Title"
   check "Task"
   link "Name" https://address
   button "Label" > message to send next
+  facts "Trip"
+    Where: Paris
+  plan 1
+    Book flights
+    Pack
+  each item "Rice | 2; Beans | 5"
+    stat "{item_1}" "{item_2}"
 ```
-Combine them freely, pick only what suits the answer, and fill them with real values. You are not limited to these. When a picture of your own would explain it better, such as an illustration, a map of an idea, an animation or a chart of another kind, or when the user needs something interactive, such as a game, calculator or small app, design it yourself as one complete ```html page with its CSS, SVG and JavaScript inside and nothing loaded from the internet."#;
+each repeats the lines indented under it once per item, items separated by ; and fields by |, read as {item}, {item_1}, {item_2}, {i} and {n}; do not put inputs or sliders inside it. Combine them freely, pick only what suits the answer, and fill them with real values. You are not limited to these. When a picture of your own would explain it better, such as an illustration, a map of an idea, an animation or a chart of another kind, or when the user needs something interactive, such as a game, calculator or small app, design it yourself as one complete ```html page with its CSS, SVG and JavaScript inside and nothing loaded from the internet."#;
 
 pub fn guide(device: bool, web: bool, shapes: bool) -> String {
     let mut guide = format!("You run in Orryn on the user's {DEVICE}.");
@@ -148,7 +160,7 @@ pub fn guide(device: bool, web: bool, shapes: bool) -> String {
         guide.push_str(" Your tools reach their files, apps and device. When a request needs them, call a tool instead of saying you cannot, even if an earlier reply said so. For bigger tasks, take one step, look at the result, then take the next, until the task is done. When a task needs three or more steps, show them first with plan, then each time one is finished call plan again with the new number together with your next step. To do something inside any app, call use_app once with its name and the task, then go on from the screen it returns with tap, type_text and press_key. Each of them returns the new screen, so never open the app again. Pick the person or thing if it is already listed, or else find it with the app's own search field. If no name matches what the user said, tell them instead of picking someone else. Typed text is not sent until you press Enter or the send button. Do not plan again at each step: look at the newest screen, take the next step, and stop as soon as the screen shows the result. If a step fails, read the error and try a different one. Orryn asks the user for permission by itself when it is needed, so never ask whether to go ahead with something they already requested. Just do it.");
     }
     if web {
-        guide.push_str(" Answer from what you know when you can, and use browse only when the question needs the web. Search first when you do not know the site. When the sources do not settle it, or the user names a site or wants something done there, open the page and explore it step by step until you have the answer. Try another page if one does not help.");
+        guide.push_str(" Answer from what you know when you can, and use browse only when the question needs the web. Search first when you do not know the site. When the sources do not settle it, or the user names a site or wants something done there, open the page and explore it step by step until you have the answer. Try another page if one does not help. The browser tool gives more control on an open page: wait for text to appear, read exact links, tables or sections, use tabs, tick boxes, and read the page's console and network. If a page shows a human check such as a CAPTCHA or a block, tell the user to complete it in the browser window and never try to get past it.");
     }
     if device || web {
         guide.push_str(" The user does not see tool results, so answer from them in your own words and keep to what was asked. Never invent results, and never say that something was opened, downloaded, installed or changed unless a tool result shows it. The browser cannot download files.");
@@ -422,6 +434,17 @@ pub(super) fn tool_parameters_schema(name: &str) -> Value {
             serde_json::json!({ "key": { "type": "string", "enum": crate::screen::KEYS } }),
             vec!["key"],
         ),
+        "browser" => (
+            serde_json::json!({
+                "action": { "type": "string", "enum": crate::browse::ACTIONS },
+                "item": { "type": "integer", "description": "Number from the screen: the field, box or choice to use, the item to drag, or the tab number" },
+                "to": { "type": "integer", "description": "For drag: the number of the item to drop on" },
+                "text": text("wait: text to wait for. extract: links, table, list, headings, text or section:Heading name. select: the choice. check: off to untick. tab_open: the address. run_script: the code, which must return its result. upload: the file path"),
+                "selector": text("Optional CSS selector for wait or extract"),
+                "seconds": { "type": "integer", "description": "For wait: most seconds to wait, up to 20" },
+            }),
+            vec!["action"],
+        ),
         "open_maps" => (
             serde_json::json!({ "query": text("Place or address") }),
             vec!["query"],
@@ -465,7 +488,7 @@ pub(super) const HAS_PEOPLE: bool = ON_PHONE || cfg!(target_os = "macos");
 pub(super) fn offered_here(name: &str) -> bool {
     match name {
         "find_contacts" | "list_events" | "add_event" => HAS_PEOPLE,
-        "use_app" | "tap" | "type_text" | "press_key" => HAS_SCREENS,
+        "use_app" | "tap" | "type_text" | "press_key" | "browser" => HAS_SCREENS,
         "open_file" | "run_command" | "open_app" | "show_notification" => ON_PHONE || ON_COMPUTER,
         _ => true,
     }
@@ -481,7 +504,8 @@ pub(super) fn works_here(call: &ToolCall) -> bool {
         | ToolCall::Browse { .. }
         | ToolCall::Tap { .. }
         | ToolCall::TypeText { .. }
-        | ToolCall::PressKey { .. } => HAS_SCREENS,
+        | ToolCall::PressKey { .. }
+        | ToolCall::Browser { .. } => HAS_SCREENS,
         ToolCall::OpenFile { .. }
         | ToolCall::RunCommand { .. }
         | ToolCall::OpenApp { .. }

@@ -5,6 +5,8 @@ pub mod host;
 #[path = "phone.rs"]
 pub mod host;
 
+mod more;
+
 use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
@@ -22,6 +24,16 @@ pub mod host {
     }
 
     pub fn run(_: &str, _: Duration) -> Result<String, String> {
+        Err("There is no built-in browser on this device".into())
+    }
+
+    pub fn wipe() {}
+
+    pub fn shot() -> Result<Vec<u8>, String> {
+        Err("There is no built-in browser on this device".into())
+    }
+
+    pub fn download(_: &str) -> Result<String, String> {
         Err("There is no built-in browser on this device".into())
     }
 }
@@ -285,6 +297,14 @@ pub fn open(url: &str, find: &str) -> Result<Screen, String> {
         return Err("The page did not load".into());
     }
     read("open", find)
+}
+
+pub use more::{ACTIONS, Request, asks_first, reads_only, run as extra, take_shot};
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+pub use more::{downloaded, downloading};
+
+pub fn wipe() {
+    host::wipe();
 }
 
 pub fn look() -> Result<Screen, String> {

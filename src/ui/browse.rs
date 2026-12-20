@@ -264,6 +264,38 @@ mod desk {
         size: [f32; 2],
     }
 
+    #[cfg(target_os = "macos")]
+    fn snapshot(web: &WebView, reply: std::sync::mpsc::Sender<Vec<u8>>) {
+        use block2::RcBlock;
+        use objc2_app_kit::{NSBitmapImageFileType, NSBitmapImageRep, NSImage};
+        use objc2_foundation::{NSDictionary, NSError};
+        use wry::WebViewExtMacOS;
+
+        let view = web.webview();
+        let block = RcBlock::new(move |image: *mut NSImage, _: *mut NSError| {
+            let png = unsafe { image.as_ref() }
+                .and_then(|image| {
+                    let tiff = image.TIFFRepresentation()?;
+                    let rep = NSBitmapImageRep::imageRepWithData(&tiff)?;
+                    let data = unsafe {
+                        rep.representationUsingType_properties(
+                            NSBitmapImageFileType::PNG,
+                            &NSDictionary::new(),
+                        )
+                    }?;
+                    Some(data.to_vec())
+                })
+                .unwrap_or_default();
+            let _ = reply.send(png);
+        });
+        unsafe { view.takeSnapshotWithConfiguration_completionHandler(None, &block) };
+    }
+
+    #[cfg(target_os = "windows")]
+    fn snapshot(_: &WebView, reply: std::sync::mpsc::Sender<Vec<u8>>) {
+        let _ = reply.send(Vec::new());
+    }
+
     fn bounds([width, height]: [f32; 2]) -> Rect {
         Rect {
             position: LogicalPosition::new(0.0, 0.0).into(),
@@ -315,6 +347,17 @@ mod desk {
                         }
                     }
                     Order::Close => self.web = None,
+                    Order::Wipe => {
+                        self.web = None;
+                        self.context = None;
+                        let _ = std::fs::remove_dir_all(crate::paths::data_dir().join("explore"));
+                    }
+                    Order::Shot(reply) => match &self.web {
+                        Some(web) => snapshot(web, reply),
+                        None => {
+                            let _ = reply.send(Vec::new());
+                        }
+                    },
                 }
             }
         }
@@ -324,14 +367,15 @@ mod desk {
                 WebContext::new(Some(crate::paths::data_dir().join("explore")))
             });
             let mut view = WebViewBuilder::new_with_web_context(context)
-                .with_incognito(true)
+                .with_incognito(!crate::state::shared_state().read().settings.keep_logins)
                 .with_bounds(bounds(self.size))
                 .with_focused(false)
                 .with_accept_first_mouse(true)
                 .with_initialization_script_for_main_only(include_str!("../browse/guard.js"), false)
                 .with_permission_handler(|_| PermissionResponse::Deny)
                 .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
-                .with_download_started_handler(|_, _| false)
+                .with_download_started_handler(|url, path| crate::browse::downloading(&url, path))
+                .with_download_completed_handler(|_, path, ok| crate::browse::downloaded(path, ok))
                 .with_navigation_handler(|url| {
                     url.starts_with("about:") || crate::reader::is_public(&url)
                 });

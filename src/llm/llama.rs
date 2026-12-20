@@ -298,9 +298,13 @@ fn ensure_runtime<'a>(
         Some(rt) => rt.path != path || rt.ctx.is_none(),
         None => true,
     };
+    if !need_load {
+        super::warm::hint(path);
+    }
     if need_load {
         *guard = None;
         let be = backend()?;
+        super::warm::read_through(path);
         let boxed = Box::new(super::load::open(be, path)?);
         let model_ptr = Box::into_raw(boxed);
         let model_ref: &'static LlamaModel = unsafe { &*model_ptr };
