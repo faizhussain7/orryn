@@ -610,6 +610,19 @@ fn parse_tool_value(val: &Value, seq: usize) -> Option<Read> {
             },
             enter: arg_yes("enter"),
         }),
+        "browser" if crate::browse::READY => {
+            let action = arg_str("action").to_ascii_lowercase();
+            crate::browse::ACTIONS
+                .contains(&action.as_str())
+                .then(|| ToolCall::Browser {
+                    action,
+                    item: arg_i64("item", 0).max(0) as usize,
+                    to: arg_i64("to", 0).max(0) as usize,
+                    text: arg_str("text"),
+                    selector: arg_str("selector"),
+                    seconds: arg_i64("seconds", 8).max(1) as u64,
+                })
+        }
         "press_key" => Some(ToolCall::PressKey {
             key: arg_str("key").to_ascii_lowercase(),
         }),

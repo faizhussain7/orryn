@@ -7,7 +7,11 @@ use crate::platform::web;
 pub fn go(url: &str) -> Result<(), String> {
     web(
         "webGo",
-        json!({ "url": url, "guard": include_str!("guard.js") }),
+        json!({
+            "url": url,
+            "guard": include_str!("guard.js"),
+            "keep": crate::state::shared_state().read().settings.keep_logins,
+        }),
     )
     .map(|_| ())
 }
@@ -37,4 +41,22 @@ pub fn place(rect: Option<[f32; 4]>) {
         "webPlace",
         json!({ "shown": rect.is_some(), "x": x, "y": y, "width": width, "height": height }),
     );
+}
+
+pub fn wipe() {
+    let _ = web("webWipe", json!({}));
+}
+
+pub fn shot() -> Result<Vec<u8>, String> {
+    let path = web("webShot", json!({}))?;
+    let bytes = std::fs::read(path.trim_matches('"')).map_err(|e| e.to_string())?;
+    if bytes.is_empty() {
+        Err("A screenshot could not be taken".into())
+    } else {
+        Ok(bytes)
+    }
+}
+
+pub fn download(op: &str) -> Result<String, String> {
+    web("webDownload", json!({ "op": op }))
 }

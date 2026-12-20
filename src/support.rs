@@ -5,7 +5,7 @@ pub const UPI_ID: &str = "faizhussain7@sbi";
 pub const UPI_NUMBER: &str = "8688848217";
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
-const PAYPAL: &str = "https://www.paypal.com/myaccount/transfer/homepage";
+pub const PAYPAL_LINK: &str = "https://www.paypal.com/qrcodes/p2pqrc/CR7X8Q3Z78SU6";
 const ISSUES: &str = "https://github.com/faizhussain7/orryn/issues";
 
 fn platform() -> &'static str {
@@ -49,7 +49,7 @@ pub fn pay_with_upi() -> bool {
 }
 
 pub fn open_paypal() -> bool {
-    open(PAYPAL)
+    open(PAYPAL_LINK)
 }
 
 #[cfg(any(target_os = "android", target_os = "ios"))]

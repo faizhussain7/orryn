@@ -118,6 +118,7 @@ public final class OrrynBridge {
                 PageActivity.prepare(args.getString("title"), args.getString("html"),
                         args.getString("policy"), args.getBoolean("dark"));
                 return start(new Intent(app, PageActivity.class));
+            case "replyPage": return PageActivity.reply(args.getString("script"));
             case "previewPage":
                 return OrrynPreview.show(activity.get(), args.getString("key"), args.getString("html"),
                         args.getString("policy"), args.getBoolean("dark"));
@@ -145,7 +146,10 @@ public final class OrrynBridge {
                         args.getString("text"));
             case "screenPress":
                 return OrrynControlService.press(args.getString("id"), args.getString("key"));
-            case "webGo": return OrrynWeb.go(activity.get(), args.getString("url"), args.getString("guard"));
+            case "webGo": return OrrynWeb.go(activity.get(), args.getString("url"), args.getString("guard"), args.optBoolean("keep"));
+            case "webShot": return OrrynWeb.shot();
+            case "webDownload": return OrrynWeb.download(args.getString("op"));
+            case "webWipe": return OrrynWeb.wipe();
             case "webRun": return OrrynWeb.run(args.getString("script"), args.getLong("wait"));
             case "webBack": return OrrynWeb.back();
             case "webReload": return OrrynWeb.reload();

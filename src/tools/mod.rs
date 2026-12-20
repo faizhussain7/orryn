@@ -402,6 +402,14 @@ pub enum ToolCall {
     PressKey {
         key: String,
     },
+    Browser {
+        action: String,
+        item: usize,
+        to: usize,
+        text: String,
+        selector: String,
+        seconds: u64,
+    },
     RunCommand {
         command: String,
     },
@@ -447,6 +455,7 @@ impl ToolCall {
                 | Self::Tap { .. }
                 | Self::TypeText { .. }
                 | Self::PressKey { .. }
+                | Self::Browser { .. }
         )
     }
 
@@ -535,7 +544,8 @@ impl ToolCall {
             | Self::Browse { .. }
             | Self::Tap { .. }
             | Self::TypeText { .. }
-            | Self::PressKey { .. } => crate::screen::doing(self),
+            | Self::PressKey { .. }
+            | Self::Browser { .. } => crate::screen::doing(self),
             Self::RunCommand { .. } => "Using the terminal…".into(),
             Self::WriteFile { path, .. } => format!("Writing \"{path}\"…"),
             Self::Plan { .. } => "Planning…".into(),
@@ -646,6 +656,26 @@ pub fn parse_slash_tool(prompt: &str) -> Option<ToolCall> {
     None
 }
 
+pub fn page_tool(name: &str, args: &serde_json::Value) -> Option<ToolCall> {
+    Some(match name {
+        "device_status" => ToolCall::DeviceStatus,
+        "calendar" => ToolCall::ListCalendar {
+            days: args["days"].as_i64().unwrap_or(7).clamp(1, 60),
+        },
+        "contacts" => ToolCall::SearchContacts {
+            query: args["query"]
+                .as_str()?
+                .trim()
+                .chars()
+                .take(80)
+                .collect::<String>(),
+        },
+        "location" => ToolCall::GetLocation,
+        "memories" => ToolCall::ListMemories,
+        _ => return None,
+    })
+}
+
 pub fn run_model_tool(call: &ToolCall, state: &SharedState) -> ToolOutput {
     match call {
         ToolCall::SaveMemory { fact } => propose_memory(fact.trim()),
@@ -726,7 +756,8 @@ pub fn run_tool(call: &ToolCall, state: &SharedState) -> ToolOutput {
         | ToolCall::Browse { .. }
         | ToolCall::Tap { .. }
         | ToolCall::TypeText { .. }
-        | ToolCall::PressKey { .. } => {
+        | ToolCall::PressKey { .. }
+        | ToolCall::Browser { .. } => {
             plain_output("Needs your OK", false, "Nothing was done.".into())
         }
         ToolCall::SaveMemory { fact } => run_save_memory(fact, state),

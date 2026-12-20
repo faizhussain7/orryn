@@ -2,7 +2,14 @@ package com.mfhapps.orryn;
 
 import android.annotation.SuppressLint;
 import android.app.Activity;
+import android.app.DownloadManager;
 import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.os.Environment;
+import android.webkit.URLUtil;
+import org.json.JSONObject;
+import java.io.File;
+import java.io.FileOutputStream;
 import android.graphics.Color;
 import android.net.Uri;
 import android.os.Handler;
@@ -35,6 +42,10 @@ final class OrrynWeb {
     private static boolean fresh = true;
     private static boolean shown;
     private static float[] frame = {0, 0, 0, 0};
+    private static boolean keep;
+    private static volatile long armedUntil;
+    private static volatile long downloadId = -1;
+    private static volatile String downloadName = "";
 
     private OrrynWeb() {}
 
@@ -66,9 +77,10 @@ final class OrrynWeb {
         return reply.get();
     }
 
-    static String go(Activity activity, String url, String rules) throws Exception {
+    static String go(Activity activity, String url, String rules, boolean keepLogins) throws Exception {
         return onMain(() -> {
             guard = rules;
+            keep = keepLogins;
             if (web == null) {
                 if (activity == null || activity.isFinishing()) {
                     throw new IllegalStateException("Open Orryn to use its browser");
@@ -97,6 +109,70 @@ final class OrrynWeb {
             throw new IllegalStateException("The page did not answer");
         }
         return reply.get();
+    }
+
+    static String shot() throws Exception {
+        return onMain(() -> {
+            if (web == null || web.getWidth() <= 0 || web.getHeight() <= 0) {
+                throw new IllegalStateException("The browser is closed");
+            }
+            int width = web.getWidth();
+            int height = web.getHeight();
+            Bitmap bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+            web.draw(new Canvas(bitmap));
+            int most = 1080;
+            if (width > most) {
+                bitmap = Bitmap.createScaledBitmap(bitmap, most, Math.round(height * (most / (float) width)), true);
+            }
+            File file = new File(web.getContext().getCacheDir(), "orryn-shot.jpg");
+            try (FileOutputStream out = new FileOutputStream(file)) {
+                bitmap.compress(Bitmap.CompressFormat.JPEG, 82, out);
+            }
+            return file.getAbsolutePath();
+        });
+    }
+
+    static String download(String op) throws Exception {
+        if (op.equals("arm")) {
+            armedUntil = System.currentTimeMillis() + 60000;
+            downloadId = -1;
+            downloadName = "";
+            return "";
+        }
+        JSONObject state = new JSONObject();
+        if (downloadId == -2) {
+            return state.put("state", "failed").toString();
+        }
+        if (downloadId < 0) {
+            return state.put("state", "none").toString();
+        }
+        DownloadManager manager = (DownloadManager) web.getContext().getSystemService(Activity.DOWNLOAD_SERVICE);
+        try (android.database.Cursor cursor = manager.query(new DownloadManager.Query().setFilterById(downloadId))) {
+            if (cursor == null || !cursor.moveToFirst()) {
+                return state.put("state", "failed").toString();
+            }
+            int status = cursor.getInt(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS));
+            if (status == DownloadManager.STATUS_SUCCESSFUL) {
+                File path = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+                        "Orryn/" + downloadName);
+                return state.put("state", "done").put("path", path.getAbsolutePath()).toString();
+            }
+            if (status == DownloadManager.STATUS_FAILED) {
+                return state.put("state", "failed").toString();
+            }
+        }
+        return state.put("state", "running").toString();
+    }
+
+    static String wipe() {
+        MAIN.post(() -> {
+            CookieManager.getInstance().removeAllCookies(null);
+            WebStorage.getInstance().deleteAllData();
+            if (web != null) {
+                web.clearCache(true);
+            }
+        });
+        return "";
     }
 
     static String back() {
@@ -212,9 +288,11 @@ final class OrrynWeb {
         CookieManager cookies = CookieManager.getInstance();
         if (fresh) {
             fresh = false;
-            cookies.removeAllCookies(null);
-            WebStorage.getInstance().deleteAllData();
-            web.clearCache(true);
+            if (!keep) {
+                cookies.removeAllCookies(null);
+                WebStorage.getInstance().deleteAllData();
+                web.clearCache(true);
+            }
         }
         cookies.setAcceptThirdPartyCookies(web, false);
         web.setBackgroundColor(Color.WHITE);
@@ -234,7 +312,28 @@ final class OrrynWeb {
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         settings.setUserAgentString(WebSettings.getDefaultUserAgent(activity)
                 .replace("; wv)", ")").replaceFirst("Version/\\S+ ", ""));
-        web.setDownloadListener((url, agent, disposition, type, length) -> { });
+        web.setDownloadListener((url, agent, disposition, type, length) -> {
+            if (System.currentTimeMillis() > armedUntil || !allowed(Uri.parse(url))) {
+                return;
+            }
+            armedUntil = 0;
+            String name = URLUtil.guessFileName(url, disposition, type).replaceAll("[/\\\\:]", "_");
+            try {
+                DownloadManager.Request request = new DownloadManager.Request(Uri.parse(url));
+                String cookie = CookieManager.getInstance().getCookie(url);
+                if (cookie != null) {
+                    request.addRequestHeader("Cookie", cookie);
+                }
+                request.addRequestHeader("User-Agent", agent);
+                request.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, "Orryn/" + name);
+                request.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
+                DownloadManager manager = (DownloadManager) activity.getSystemService(Activity.DOWNLOAD_SERVICE);
+                downloadName = name;
+                downloadId = manager.enqueue(request);
+            } catch (Exception e) {
+                downloadId = -2;
+            }
+        });
         web.setWebViewClient(new WebViewClient() {
             @Override
             public boolean shouldOverrideUrlLoading(WebView from, WebResourceRequest request) {

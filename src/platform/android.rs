@@ -81,6 +81,9 @@ pub extern "system" fn Java_com_mfhapps_orryn_OrrynBridge_nativePreviewSaid(
     let key = env.get_string(&key).map(String::from);
     let message = env.get_string(&message).map(String::from);
     if let (Ok(key), Ok(message)) = (key, message) {
+        if message.contains("\"t\":\"tool\"") {
+            return;
+        }
         SAID.lock().push((key, message));
         previewed();
     }

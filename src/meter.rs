@@ -170,17 +170,24 @@ mod sample {
     }
 
     #[cfg(target_os = "android")]
+    fn busy(path: &str) -> Option<f32> {
+        let text = std::fs::read_to_string(path).ok()?;
+        text.trim().trim_end_matches('%').trim().parse().ok()
+    }
+
+    #[cfg(target_os = "android")]
     pub fn gpu() -> Option<f32> {
-        [
-            "/sys/class/kgsl/kgsl-3d0/gpu_busy_percentage",
-            "/sys/class/misc/mali0/device/utilization",
-            "/sys/kernel/gpu/gpu_busy",
-        ]
-        .iter()
-        .find_map(|path| {
-            let text = std::fs::read_to_string(path).ok()?;
-            text.trim().trim_end_matches('%').trim().parse().ok()
-        })
+        static PATH: std::sync::OnceLock<Option<&'static str>> = std::sync::OnceLock::new();
+        let path = (*PATH.get_or_init(|| {
+            [
+                "/sys/class/kgsl/kgsl-3d0/gpu_busy_percentage",
+                "/sys/class/misc/mali0/device/utilization",
+                "/sys/kernel/gpu/gpu_busy",
+            ]
+            .into_iter()
+            .find(|path| busy(path).is_some())
+        }))?;
+        busy(path)
     }
 
     #[cfg(any(target_os = "ios", target_os = "linux"))]

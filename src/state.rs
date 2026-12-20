@@ -56,6 +56,8 @@ pub struct AppSettings {
     pub download_resume: bool,
     #[serde(default)]
     pub slim_sidebar: bool,
+    #[serde(default)]
+    pub keep_logins: bool,
 }
 
 fn two() -> usize {
@@ -95,6 +97,7 @@ impl Default for AppSettings {
             download_parallel: 2,
             download_resume: false,
             slim_sidebar: false,
+            keep_logins: false,
         }
     }
 }

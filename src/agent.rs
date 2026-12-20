@@ -554,6 +554,7 @@ impl Worker {
         }
         let mut total_tokens = 0usize;
         let mut rewriting = false;
+        let mut tidied = false;
         let mut model_name = label;
         let mut failure = None;
         let mut fallbacks: Vec<String> = Vec::new();
@@ -816,6 +817,9 @@ impl Worker {
                 } else if waiting.is_some() {
                     reminded = true;
                     waiting
+                } else if !tidied && let Some(fault) = crate::surface::fault(answer) {
+                    tidied = true;
+                    Some(fault)
                 } else if nudged {
                     None
                 } else {

@@ -35,6 +35,8 @@ enum Event {
     Error(String),
     Ready,
     Send(String),
+    Save(String),
+    Tool(String),
 }
 
 fn event(message: &str) -> Option<Event> {
@@ -53,6 +55,14 @@ fn event(message: &str) -> Option<Event> {
         "error" => text().map(Event::Error),
         "ready" => Some(Event::Ready),
         "send" => text().map(Event::Send),
+        "save" => value
+            .as_str()
+            .filter(|data| data.len() <= 65536)
+            .map(|data| Event::Save(data.to_string())),
+        "tool" => value
+            .as_str()
+            .filter(|data| data.len() <= 2048)
+            .map(|data| Event::Tool(data.to_string())),
         _ => None,
     }
 }
@@ -96,6 +106,8 @@ pub struct Pages {
     live: Vec<Page>,
     context: host::Context,
     events: Arc<Mutex<Vec<(String, String)>>>,
+    replies: Arc<Mutex<Vec<(String, String)>>>,
+    asked: HashMap<String, u32>,
     errors: HashMap<String, String>,
     checked: HashSet<String>,
     repairs: HashMap<String, u8>,
@@ -162,7 +174,7 @@ impl Pages {
         let Some((key, mark, html)) = self.queue.first() else {
             return false;
         };
-        let document = page::document(html, dark, false);
+        let document = page::document(html, dark, false, "{}");
         if !crate::platform::pages::preview(key, &document, page::POLICY, dark, wake.clone()) {
             return false;
         }
@@ -228,7 +240,7 @@ impl Pages {
                     page.draft = true;
                     page.fresh = true;
                     self.errors.remove(&page.key);
-                    page.load(page::document("", dark, true));
+                    page.load(page::document("", dark, true, "{}"));
                 }
                 page.html = want.html;
             } else if page.draft || page.html != want.html || page.dark != dark {
@@ -237,7 +249,12 @@ impl Pages {
                 page.html = want.html;
                 self.errors.remove(&page.key);
                 self.checked.remove(&page.key);
-                page.load(page::document(&page.html, dark, false));
+                page.load(page::document(
+                    &page.html,
+                    dark,
+                    false,
+                    &crate::pagedata::get(&page.key),
+                ));
             }
         }
         true
@@ -375,8 +392,18 @@ impl App {
             changed |= pages.picture(&self.chat, dark, &wake);
             self.pages = pages;
         }
+        let replies = std::mem::take(&mut *self.pages.replies.lock());
+        for (key, script) in replies {
+            match self.pages.find(&key).and_then(|page| page.web.as_ref()) {
+                Some(web) => web.run(&script),
+                None => crate::platform::pages::reply(&script),
+            }
+        }
         for (key, message) in incoming {
             match event(&message) {
+                Some(Event::Tool(request)) => {
+                    self.page_tool(key, &request);
+                }
                 Some(Event::Height(height)) => {
                     if let Some(page) = self.pages.live.iter_mut().find(|p| p.key == key)
                         && (page.height - height).abs() > 1.0
@@ -400,6 +427,9 @@ impl App {
                     changed |=
                         !self.pages.errors.contains_key(&key) && self.pages.checked.insert(key);
                 }
+                Some(Event::Save(data)) => {
+                    crate::pagedata::put(&key, &data);
+                }
                 Some(Event::Send(text)) => {
                     if self.chat.pending() {
                         self.say("Wait for this reply to finish", tx);
@@ -412,6 +442,38 @@ impl App {
             }
         }
         changed
+    }
+
+    fn page_tool(&mut self, key: String, request: &str) {
+        let Ok(request) = serde_json::from_str::<serde_json::Value>(request) else {
+            return;
+        };
+        let Some(id) = request["id"].as_u64() else {
+            return;
+        };
+        let answer = move |ok: bool, text: &str| {
+            let text = serde_json::to_string(text).unwrap_or_else(|_| "\"\"".into());
+            format!("window.__orrynReply && window.__orrynReply({id},{ok},{text})")
+        };
+        let asked = self.pages.asked.entry(key.clone()).or_default();
+        *asked += 1;
+        let call = request["tool"]
+            .as_str()
+            .and_then(|tool| crate::tools::page_tool(tool, &request["args"]));
+        let (Some(call), true) = (call, *asked <= 40) else {
+            self.pages
+                .replies
+                .lock()
+                .push((key, answer(false, "That tool is not available to pages")));
+            return;
+        };
+        let (state, replies, wake) = (self.state.clone(), self.pages.replies.clone(), self.wake());
+        std::thread::spawn(move || {
+            let output = crate::tools::run_tool(&call, &state);
+            let text: String = output.llm_context.chars().take(8000).collect();
+            replies.lock().push((key, answer(output.ok, &text)));
+            wake();
+        });
     }
 
     fn page_failed(&mut self, key: String, error: String) {
@@ -454,7 +516,7 @@ impl App {
         self.pages.errors.remove(key);
         let dark = self.dark();
         let title = page::title(html).unwrap_or_else(|| "Page".into());
-        let document = page::document(html, dark, false);
+        let document = page::document(html, dark, false, &crate::pagedata::get(key));
         if crate::platform::pages::open(key, &title, &document, page::POLICY, dark, self.wake()) {
             self.tap(tx);
         } else {
@@ -952,6 +1014,10 @@ mod host {
         pub fn resize(&self, size: [f32; 2]) {
             let _ = self.0.set_bounds(bounds(size));
         }
+
+        pub fn run(&self, script: &str) {
+            let _ = self.0.evaluate_script(script);
+        }
     }
 }
 
@@ -984,5 +1050,7 @@ mod host {
         pub fn draw(&self, _: &str) {}
 
         pub fn resize(&self, _: [f32; 2]) {}
+
+        pub fn run(&self, _: &str) {}
     }
 }

@@ -16,6 +16,62 @@
     size: document.body ? document.body.getElementsByTagName("*").length + document.body.textContent.length : 0,
   });
 
+  if (!kept.log) {
+    kept.log = [];
+    kept.net = [];
+    const add = (kind, text) => {
+      if (kept.log.length < 60) kept.log.push(kind + ": " + short(text, 220));
+    };
+    for (const kind of ["error", "warn"]) {
+      const old = console[kind];
+      console[kind] = function (...args) {
+        add(kind, args.map(String).join(" "));
+        return old.apply(this, args);
+      };
+    }
+    addEventListener("error", event => add("error", event.message));
+    addEventListener("unhandledrejection", event => add("error", String(event.reason)));
+    kept.busy = 0;
+    kept.last = Date.now();
+    const note = text => {
+      if (kept.net.length < 80) kept.net.push(text);
+    };
+    const start = () => {
+      kept.busy += 1;
+      kept.last = Date.now();
+    };
+    const stop = () => {
+      kept.busy = Math.max(0, kept.busy - 1);
+      kept.last = Date.now();
+    };
+    const fetched = window.fetch;
+    if (fetched) {
+      window.fetch = function (...args) {
+        const url = String((args[0] && args[0].url) || args[0]);
+        start();
+        return fetched.apply(this, args).then(
+          reply => {
+            stop();
+            note((reply.ok ? "" : "FAILED ") + reply.status + " " + short(url, 160));
+            return reply;
+          },
+          error => {
+            stop();
+            note("FAILED " + short(url, 160) + " (" + short(error && error.message, 60) + ")");
+            throw error;
+          }
+        );
+      };
+    }
+    const open = XMLHttpRequest.prototype.open;
+    XMLHttpRequest.prototype.open = function (method, url, ...rest) {
+      start();
+      this.addEventListener("loadend", () => stop());
+      this.addEventListener("loadend", () => note((this.status >= 200 && this.status < 400 ? "" : "FAILED ") + this.status + " " + method + " " + short(String(url), 160)));
+      return open.call(this, method, url, ...rest);
+    };
+  }
+
   const SKIP = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "TEMPLATE", "SVG", "IFRAME", "CANVAS", "HEAD", "META", "LINK"]);
   const INLINE = new Set(["A", "ABBR", "B", "BDI", "BDO", "CITE", "CODE", "EM", "FONT", "I", "KBD", "MARK", "Q", "S", "SMALL", "SPAN", "STRONG", "SUB", "SUP", "TIME", "U", "VAR"]);
   const ROLES = new Set(["button", "link", "tab", "menuitem", "checkbox", "radio", "switch", "option", "combobox", "textbox", "searchbox"]);
@@ -243,6 +299,7 @@
       items,
       more: more || root.scrollTop + root.clientHeight * 1.2 < root.scrollHeight,
       missing: wanted.length > 0 && !best,
+      challenge: challenged(),
       at: root.scrollHeight > root.clientHeight ? Math.round(100 * root.scrollTop / Math.max(1, root.scrollHeight - root.clientHeight)) : 100,
     });
   };
@@ -260,7 +317,129 @@
     return free;
   };
 
+  const challenged = () => !!document.querySelector('iframe[src*="recaptcha"], iframe[src*="hcaptcha"], iframe[src*="challenges.cloudflare.com"], .g-recaptcha, .h-captcha, .cf-turnstile, #challenge-form') ||
+    /verify (that )?you are (a )?human|are you a robot|unusual traffic from your|press (&|and) hold/i.test(short(document.body && document.body.innerText, 3000));
+  const found = ask => {
+    if (ask.selector) {
+      try {
+        return !!document.querySelector(ask.selector);
+      } catch {
+        return false;
+      }
+    }
+    const want = flat(ask.text).toLowerCase();
+    return !!want && flat(document.body && document.body.innerText).toLowerCase().includes(want);
+  };
+  const lines = (list, most) => list.filter(Boolean).slice(0, most).join("\n");
+  const section = (name, scope) => {
+    const heads = Array.from(scope.querySelectorAll("h1, h2, h3, h4, h5, h6"));
+    const want = flat(name).toLowerCase();
+    const start = heads.find(head => flat(head.innerText).toLowerCase().includes(want));
+    if (!start) throw new Error("No heading on the page contains that.");
+    const level = Number(start.tagName[1]);
+    const parts = [flat(start.innerText)];
+    for (let next = start.nextElementSibling; next; next = next.nextElementSibling) {
+      if (/^H[1-6]$/.test(next.tagName) && Number(next.tagName[1]) <= level) break;
+      parts.push(flat(next.innerText));
+    }
+    return parts.filter(Boolean).join("\n");
+  };
+  const extract = () => {
+    const scope = request.selector ? document.querySelector(request.selector) : document.body;
+    if (!scope) throw new Error("Nothing on the page matches that.");
+    const kind = String(request.kind || (request.selector ? "text" : "text")).toLowerCase();
+    let text;
+    if (kind === "links") {
+      text = lines(Array.from(scope.querySelectorAll("a[href]")).filter(seen)
+        .map(a => short(a.innerText || a.title || a.getAttribute("aria-label"), 100) + " -> " + a.href), 80);
+    } else if (kind === "table") {
+      text = lines(Array.from(scope.querySelectorAll("table")).slice(0, 4).map(table =>
+        Array.from(table.rows).slice(0, 60).map(row => Array.from(row.cells, cell => short(cell.innerText, 80)).join(" | ")).join("\n")), 4);
+    } else if (kind === "list") {
+      text = lines(Array.from(scope.querySelectorAll("li")).filter(seen).map(li => "- " + short(li.innerText, 200)), 80);
+    } else if (kind === "headings") {
+      text = lines(Array.from(scope.querySelectorAll("h1, h2, h3, h4, h5, h6")).filter(seen)
+        .map(h => "#".repeat(Number(h.tagName[1])) + " " + short(h.innerText, 160)), 80);
+    } else if (kind.startsWith("section:")) {
+      text = section(kind.slice(8), scope);
+    } else {
+      text = String(scope.innerText || scope.textContent || "").split("\n").map(flat).filter(Boolean).join("\n");
+    }
+    return answer({ text: (text || "").slice(0, request.chars || 6000) });
+  };
+  const at = el => {
+    const where = box(el);
+    return { bubbles: true, cancelable: true, composed: true, view: window, button: 0, clientX: where.left + where.width / 2, clientY: where.top + where.height / 2 };
+  };
+  const fire = (el, types, extra) => {
+    for (const [Kind, type] of types) {
+      el.dispatchEvent(new Kind(type, Object.assign({ pointerId: 1, isPrimary: true, pointerType: "mouse" }, at(el), extra || {})));
+    }
+  };
+
   const acts = {
+    exists: () => answer({ found: found(request) }),
+    idle: () => answer({ idle: document.readyState === "complete" && kept.busy === 0 && Date.now() - kept.last > 700 }),
+    storage: () => {
+      const names = store => {
+        try {
+          return Object.keys(store).map(key => key + " (" + String(store.getItem(key)).length + " chars)");
+        } catch {
+          return [];
+        }
+      };
+      const cookies = document.cookie ? document.cookie.split("; ").map(c => c.split("=")[0] + " (" + c.length + " chars)") : [];
+      return answer({
+        text: "Cookies the page can read:\n" + lines(cookies, 40) + "\nlocalStorage:\n" + lines(names(localStorage), 40) +
+          "\nsessionStorage:\n" + lines(names(sessionStorage), 40) + "\n(Values are hidden on purpose.)",
+      });
+    },
+    extract,
+    console: () => answer({ text: lines(kept.log, 60) }),
+    network: () => {
+      const loaded = performance.getEntriesByType("resource").slice(-40)
+        .map(entry => Math.round(entry.duration) + "ms " + short(entry.name, 140));
+      return answer({ text: lines(kept.net, 60) + (loaded.length ? "\nLoaded:\n" + lines(loaded, 40) : "") });
+    },
+    check: () => {
+      const el = pick();
+      el.scrollIntoView({ block: "center", behavior: "instant" });
+      const want = request.on !== false;
+      const state = () => el.checked === true || el.getAttribute("aria-checked") === "true";
+      if (!("checked" in el) && !el.hasAttribute("aria-checked")) throw new Error("That item is not a check box or switch.");
+      if (state() !== want) el.click();
+      return answer({});
+    },
+    hover: () => {
+      const el = pick();
+      el.scrollIntoView({ block: "center", behavior: "instant" });
+      fire(el, [[PointerEvent, "pointerover"], [PointerEvent, "pointerenter"], [MouseEvent, "mouseover"], [MouseEvent, "mouseenter"], [PointerEvent, "pointermove"], [MouseEvent, "mousemove"]]);
+      return answer({});
+    },
+    drag: () => {
+      const from = pick();
+      const to = kept.items[request.to - 1];
+      if (!to || !to.isConnected) throw new Error("There is no item to drag to.");
+      from.scrollIntoView({ block: "center", behavior: "instant" });
+      const data = typeof DataTransfer === "function" ? new DataTransfer() : null;
+      fire(from, [[PointerEvent, "pointerdown"], [MouseEvent, "mousedown"]]);
+      fire(from, [[DragEvent, "dragstart"]], { dataTransfer: data });
+      fire(to, [[PointerEvent, "pointermove"], [MouseEvent, "mousemove"], [DragEvent, "dragenter"], [DragEvent, "dragover"]], { dataTransfer: data });
+      fire(to, [[DragEvent, "drop"], [DragEvent, "dragend"], [PointerEvent, "pointerup"], [MouseEvent, "mouseup"]], { dataTransfer: data });
+      return answer({});
+    },
+    upload: () => {
+      const el = pick();
+      if (el.tagName !== "INPUT" || el.type !== "file") throw new Error("That item is not a file chooser.");
+      const bytes = Uint8Array.from(atob(request.data), c => c.charCodeAt(0));
+      const file = new File([bytes], request.name, { type: request.mime || "application/octet-stream" });
+      const list = new DataTransfer();
+      list.items.add(file);
+      el.files = list.files;
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+      el.dispatchEvent(new Event("change", { bubbles: true }));
+      return answer({});
+    },
     state,
     look,
     open: look,

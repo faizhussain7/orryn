@@ -6,7 +6,10 @@ use rune_kit::{Kit, LineChart, ProgressCircle, Slider, Switch, TextInput};
 use super::theme::{Kind as Look, Pal, bullet, button, chip, divider, label, panel, pill, strong};
 use super::{App, cards, icons};
 use crate::genui::{GenUiAction, Picture, TimelineStep, UiBlock};
-use crate::surface::{Action, Kind, Node, blank_unfilled, defaults, fill, holds, number, series};
+use crate::surface::{
+    Action, Kind, Node, blank_unfilled, defaults, fill, holds, number, repeat_values, repeats,
+    series,
+};
 
 const GAP: f32 = 8.0;
 
@@ -18,6 +21,7 @@ struct Scene<'a> {
     pictures: &'a [Picture],
     values: HashMap<String, String>,
     asks_input: bool,
+    repeating: bool,
 }
 
 pub fn view(
@@ -46,6 +50,7 @@ pub fn view(
         scope,
         pictures,
         asks_input: !values.is_empty(),
+        repeating: false,
         values,
     };
     col()
@@ -73,9 +78,39 @@ impl Scene<'_> {
                 continue;
             }
             at += 1;
+            if node.kind == Kind::Each {
+                if node.when.as_deref().is_none_or(|c| holds(c, &self.values)) {
+                    elements.extend(self.repeat(node, &key, width));
+                }
+                continue;
+            }
             if node.when.as_deref().is_none_or(|c| holds(c, &self.values)) {
                 elements.push(self.node(node, &key, width));
             }
+        }
+        elements
+    }
+
+    fn repeat(&self, node: &Node, key: &str, width: f32) -> Vec<El> {
+        if self.repeating {
+            return Vec::new();
+        }
+        let items = repeats(&self.text(node.arg(1)));
+        let mut elements = Vec::new();
+        for (at, item) in items.iter().enumerate() {
+            let mut values = self.values.clone();
+            repeat_values(node.arg(0), item, at, items.len(), &mut values);
+            let scene = Scene {
+                app: self.app,
+                pal: self.pal,
+                kit: self.kit,
+                scope: self.scope,
+                pictures: self.pictures,
+                values,
+                asks_input: self.asks_input,
+                repeating: true,
+            };
+            elements.extend(scene.list(&node.children, &format!("{key}.e{at}"), width));
         }
         elements
     }
@@ -359,6 +394,32 @@ impl Scene<'_> {
                 cards::block(self.app, pal, self.kit, &table, key, width)
             }
             Kind::Step => self.steps(std::slice::from_ref(node), key, width),
+            Kind::Facts => {
+                let rows: Vec<(String, String)> = node
+                    .lines
+                    .iter()
+                    .filter_map(|line| {
+                        let (name, value) =
+                            line.split_once(':').or_else(|| line.split_once('='))?;
+                        Some((self.text(name.trim()), self.text(value.trim())))
+                    })
+                    .collect();
+                if rows.is_empty() {
+                    return el().key(key);
+                }
+                let block = UiBlock::KeyValue { title: first, rows };
+                cards::block(self.app, pal, self.kit, &block, key, width)
+            }
+            Kind::Plan => {
+                let steps: Vec<String> = node.lines.iter().map(|line| self.text(line)).collect();
+                if steps.is_empty() {
+                    return el().key(key);
+                }
+                let done = first.parse::<usize>().unwrap_or(0).min(steps.len());
+                let block = UiBlock::Plan { steps, done };
+                cards::block(self.app, pal, self.kit, &block, key, width)
+            }
+            Kind::Each => el().key(key),
             Kind::Picture => {
                 let number = node.arg(0).parse::<usize>().unwrap_or(0);
                 let index = number.wrapping_sub(1);

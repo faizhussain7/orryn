@@ -36,6 +36,9 @@ pub enum Kind {
     Slider,
     Toggle,
     Choose,
+    Each,
+    Facts,
+    Plan,
 }
 
 impl Kind {
@@ -71,12 +74,18 @@ impl Kind {
             "slider" => Self::Slider,
             "toggle" => Self::Toggle,
             "choose" | "choice" | "select" => Self::Choose,
+            "each" | "repeat" | "for" => Self::Each,
+            "facts" | "details" | "keyvalue" => Self::Facts,
+            "plan" | "steps" | "roadmap" => Self::Plan,
             _ => return None,
         })
     }
 
     fn holds_lines(self) -> bool {
-        matches!(self, Self::Chart | Self::Line | Self::Share | Self::Table)
+        matches!(
+            self,
+            Self::Chart | Self::Line | Self::Share | Self::Table | Self::Facts | Self::Plan
+        )
     }
 
     fn names_value(self) -> bool {
@@ -477,6 +486,14 @@ fn node(line: &str) -> Option<Node> {
             _ => node.args.push(token),
         }
     }
+    if kind == Kind::Each {
+        if matches!(node.arg(1), "in" | "of" | "over") {
+            node.args.remove(1);
+        }
+        if node.args.len() < 2 || !is_name(node.arg(0)) {
+            return None;
+        }
+    }
     if kind.names_value() && node.id.is_empty() {
         let named = node.args.len() > 1 && is_name(node.arg(0));
         node.id = if named {
@@ -597,6 +614,38 @@ pub fn defaults(nodes: &[Node], values: &mut HashMap<String, String>) {
             values.entry(id.clone()).or_insert_with(|| "0".into());
         }
         defaults(&node.children, values);
+    }
+}
+
+pub const MOST_REPEATS: usize = 24;
+
+pub fn repeats(list: &str) -> Vec<String> {
+    let parts: Vec<&str> = if list.contains(';') {
+        list.split(';').collect()
+    } else {
+        list.split('\n').collect()
+    };
+    parts
+        .into_iter()
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .take(MOST_REPEATS)
+        .map(str::to_string)
+        .collect()
+}
+
+pub fn repeat_values(
+    name: &str,
+    item: &str,
+    at: usize,
+    count: usize,
+    values: &mut HashMap<String, String>,
+) {
+    values.insert(name.to_string(), item.to_string());
+    values.insert("i".into(), (at + 1).to_string());
+    values.insert("n".into(), count.to_string());
+    for (field, part) in item.split('|').enumerate() {
+        values.insert(format!("{name}_{}", field + 1), part.trim().to_string());
     }
 }
 
@@ -883,6 +932,209 @@ fn apply(op: &str, left: &Value, right: &Value) -> Option<Value> {
     }
 }
 
+const FUNCTIONS: [&str; 7] = ["if", "round", "floor", "ceil", "abs", "min", "max"];
+const MOST_PROBLEMS: usize = 4;
+
+fn sources(body: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut open: Option<String> = None;
+    let mut code = false;
+    for line in body.lines() {
+        let mark = line.trim().to_ascii_lowercase();
+        match &mut open {
+            Some(source) if mark.starts_with("```") => {
+                found.push(std::mem::take(source));
+                open = None;
+            }
+            Some(source) => {
+                source.push_str(line);
+                source.push('\n');
+            }
+            None if !code && (mark == "```ui" || mark == "```surface") => {
+                open = Some(String::new());
+            }
+            None => {
+                if mark.starts_with("```") {
+                    code = !code;
+                }
+            }
+        }
+    }
+    found.extend(open);
+    found
+}
+
+fn names_in(text: &str, used: &mut Vec<String>) {
+    let mut rest = text;
+    while let Some(open) = rest.find('{') {
+        let Some(length) = rest[open..].find('}') else {
+            break;
+        };
+        if let Some(tokens) = lex(&rest[open + 1..open + length]) {
+            for (at, token) in tokens.iter().enumerate() {
+                if let Token::Name(name) = token
+                    && !matches!(tokens.get(at + 1), Some(Token::Op("(")))
+                    && !FUNCTIONS.contains(&name.as_str())
+                    && !used.contains(name)
+                {
+                    used.push(name.clone());
+                }
+            }
+        }
+        rest = &rest[open + length + 1..];
+    }
+}
+
+#[derive(Default)]
+struct Audit {
+    declared: Vec<String>,
+    used: Vec<String>,
+    found: Vec<String>,
+    nodes: usize,
+}
+
+fn audit(nodes: &[Node], seen: &mut Audit) {
+    for node in nodes {
+        seen.nodes += 1;
+        let label = node.arg(0);
+        if node.kind.names_value() && !node.id.is_empty() {
+            if seen.declared.contains(&node.id) {
+                seen.found
+                    .push(format!("two controls are both named {}", node.id));
+            } else {
+                seen.declared.push(node.id.clone());
+            }
+        }
+        if let Some(Action::Set(id, _)) = &node.action
+            && !seen.declared.contains(id)
+        {
+            seen.declared.push(id.clone());
+        }
+        for text in node.args.iter().chain(node.when.iter()) {
+            names_in(text, &mut seen.used);
+        }
+        match node.kind {
+            Kind::Each => {
+                for name in [node.arg(0), "i", "n"] {
+                    if !seen.declared.iter().any(|d| d == name) {
+                        seen.declared.push(name.to_string());
+                    }
+                }
+                for field in 1..=8 {
+                    seen.declared.push(format!("{}_{field}", node.arg(0)));
+                }
+                if node.children.is_empty() {
+                    seen.found.push(format!(
+                        "each {} has nothing indented under it to repeat",
+                        node.arg(0)
+                    ));
+                }
+                if holds_control(&node.children) {
+                    seen.found.push(format!(
+                        "each {} repeats a slider, input, toggle, choose or check, which would share one value",
+                        node.arg(0)
+                    ));
+                }
+            }
+            Kind::Facts | Kind::Plan if node.lines.is_empty() => seen
+                .found
+                .push(format!("{:?} has no lines indented under it", node.kind)),
+            Kind::Stat if node.arg(1).is_empty() => seen
+                .found
+                .push(format!("stat \"{label}\" has no value after its name")),
+            Kind::Progress | Kind::Ring | Kind::Rating
+                if !node.arg(1).contains('{') && number(node.arg(1)).is_none() =>
+            {
+                seen.found
+                    .push(format!("\"{label}\" needs a number right after its name"));
+            }
+            Kind::Slider
+                if node.arg(1).parse::<f32>().is_err() || node.arg(2).parse::<f32>().is_err() =>
+            {
+                seen.found.push(format!(
+                    "slider \"{label}\" needs a minimum and a maximum number: slider id \"Label\" min max start"
+                ));
+            }
+            Kind::Chart | Kind::Share | Kind::Line | Kind::Table if node.lines.is_empty() => {
+                seen.found
+                    .push(format!("\"{label}\" has no rows indented under it"));
+            }
+            Kind::Chart | Kind::Share
+                if node
+                    .lines
+                    .iter()
+                    .all(|line| line.split_once(':').and_then(|(_, v)| number(v)).is_none()) =>
+            {
+                seen.found
+                    .push(format!("\"{label}\" needs rows written as Name: number"));
+            }
+            _ => {}
+        }
+        audit(&node.children, seen);
+    }
+}
+
+fn holds_control(nodes: &[Node]) -> bool {
+    nodes
+        .iter()
+        .any(|node| node.kind.names_value() || holds_control(&node.children))
+}
+
+fn deepest(source: &str) -> usize {
+    let indents: Vec<usize> = source
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| line.len() - line.trim_start().len())
+        .collect();
+    let base = indents.iter().copied().min().unwrap_or(0);
+    indents.iter().map(|at| (at - base) / 2).max().unwrap_or(0)
+}
+
+pub fn problems(body: &str) -> Vec<String> {
+    let mut all = Vec::new();
+    for source in sources(body) {
+        let nodes = parse(&source);
+        let mut seen = Audit::default();
+        audit(&nodes, &mut seen);
+        if seen.nodes >= MAX_NODES {
+            seen.found.push(format!(
+                "a ui block holds at most {MAX_NODES} elements and the rest were cut off"
+            ));
+        }
+        if deepest(&source) >= MAX_DEPTH {
+            seen.found.push(format!(
+                "elements are nested more than {MAX_DEPTH} levels deep"
+            ));
+        }
+        for name in &seen.used {
+            if !seen.declared.contains(name) {
+                seen.found.push(format!(
+                    "{{{name}}} is used but no slider, input, toggle, choose or set creates it"
+                ));
+            }
+        }
+        for found in seen.found {
+            if !all.contains(&found) {
+                all.push(found);
+            }
+        }
+    }
+    all.truncate(MOST_PROBLEMS);
+    all
+}
+
+pub fn fault(answer: &str) -> Option<String> {
+    let found = problems(answer);
+    if found.is_empty() {
+        return None;
+    }
+    let list: Vec<String> = found.iter().map(|text| format!("- {text}")).collect();
+    Some(format!(
+        "Your ui block has problems:\n{}\nAnswer again with the whole reply, with the ui block fixed.",
+        list.join("\n")
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -940,6 +1192,26 @@ mod tests {
         assert_eq!(links.len(), 1);
         assert_eq!((links[0].title.as_str(), links[0].map), ("Guide", false));
         assert!(live_links("```\nhttps://rust-lang.org\n```").is_empty());
+    }
+
+    #[test]
+    fn repeat_expands_each_item_with_its_fields() {
+        let nodes = parse("each p \"Ann | 90; Bo | 75\"\n  stat \"{p_1}\" \"{p_2}\"\n");
+        assert_eq!((nodes[0].kind, nodes[0].children.len()), (Kind::Each, 1));
+        let items = repeats(nodes[0].arg(1));
+        assert_eq!(items, ["Ann | 90", "Bo | 75"]);
+        let mut values = HashMap::new();
+        repeat_values("p", &items[1], 1, items.len(), &mut values);
+        assert_eq!(fill("{p_1} {p_2} {i}/{n}", &values), "Bo 75 2/2");
+        assert!(problems("```ui\neach p in \"a; b\"\n  text \"{p} {i}\"\n```").is_empty());
+        assert!(!problems("```ui\neach p \"a; b\"\n  input q \"Q\"\n```").is_empty());
+    }
+
+    #[test]
+    fn facts_and_plans_hold_their_lines() {
+        let nodes = parse("facts \"Trip\"\n  Where: Paris\n  When: May\nplan\n  Book\n  Pack\n");
+        assert_eq!(nodes[0].lines.len(), 2);
+        assert_eq!(nodes[1].lines, ["Book", "Pack"]);
     }
 
     #[test]

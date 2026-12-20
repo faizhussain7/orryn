@@ -309,7 +309,7 @@ Orryn is free. If it helps you, you can support it:
 |---|---|
 | **UPI ID** | `faizhussain7@sbi` |
 | **UPI number** | `8688848217` |
-| **PayPal** | `mfaizhussain7@gmail.com` |
+| **PayPal** | [paypal.com/qrcodes/p2pqrc/CR7X8Q3Z78SU6](https://www.paypal.com/qrcodes/p2pqrc/CR7X8Q3Z78SU6) |
 
 The same details are in the app under **Settings > Buy me a coffee**.
 

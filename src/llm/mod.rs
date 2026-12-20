@@ -8,6 +8,7 @@ mod llama;
 mod load;
 #[cfg(feature = "llm")]
 mod opening;
+mod warm;
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
