@@ -1453,6 +1453,17 @@ pub fn message_menu(app: &App, kit: &Kit, shell: El, layer: &mut Vec<El>) -> El 
                 app.card_action(GenUiAction::CopyText(body.clone()), tx);
             },
         ));
+        if !message.user {
+            let details = full_text(message);
+            menu = menu.item(
+                MenuItem::new("Copy with steps")
+                    .icon(&icons::COPY)
+                    .on_select_tx(move |app: &mut App, tx: &mut Tx| {
+                        app.menu = None;
+                        app.card_action(GenUiAction::CopyText(details.clone()), tx);
+                    }),
+            );
+        }
         let body = shown.clone();
         menu = menu.item(
             MenuItem::new("Save to Memory")
@@ -1554,4 +1565,37 @@ pub fn switcher(app: &App, pal: &Pal) -> El {
                 app.go(Tab::Models, tx);
             }),
     )
+}
+
+fn full_text(message: &crate::chat::Message) -> String {
+    let mut out = String::new();
+    if !message.steps.is_empty() {
+        out.push_str("Steps:\n");
+    }
+    for (at, step) in message.steps.iter().enumerate() {
+        out.push_str(&format!("{}. {} [{:?}]", at + 1, step.label, step.status));
+        if let Some(detail) = &step.detail {
+            out.push_str(&format!(" - {detail}"));
+        }
+        out.push('\n');
+        if let Some(call) = &step.call {
+            out.push_str(&format!("   call: {} {}\n", call.tool, call.arguments));
+        }
+        if let Some(output) = &step.output {
+            let shown: String = output.chars().take(1500).collect();
+            out.push_str(&format!("   result: {shown}\n"));
+        }
+    }
+    if !message.body.is_empty() {
+        out.push_str("\nReply as written:\n");
+        out.push_str(&message.body);
+        out.push('\n');
+    }
+    for block in &message.blocks {
+        if let Ok(text) = serde_json::to_string(block) {
+            let shown: String = text.chars().take(3000).collect();
+            out.push_str(&format!("\nCard: {shown}\n"));
+        }
+    }
+    out
 }
