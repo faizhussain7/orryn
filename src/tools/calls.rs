@@ -1044,6 +1044,29 @@ mod tests {
     }
 
     #[test]
+    fn scrolling_and_the_browser_tool_are_read_as_their_own_calls() {
+        let read = |name: &str, args: &str| {
+            let text =
+                format!("<tool_call>{{\"name\":\"{name}\",\"arguments\":{args}}}</tool_call>");
+            extract_llm_tool_calls(&text).remove(0).1
+        };
+        assert!(matches!(
+            read("press_key", "{\"key\":\"scroll_down\"}"),
+            Ok(ToolCall::PressKey { key }) if key == "scroll_down"
+        ));
+        if crate::browse::READY {
+            assert!(matches!(
+                read("browser", "{\"action\":\"storage\"}"),
+                Ok(ToolCall::Browser { action, .. }) if action == "storage"
+            ));
+            assert!(matches!(
+                read("browse", "{\"target\":\"github.com\"}"),
+                Ok(ToolCall::Browse { .. })
+            ));
+        }
+    }
+
+    #[test]
     fn a_call_that_cannot_run_says_why() {
         let text = "<tool_call>{\"name\":\"find_files\",\"arguments\":{\"query\":\"a\"}}</tool_call><tool_call>{\"name\":\"read_file\",\"arguments\":{}}</tool_call><tool_call>{\"name\":\"write_file\",\"arguments\":{\"path\":\"a\",\"text\":\"cut</tool_call>";
         let calls = extract_llm_tool_calls(text);
