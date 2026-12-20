@@ -439,7 +439,7 @@ impl Worker {
         } else if let Some(words) = prompt.trim_start().strip_prefix("/web ") {
             Some(browse::search_for(words))
         } else {
-            browse::site_in(&prompt)
+            browse::site_in(&prompt).filter(|_| browse::single_task(&prompt))
         };
         let given = links.len();
         for link in links.iter().skip(usize::from(first.is_some())) {
