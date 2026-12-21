@@ -175,9 +175,18 @@
       post('improve', JSON.stringify({ ask: text.slice(0, 600), selector: chosen.selector, html: chosen.html, text: chosen.text }));
       finish();
     };
-    const chips = ['Bigger', 'Smaller', 'Change the colour', 'More space', 'Remove this'].map(label =>
-      make('button', { textContent: label, onclick: () => { box.value = label + '.'; send(); } }));
-    form = make('div', { className: 'ask' },
+    const quick = { 'Bigger': 'bigger', 'Smaller': 'smaller', 'More space': 'space', 'Remove this': 'hide' };
+    const chips = ['Bigger', 'Smaller', 'More space', 'Remove this', 'Change the colour'].map(label =>
+      make('button', { textContent: label, onclick: () => {
+        if (quick[label]) {
+          post('tweak', JSON.stringify({ selector: chosen.selector, op: quick[label] }));
+          finish();
+        } else {
+          box.value = label + '.';
+          send();
+        }
+      } }));
+    form = make('div', { className: 'ask', role: 'dialog', ariaLabel: 'Change the selected part' },
       make('div', { className: 'what', textContent: chosen.text ? 'Selected: ' + chosen.text : 'Selected: ' + chosen.selector }),
       make('div', { className: 'chips' }, ...chips),
       make('div', { className: 'line' }, box,
@@ -190,7 +199,7 @@
     if (picking) return finish();
     bar.querySelector('.improve').classList.add('on');
     let start = null, frame = null;
-    picking = make('div', { className: 'veil' });
+    picking = make('div', { className: 'veil', role: 'application', ariaLabel: 'Drag over the part to change' });
     const hint = make('div', { className: 'hint', textContent: 'Drag over the part to change, or tap it' });
     picking.append(hint);
     picking.addEventListener('pointerdown', event => {
@@ -216,6 +225,15 @@
     });
     shadow.append(picking);
   };
+  window.__orrynTweak = css => {
+    let sheet = document.getElementById('orryn-tweaks');
+    if (!sheet) {
+      sheet = document.createElement('style');
+      sheet.id = 'orryn-tweaks';
+      document.head.append(sheet);
+    }
+    sheet.textContent = String(css || '');
+  };
   window.__orrynStatus = text => {
     if (!ui) return;
     shadow.querySelector('.status')?.remove();
@@ -230,8 +248,8 @@
     place();
     bar?.remove(); bar = null; finish();
     if (!fullNow) return;
-    bar = make('div', { className: 'bar' },
-      make('button', { className: 'improve', textContent: 'Improve', onclick: select }),
+    bar = make('div', { className: 'bar', role: 'toolbar', ariaLabel: 'Page tools' },
+      make('button', { className: 'improve', textContent: 'Improve', ariaLabel: 'Improve a part of this page', onclick: select }),
       make('button', { textContent: 'Undo', onclick: () => post('undo', 1) }),
       make('button', { textContent: 'Done', onclick: () => post('close', 1) }));
     shadow.append(bar);

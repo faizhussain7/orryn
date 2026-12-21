@@ -77,6 +77,7 @@ struct CachedRuntime {
     rewinds: bool,
     jinja_tmpl: Option<ChatTemplate>,
     tmpl_supports_tools: bool,
+    json_calls: bool,
     bos_str: String,
     eos_str: String,
 }
@@ -338,6 +339,9 @@ fn ensure_runtime<'a>(
             .as_deref()
             .map(|s| s.contains("tools"))
             .unwrap_or(false);
+        let json_calls = raw_tmpl
+            .as_deref()
+            .is_some_and(|s| s.contains("<tool_call>") && !s.contains("<function="));
         let jinja_tmpl = raw_tmpl
             .as_deref()
             .and_then(|s| ChatTemplate::from_str(s).ok());
@@ -356,6 +360,7 @@ fn ensure_runtime<'a>(
             rewinds: !model_ref.is_hybrid() && !model_ref.is_recurrent(),
             jinja_tmpl,
             tmpl_supports_tools,
+            json_calls,
             bos_str,
             eos_str,
         });
@@ -365,7 +370,13 @@ fn ensure_runtime<'a>(
         .ok_or_else(|| "Model runtime unavailable".to_string())
 }
 
-fn sampler(model: &LlamaModel, seed: u32, page: bool, steady: bool) -> LlamaSampler {
+fn sampler(
+    model: &LlamaModel,
+    seed: u32,
+    page: bool,
+    steady: bool,
+    calls: Option<LlamaSampler>,
+) -> LlamaSampler {
     let read = |key: &str, fallback: f32| {
         model
             .meta_val_str(&format!("general.sampling.{key}"))
@@ -378,7 +389,8 @@ fn sampler(model: &LlamaModel, seed: u32, page: bool, steady: bool) -> LlamaSamp
         temp if steady => temp.min(STEADY_TEMP),
         temp => temp,
     };
-    let mut chain = vec![
+    let mut chain: Vec<LlamaSampler> = calls.into_iter().collect();
+    chain.extend([
         LlamaSampler::penalties(
             model.n_vocab(),
             read("penalty_last_n", 64.0) as i32,
@@ -393,7 +405,7 @@ fn sampler(model: &LlamaModel, seed: u32, page: bool, steady: bool) -> LlamaSamp
         LlamaSampler::top_k(read("top_k", 40.0) as i32),
         LlamaSampler::top_p(read("top_p", 0.95), 1),
         LlamaSampler::min_p(read("min_p", 0.05), 1),
-    ];
+    ]);
     if temp > 0.0 {
         chain.push(LlamaSampler::temp(temp));
         chain.push(LlamaSampler::dist(seed));
@@ -955,7 +967,20 @@ impl InferenceEngine for LlamaEngine {
             .map(|d| d.subsec_nanos())
             .unwrap_or(42);
 
-        let mut sampler = sampler(model, seed, self.page, self.steady);
+        let calls = (rt.json_calls && !tools.is_empty() && !self.page)
+            .then(|| super::grammar::tool_calls(tools))
+            .flatten()
+            .and_then(|text| {
+                LlamaSampler::grammar_lazy_patterns(
+                    model,
+                    &text,
+                    "root",
+                    &[super::grammar::TRIGGER.to_string()],
+                    &[],
+                )
+                .ok()
+            });
+        let mut sampler = sampler(model, seed, self.page, self.steady, calls);
 
         let mut generated = 0usize;
         let mut pending_bytes: Vec<u8> = Vec::new();

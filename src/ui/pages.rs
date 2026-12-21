@@ -39,6 +39,7 @@ enum Event {
     Improve(String),
     Undo,
     Close,
+    Tweak(String),
 }
 
 fn event(message: &str) -> Option<Event> {
@@ -69,6 +70,10 @@ fn event(message: &str) -> Option<Event> {
             .as_str()
             .filter(|data| data.len() <= 4096)
             .map(|data| Event::Improve(data.to_string())),
+        "tweak" => value
+            .as_str()
+            .filter(|data| data.len() <= 1024)
+            .map(|data| Event::Tweak(data.to_string())),
         "undo" => Some(Event::Undo),
         "close" => Some(Event::Close),
         _ => None,
@@ -127,6 +132,7 @@ pub struct Pages {
     insets: Rc<Cell<[f32; 4]>>,
     moded: Option<String>,
     showing: Option<String>,
+    tweaks: HashMap<String, Vec<(String, String)>>,
     seen: u64,
     looks: u32,
     scroll: Rc<Cell<f32>>,
@@ -234,6 +240,7 @@ impl Pages {
                         let document =
                             page::document(&html, dark, false, &crate::pagedata::get(&key));
                         crate::platform::pages::swap(&title, &document);
+                        self.tweaks.clear();
                     }
                     self.follow = None;
                 }
@@ -477,6 +484,31 @@ impl App {
                     self.improve(key, &data, tx);
                     changed = true;
                 }
+                Some(Event::Tweak(data)) => {
+                    if let Ok(part) = serde_json::from_str::<serde_json::Value>(&data)
+                        && let (Some(selector), Some(op)) =
+                            (part["selector"].as_str(), part["op"].as_str())
+                        && !selector.contains(['{', '}', ';', '<', '>', '\\'])
+                        && matches!(op, "bigger" | "smaller" | "space" | "hide")
+                    {
+                        let list = self.pages.tweaks.entry(key.clone()).or_default();
+                        list.push((selector.to_string(), op.to_string()));
+                        list.truncate(40);
+                        self.apply_tweaks(&key);
+                    }
+                }
+                Some(Event::Undo)
+                    if self
+                        .pages
+                        .tweaks
+                        .get(&key)
+                        .is_some_and(|list| !list.is_empty()) =>
+                {
+                    if let Some(list) = self.pages.tweaks.get_mut(&key) {
+                        list.pop();
+                    }
+                    self.apply_tweaks(&key);
+                }
                 Some(Event::Undo) => {
                     if let Some(back) = self.pages.trail.pop() {
                         self.pages.opened.retain(|opened| opened != &back);
@@ -496,6 +528,7 @@ impl App {
                                 &crate::pagedata::get(&back),
                             );
                             crate::platform::pages::swap(&title, &document);
+                            self.pages.tweaks.clear();
                             self.pages.showing = Some(back);
                         }
                         changed = true;
@@ -515,6 +548,9 @@ impl App {
                     changed = true;
                 }
                 Some(Event::Ready) => {
+                    if self.pages.tweaks.get(&key).is_some_and(|list| !list.is_empty()) {
+                        self.apply_tweaks(&key);
+                    }
                     if self.pages.full.as_deref() == Some(key.as_str())
                         && let Some(web) = self.pages.find(&key).and_then(|p| p.web.as_ref())
                     {
@@ -551,6 +587,18 @@ impl App {
             changed = true;
         }
         changed
+    }
+
+    fn apply_tweaks(&self, key: &str) {
+        let css = tweak_css(self.pages.tweaks.get(key).map_or(&[][..], |list| list));
+        let Ok(css) = serde_json::to_string(&css) else {
+            return;
+        };
+        let script = format!("window.__orrynTweak && window.__orrynTweak({css})");
+        match self.pages.find(key).and_then(|page| page.web.as_ref()) {
+            Some(web) => web.run(&script),
+            None => crate::platform::pages::reply(&script),
+        }
     }
 
     fn improve(&mut self, key: String, data: &str, tx: &mut Tx) {
@@ -694,6 +742,41 @@ fn toggle(set: &mut HashSet<String>, key: &str) {
 }
 
 const STATUS_CLEAR: &str = "window.__orrynStatus && window.__orrynStatus('')";
+
+fn tweak_css(list: &[(String, String)]) -> String {
+    let mut order: Vec<&str> = Vec::new();
+    let mut state: HashMap<&str, (i32, i32, bool)> = HashMap::new();
+    for (selector, op) in list {
+        if !state.contains_key(selector.as_str()) {
+            order.push(selector);
+        }
+        let entry = state.entry(selector).or_default();
+        match op.as_str() {
+            "bigger" => entry.0 = (entry.0 + 1).min(6),
+            "smaller" => entry.0 = (entry.0 - 1).max(-6),
+            "space" => entry.1 = (entry.1 + 1).min(8),
+            _ => entry.2 = true,
+        }
+    }
+    let mut css = String::new();
+    for selector in order {
+        let (scale, space, hide) = state[selector];
+        let mut rules = String::new();
+        if scale != 0 {
+            rules.push_str(&format!("zoom:{:.3}!important;", 1.15f32.powi(scale)));
+        }
+        if space > 0 {
+            rules.push_str(&format!("padding:{}px!important;", space * 8));
+        }
+        if hide {
+            rules.push_str("display:none!important;");
+        }
+        if !rules.is_empty() {
+            css.push_str(&format!("{selector}{{{rules}}}\n"));
+        }
+    }
+    css
+}
 
 fn mode_script(full: bool, [top, right, bottom, left]: [f32; 4]) -> String {
     format!(
@@ -1018,7 +1101,25 @@ pub fn view(
                     .on_press(move |app: &mut App| toggle(&mut app.pages.code, &at)),
             );
         }
-        if !super::MOBILE {
+        if super::MOBILE {
+            let (source, name) = (html.to_string(), title.clone());
+            head = head.child(
+                pill(pal, format!("{key}-save"), "Save", false).on_press(
+                    move |app: &mut App, tx: &mut Tx| {
+                        let clean: String = name
+                            .chars()
+                            .map(|c| if "/\\:*?\"<>|".contains(c) || c.is_control() { ' ' } else { c })
+                            .take(60)
+                            .collect();
+                        let file = format!("Documents/{}.html", clean.trim());
+                        match crate::files::save(&file, &page::file(&source)) {
+                            Ok(saved) => app.say(format!("Saved {}", saved.path), tx),
+                            Err(error) => app.say(error, tx),
+                        }
+                    },
+                ),
+            );
+        } else {
             let (source, name) = (html.to_string(), title.clone());
             head = head.child(pill(pal, format!("{key}-save"), "Save", false).on_press(
                 move |app: &mut App, tx: &mut Tx| app.save_page(&name, page::file(&source), tx),
@@ -1283,5 +1384,24 @@ mod host {
         pub fn resize(&self, _: [f32; 2]) {}
 
         pub fn run(&self, _: &str) {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::tweak_css;
+
+    #[test]
+    fn quick_edits_stack_per_part() {
+        let list = [
+            ("h1".to_string(), "bigger".to_string()),
+            ("h1".to_string(), "bigger".to_string()),
+            ("p".to_string(), "hide".to_string()),
+            ("h1".to_string(), "space".to_string()),
+        ];
+        let css = tweak_css(&list);
+        assert!(css.starts_with("h1{zoom:1.32") && css.contains("!important;padding:8px!important;}"));
+        assert!(css.contains("p{display:none!important;}"));
+        assert_eq!(tweak_css(&list[..0]), "");
     }
 }
