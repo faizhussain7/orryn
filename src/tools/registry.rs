@@ -139,7 +139,8 @@ card "Title"
     Name: 40
   line "Over time" "First" "Second"
     Jan: 10 | 20
-  callout "Key point" tone=good
+  callout "Key point" "One sentence that explains it" tone=good
+  choose answer "Pick one" "A" "B" start=none
   step "Title" "Detail"
   check "Task"
   link "Name" https://address
@@ -152,7 +153,23 @@ card "Title"
   each item "Rice | 2; Beans | 5"
     stat "{item_1}" "{item_2}"
 ```
-each repeats the lines indented under it once per item, items separated by ; and fields by |, read as {item}, {item_1}, {item_2}, {i} and {n}; do not put inputs or sliders inside it. Write numbers, prices and names exactly as the user gave them and never add units or currency. Combine them freely, pick only what suits the answer, and fill them with real values. You are not limited to these. When a picture of your own would explain it better, such as an illustration, a map of an idea, an animation or a chart of another kind, or when the user needs something interactive, such as a game, calculator or small app, design it yourself as one complete ```html page with its CSS, SVG and JavaScript inside and nothing loaded from the internet."#;
+start=none leaves a choice unselected, which a quiz needs. each repeats the lines indented under it once per item, items separated by ; and fields by |, read as {item}, {item_1}, {item_2}, {i} and {n}; do not put inputs or sliders inside it. Write numbers, prices and names exactly as the user gave them and never add units or currency. Combine them freely, pick only what suits the answer, and fill them with real values. You are not limited to these. When a picture of your own would explain it better, such as an illustration, a map of an idea, an animation or a chart of another kind, or when the user needs something interactive, such as a game, calculator or small app, design it yourself as one complete ```html page with its CSS, SVG and JavaScript inside and nothing loaded from the internet."#;
+
+pub fn example(prompt: &str) -> Option<&'static str> {
+    let lower = prompt.to_lowercase();
+    let has = |words: &[&str]| words.iter().any(|w| lower.contains(w));
+    if has(&["quiz", "test me", "flashcard"]) {
+        Some("\n\nFor a quiz, ask one question per card:\n```ui\ncard \"Quiz\"\n  text \"What is the capital of France?\"\n  choose answer \"Your answer\" \"Paris\" \"Rome\" \"Madrid\" start=none\n  stat \"You chose\" \"{answer}\"\n```")
+    } else if has(&[" vs ", "versus", "compare", "difference between"]) {
+        Some("\n\nFor a comparison, use stats side by side, then a table, then a verdict:\n```ui\ncard \"A vs B\"\n  row\n    stat \"A\" \"Value\"\n    stat \"B\" \"Value\"\n  table \"Specs\"\n    Spec | A | B\n    Name | x | y\n  callout \"Pick\" \"One sentence verdict\" tone=good\n```")
+    } else if has(&["budget", "calculator", "calculate", "loan", "savings"]) {
+        Some("\n\nFor a calculation, use sliders and show the result with stat and progress:\n```ui\ncard \"Budget\"\n  slider income \"Income\" 1000 10000 4000\n  slider rent \"Rent\" 300 5000 1200\n  stat \"Left\" \"{income - rent}\"\n  progress \"Rent share\" {rent / income * 100}\n```")
+    } else if has(&["plan my", "schedule", "itinerary", "routine", "checklist"]) {
+        Some("\n\nFor a plan, use steps or a plan list, one line each:\n```ui\ncard \"Plan\"\n  plan 1\n    First thing\n    Second thing\n  facts \"Details\"\n    When: Monday\n```")
+    } else {
+        None
+    }
+}
 
 pub fn guide(device: bool, web: bool, shapes: bool) -> String {
     let mut guide = format!("You run in Orryn on the user's {DEVICE}.");

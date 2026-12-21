@@ -41,7 +41,7 @@ use crate::update::Updater;
 use theme::{Kind, Pal, button, display, label, strong};
 
 pub use desktop::saved_frame;
-pub use scenes::SCENES;
+pub use scenes::{SCENES, SHOWCASE};
 
 pub const TITLE_BAR: f32 = 40.0;
 

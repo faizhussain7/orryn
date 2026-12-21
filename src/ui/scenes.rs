@@ -46,7 +46,92 @@ pub const SCENES: &[Scene] = &[
         app.menu = Some((1, 120.0, 160.0));
     }),
     ("rich", rich),
+    ("ui-compare", |app| showcase(app, 0)),
+    ("ui-budget", |app| showcase(app, 1)),
+    ("ui-quiz", |app| showcase(app, 2)),
+    ("ui-trip", |app| showcase(app, 3)),
+    ("ui-charts", |app| showcase(app, 4)),
+    ("ui-tabs", |app| showcase(app, 5)),
+    ("ui-plan", |app| showcase(app, 6)),
+    ("ui-dashboard", |app| showcase(app, 7)),
+    ("ui-form", |app| showcase(app, 8)),
+    ("ui-messy", |app| showcase(app, 9)),
+    ("ui-trend", |app| showcase(app, 10)),
+    ("ui-long", |app| showcase(app, 11)),
+    ("ui-streaming", |app| {
+        showcase(app, 10);
+        if let Some(last) = app.chat.messages.last_mut() {
+            last.body.truncate(last.body.find("  stat \"Steps").unwrap_or(40));
+            last.streaming = true;
+        }
+    }),
+    ("ui-light", |app| {
+        showcase(app, 0);
+        app.state.write().settings.dark_mode = false;
+    }),
 ];
+
+pub const SHOWCASE: &[(&str, &str)] = &[
+    (
+        "Compare the Pixel 9 and iPhone 16",
+        "Here is how they compare.\n```ui\ncard \"Pixel 9 vs iPhone 16\"\n  row\n    stat \"Pixel 9\" \"$799\"\n    stat \"iPhone 16\" \"$799\"\n  table \"Specs\"\n    Spec | Pixel 9 | iPhone 16\n    Battery | 4700 mAh | 3561 mAh\n    Screen | 6.3 in | 6.1 in\n    Storage | 128 GB | 128 GB\n  callout \"Pick\" \"Choose the Pixel for battery life, the iPhone for video.\" tone=good\n```\nWant a closer look at the cameras?",
+    ),
+    (
+        "Help me see if my rent is okay",
+        "Move the sliders to try your numbers.\n```ui\ncard \"Rent check\"\n  slider income \"Monthly income\" 1000 10000 4000\n  slider rent \"Rent\" 300 5000 1200\n  stat \"Left each month\" \"{income - rent}\"\n  progress \"Share of income\" {rent / income * 100}\n  callout \"Guide\" \"Many people aim to keep rent under 30% of income.\" tone=warn\n  button \"Ask about this\" > Is {rent} rent okay for {income} income?\n```",
+    ),
+    (
+        "Quiz me on capitals",
+        "One question to start.\n```ui\ncard \"Capital quiz\"\n  text \"What is the capital of France?\"\n  choose answer \"Your answer\" \"Paris\" \"Rome\" \"Madrid\" start=none\n  stat \"Result\" \"{if(answer == '', 'Pick an answer', if(answer == 'Paris', 'Correct', 'Try again'))}\"\n  button \"Next question\" > Ask me another capital\n```",
+    ),
+    (
+        "Plan a weekend in Paris",
+        "A relaxed weekend.\n```ui\ncard \"Weekend in Paris\"\n  facts \"Trip\"\n    Where: Paris\n    When: Friday to Sunday\n    Budget: 600\n  step \"Friday\" \"Arrive, walk along the Seine\"\n  step \"Saturday\" \"Louvre in the morning, Montmartre at night\"\n  step \"Sunday\" \"Market, then the train home\"\n  check \"Passport\"\n  check \"Train tickets\"\n  check \"Museum pass\"\n  link \"Visit Paris\" https://www.parisinfo.com\n```",
+    ),
+    (
+        "Show my spending this year",
+        "Here is the year so far.\n```ui\ncard \"Spending\"\n  chart \"By month\"\n    Jan: 1200\n    Feb: 950\n    Mar: 1400\n    Apr: 1100\n  line \"Income and spending\" \"Income\" \"Spending\"\n    Jan: 2000 | 1200\n    Feb: 2000 | 950\n    Mar: 2100 | 1400\n    Apr: 2100 | 1100\n  share \"Where it goes\"\n    Rent: 55\n    Food: 25\n    Fun: 20\n```",
+    ),
+    (
+        "Explain Rust ownership in sections",
+        "Three parts.\n```ui\ntabs\n  tab \"Owner\"\n    text \"Each value has one owner.\"\n    bullet \"When the owner goes out of scope, the value is dropped\"\n  tab \"Borrow\"\n    text \"You can lend a value out without giving it away.\"\n    badge \"& and &mut\"\n  tab \"Lifetimes\"\n    text \"The compiler checks that borrows never outlive their owner.\"\n```",
+    ),
+    (
+        "Plan my training week",
+        "Here is a simple week.\n```ui\ncard \"Training week\"\n  plan 2\n    Mobility and a short run\n    Strength\n    Rest day\n    Long run\n  each d \"Mon | Run; Tue | Strength; Wed | Rest; Thu | Swim\"\n    row\n      badge \"{d_1}\"\n      text \"{d_2}\"\n```",
+    ),
+    (
+        "Give me a project health summary",
+        "Looking healthy.\n```ui\ncard \"Project health\"\n  row\n    stat \"Open issues\" \"14\"\n    stat \"Closed this week\" \"9\"\n  row\n    ring \"Tests passing\" 92\n    ring \"Coverage\" 78\n  rating \"Team mood\" 4.5\n  row\n    badge \"On track\"\n    badge \"2 blockers\"\n  divider\n  note \"Updated today\"\n```",
+    ),
+    (
+        "Make me a simple order form",
+        "Fill this in.\n```ui\ncard \"Coffee order\"\n  input name \"Your name\"\n  choose size \"Size\" \"Small\" \"Medium\" \"Large\"\n  toggle oat \"Oat milk\"\n  slider shots \"Extra shots\" 0 4 1\n  stat \"Summary\" \"{size}, {shots} extra shots\"\n  button \"Order\" > Order a {size} coffee for {name}\n```",
+    ),
+    (
+        "Quick facts about Zig",
+        "Some quick facts.\n```ui\n- card 'Zig'\n  - stat 'Born' '2016'\n  - progress 'Popularity' {40 + 5}\n  - text 'A small systems language'\n  - mysterious 'thing' 'here'\n  - link 'Docs' https://example.com/zig\n  - stat 'Missing value'\n```",
+    ),
+    (
+        "How am I doing this week?",
+        "Steady progress.\n```ui\ncard \"This week\"\n  row\n    stat \"Steps\" \"8,420\" \"+12%\" trend=\"4,5,6,5,7,8\"\n    stat \"Sleep\" \"7h 10m\" \"-5%\" trend=\"8,7,7,6,7,7\"\n  stat \"Steps today\" \"8,420\"\n```",
+    ),
+    (
+        "Explain my options",
+        "Here is a long one.\n```ui\ncard \"A title that is quite long and has to wrap onto a second line on a narrow phone\"\n  callout \"Heads up\" \"This is a very long explanation that should wrap neatly across several lines without clipping or overflowing the card edge on a small screen.\" tone=warn\n  row\n    badge \"New\"\n    text \"A long line of text beside a badge that must wrap beside it, not under it.\"\n  button \"A button with a rather long label that wraps\" > Tell me more\n```",
+    ),
+];
+
+fn showcase(app: &mut App, at: usize) {
+    sample_model(app);
+    let Some((ask, reply)) = SHOWCASE.get(at) else {
+        return;
+    };
+    app.chat.messages = vec![
+        Message { id: 1, user: true, body: (*ask).into(), time: "09:41".into(), ..Message::default() },
+        Message { id: 2, body: (*reply).into(), time: "09:41".into(), ..Message::default() },
+    ];
+}
 
 fn rich(app: &mut App) {
     sample_model(app);

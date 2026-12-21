@@ -112,6 +112,8 @@ pub struct Node {
     pub id: String,
     pub when: Option<String>,
     pub tone: String,
+    pub start: Option<String>,
+    pub trend: Option<String>,
     pub action: Option<Action>,
     pub lines: Vec<String>,
     pub children: Vec<Node>,
@@ -137,6 +139,8 @@ impl Node {
             id: String::new(),
             when: None,
             tone: String::new(),
+            start: None,
+            trend: None,
             action: None,
             lines: Vec::new(),
             children: Vec::new(),
@@ -240,6 +244,24 @@ pub fn split(body: &str) -> Vec<Part> {
         parts.push(Part::Markdown(prose.trim_matches('\n').to_string()));
     }
     parts
+}
+
+pub fn unfinished(body: &str) -> bool {
+    let mut open = false;
+    let mut code = false;
+    for line in body.lines() {
+        let mark = line.trim().to_ascii_lowercase();
+        if open {
+            open = !(mark.starts_with("```") && mark != "```ui");
+        } else if mark.starts_with("```") {
+            if code || !(mark == "```ui" || mark == "```surface") {
+                code = !code;
+            } else {
+                open = true;
+            }
+        }
+    }
+    open
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -437,7 +459,7 @@ fn node(line: &str) -> Option<Node> {
     if rest.is_empty() && matches!(word.as_str(), "end" | "ui") {
         return None;
     }
-    let element_like = rest.starts_with('"') || rest.starts_with("http");
+    let element_like = rest.starts_with('"') || rest.starts_with('\'') || rest.starts_with("http");
     if matches!(
         word.as_str(),
         "image" | "img" | "picture" | "photo" | "gallery"
@@ -480,6 +502,8 @@ fn node(line: &str) -> Option<Node> {
                     "id" => node.id = value,
                     "when" | "if" => node.when = Some(value),
                     "tone" => node.tone = value,
+                    "start" | "default" => node.start = Some(value),
+                    "trend" | "spark" => node.trend = Some(value),
                     _ => node.args.push(value),
                 }
             }
@@ -562,12 +586,29 @@ fn parse_action(text: &str) -> Action {
 }
 
 fn tokens(text: &str) -> Vec<(String, bool)> {
+    let chars: Vec<char> = text.chars().collect();
     let mut found = Vec::new();
     let mut token = String::new();
     let mut quoted = false;
+    let mut single = false;
     let mut was_quoted = false;
-    for c in text.chars() {
+    let mut braces = 0usize;
+    for (at, &c) in chars.iter().enumerate() {
         match c {
+            '\'' if !quoted && token.is_empty() && !was_quoted => {
+                quoted = true;
+                single = true;
+                was_quoted = true;
+            }
+            '\'' if quoted && single => {
+                if chars.get(at + 1).is_none_or(|next| next.is_whitespace()) {
+                    quoted = false;
+                    single = false;
+                } else {
+                    token.push(c);
+                }
+            }
+            '"' if quoted && single => token.push(c),
             '"' => {
                 if token.is_empty() {
                     was_quoted = true;
@@ -577,7 +618,15 @@ fn tokens(text: &str) -> Vec<(String, bool)> {
                     token.push(c);
                 }
             }
-            c if c.is_whitespace() && !quoted => {
+            '{' if !quoted => {
+                braces += 1;
+                token.push(c);
+            }
+            '}' if !quoted => {
+                braces = braces.saturating_sub(1);
+                token.push(c);
+            }
+            c if c.is_whitespace() && !quoted && braces == 0 => {
                 if !token.is_empty() || was_quoted {
                     found.push((std::mem::take(&mut token), was_quoted));
                 }
@@ -597,13 +646,18 @@ pub fn defaults(nodes: &[Node], values: &mut HashMap<String, String>) {
         let start = match node.kind {
             Kind::Slider => {
                 let min = node.arg(1);
-                let start = node.args.get(3).map_or(min, String::as_str);
-                Some(start.to_string())
+                let start = node.start.as_deref().or(node.args.get(3).map(String::as_str));
+                Some(start.unwrap_or(min).to_string())
             }
             Kind::Toggle | Kind::Check => {
-                Some(u8::from(matches!(node.arg(1), "on" | "true" | "1")).to_string())
+                let on = node.start.as_deref().unwrap_or(node.arg(1));
+                Some(u8::from(matches!(on, "on" | "true" | "1" | "yes")).to_string())
             }
-            Kind::Choose => Some(node.arg(1).to_string()),
+            Kind::Choose => Some(match node.start.as_deref() {
+                Some("none" | "") => String::new(),
+                Some(chosen) => chosen.to_string(),
+                None => node.arg(1).to_string(),
+            }),
             Kind::Input => Some(String::new()),
             _ => None,
         };
@@ -1121,6 +1175,72 @@ pub fn problems(body: &str) -> Vec<String> {
     }
     all.truncate(MOST_PROBLEMS);
     all
+}
+
+fn digits(text: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut now = String::new();
+    for c in text.chars().chain(std::iter::once(' ')) {
+        if c.is_ascii_digit() || (c == '.' && !now.is_empty()) || (c == ',' && !now.is_empty()) {
+            now.push(c);
+        } else {
+            let cleaned = now.replace(',', "");
+            let cleaned = cleaned.trim_end_matches('.');
+            if !cleaned.is_empty() && !found.iter().any(|f| f == cleaned) {
+                found.push(cleaned.to_string());
+            }
+            now.clear();
+        }
+    }
+    found
+}
+
+fn figures(nodes: &[Node], out: &mut Vec<String>) {
+    for node in nodes {
+        let mut texts: Vec<&str> = Vec::new();
+        match node.kind {
+            Kind::Stat | Kind::Ring | Kind::Progress | Kind::Rating => {
+                texts.push(node.arg(1));
+                if node.kind == Kind::Stat {
+                    texts.push(node.arg(2));
+                }
+            }
+            Kind::Chart | Kind::Line | Kind::Share | Kind::Facts | Kind::Table => {
+                texts.extend(node.lines.iter().map(String::as_str));
+            }
+            _ => {}
+        }
+        for text in texts.into_iter().filter(|t| !t.contains('{')) {
+            let text = text.split_once(':').map_or(text, |(_, rest)| rest);
+            out.extend(digits(text));
+        }
+        figures(&node.children, out);
+    }
+}
+
+pub fn unsupported(answer: &str, evidence: &str) -> Option<String> {
+    let known = digits(evidence);
+    let mut shown = Vec::new();
+    for source in sources(answer) {
+        figures(&parse(&source), &mut shown);
+    }
+    let mut missing: Vec<String> = Vec::new();
+    for figure in shown {
+        let plain = figure.trim_start_matches('0');
+        let small = figure.len() < 2;
+        if !small && !known.iter().any(|k| k == &figure || k == plain) && !missing.contains(&figure)
+        {
+            missing.push(figure);
+        }
+    }
+    missing.truncate(5);
+    if missing.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "Your ui block shows these numbers, which the user and the tool results never gave: {}. Answer again with the whole reply, using only numbers from them, and leave out anything you do not know.",
+        missing.join(", ")
+    ))
 }
 
 pub fn fault(answer: &str) -> Option<String> {

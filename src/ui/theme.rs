@@ -53,7 +53,7 @@ impl Pal {
                 border_strong: hex(0x3C3C3F),
                 text: hex(0xF2F2F0),
                 secondary: hex(0xB5B5B2),
-                muted: hex(0x858582),
+                muted: hex(0x8F8F8C),
                 accent: hex(0xE5A446),
                 accent_fg: hex(0x181004),
                 accent_soft: hex(0xE5A446).alpha(0.13),
@@ -234,4 +234,39 @@ pub fn section_title(p: &Pal, title: &str) -> El {
         .pt(12.0)
         .px(4.0)
         .child(display(title, 17.0, p.text))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn light(c: Color) -> f32 {
+        0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b
+    }
+
+    fn contrast(a: Color, b: Color) -> f32 {
+        let (high, low) = (light(a).max(light(b)), light(a).min(light(b)));
+        (high + 0.05) / (low + 0.05)
+    }
+
+    #[test]
+    fn words_and_marks_are_readable_on_every_surface_in_both_themes() {
+        for dark in [true, false] {
+            let pal = Pal::new(dark);
+            for (name, ground) in [("card", pal.card), ("raised", pal.raised), ("bg", pal.bg)] {
+                for (role, color) in [
+                    ("text", pal.text),
+                    ("secondary", pal.secondary),
+                    ("muted", pal.muted),
+                    ("accent", pal.accent),
+                    ("success", pal.success),
+                    ("danger", pal.danger),
+                ] {
+                    let ratio = contrast(color, ground);
+                    assert!(ratio >= 4.5, "{role} on {name} (dark={dark}) is {ratio:.2}");
+                }
+            }
+            assert!(contrast(pal.accent_fg, pal.accent) >= 4.5, "button text dark={dark}");
+        }
+    }
 }

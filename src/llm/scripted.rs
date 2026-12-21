@@ -1,0 +1,148 @@
+use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+use serde_json::Value;
+
+use super::{ChatMsg, GenerationStats, InferenceEngine};
+use crate::state::SharedState;
+
+static SCRIPTS: Mutex<Option<HashMap<usize, Arc<Script>>>> = Mutex::new(None);
+
+#[derive(Default)]
+pub struct Script {
+    replies: Mutex<VecDeque<String>>,
+    pub seen: Mutex<Vec<Seen>>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Seen {
+    pub users: Vec<String>,
+    pub tools: Vec<String>,
+    pub results: Vec<String>,
+    pub context: String,
+}
+
+impl Seen {
+    pub fn last_user(&self) -> &str {
+        self.users.last().map_or("", String::as_str)
+    }
+}
+
+impl Script {
+    pub fn calls(&self) -> usize {
+        self.seen.lock().unwrap().len()
+    }
+
+    pub fn seen(&self, at: usize) -> Seen {
+        self.seen.lock().unwrap()[at].clone()
+    }
+
+    pub fn left(&self) -> usize {
+        self.replies.lock().unwrap().len()
+    }
+}
+
+pub struct Install {
+    key: usize,
+    pub script: Arc<Script>,
+}
+
+impl Drop for Install {
+    fn drop(&mut self) {
+        if let Some(all) = SCRIPTS.lock().unwrap().as_mut() {
+            all.remove(&self.key);
+        }
+    }
+}
+
+fn key(state: &SharedState) -> usize {
+    Arc::as_ptr(state) as *const () as usize
+}
+
+pub fn install(state: &SharedState, replies: &[&str]) -> Install {
+    let script = Arc::new(Script {
+        replies: Mutex::new(replies.iter().map(|reply| reply.to_string()).collect()),
+        seen: Mutex::default(),
+    });
+    let key = key(state);
+    SCRIPTS
+        .lock()
+        .unwrap()
+        .get_or_insert_with(HashMap::new)
+        .insert(key, script.clone());
+    Install { key, script }
+}
+
+pub fn engine(state: &SharedState) -> Option<Box<dyn InferenceEngine>> {
+    let script = SCRIPTS.lock().unwrap().as_ref()?.get(&key(state))?.clone();
+    Some(Box::new(Scripted { script }))
+}
+
+struct Scripted {
+    script: Arc<Script>,
+}
+
+impl InferenceEngine for Scripted {
+    fn label(&self) -> &str {
+        "Scripted model"
+    }
+
+    fn ready(&self) -> bool {
+        true
+    }
+
+    fn supports_tools(&self) -> bool {
+        true
+    }
+
+    fn generate_stream(
+        &self,
+        messages: &[ChatMsg],
+        tools: &[Value],
+        memory_context: &str,
+        cancel: &AtomicBool,
+        on_chunk: &mut dyn FnMut(&str) -> bool,
+    ) -> Result<GenerationStats, String> {
+        self.script.seen.lock().unwrap().push(Seen {
+            users: messages
+                .iter()
+                .filter_map(|message| match message {
+                    ChatMsg::User(text) => Some(text.clone()),
+                    _ => None,
+                })
+                .collect(),
+            results: messages
+                .iter()
+                .filter_map(|message| match message {
+                    ChatMsg::Tool { content, .. } => Some(content.clone()),
+                    _ => None,
+                })
+                .collect(),
+            tools: tools
+                .iter()
+                .filter_map(|tool| tool["function"]["name"].as_str().map(String::from))
+                .collect(),
+            context: memory_context.to_string(),
+        });
+        let reply = self
+            .script
+            .replies
+            .lock()
+            .unwrap()
+            .pop_front()
+            .unwrap_or_else(|| "The script ran out of replies.".into());
+        let chars: Vec<char> = reply.chars().collect();
+        for piece in chars.chunks(24) {
+            if cancel.load(Ordering::Relaxed) || !on_chunk(&piece.iter().collect::<String>()) {
+                break;
+            }
+        }
+        Ok(GenerationStats {
+            model_name: "Scripted model".into(),
+            tokens: chars.len(),
+            tok_per_sec: 0.0,
+            truncated: false,
+        })
+    }
+}

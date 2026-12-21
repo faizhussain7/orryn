@@ -1503,7 +1503,64 @@ mod host {
 
 #[cfg(test)]
 mod tests {
-    use super::tweak_css;
+    use super::{Event, event, tweak_css};
+
+    fn kind(message: &str) -> &'static str {
+        match event(message) {
+            None => "none",
+            Some(Event::Height(_)) => "height",
+            Some(Event::Wheel(_)) => "wheel",
+            Some(Event::Error(_)) => "error",
+            Some(Event::Ready) => "ready",
+            Some(Event::Send(_)) => "send",
+            Some(Event::Save(_)) => "save",
+            Some(Event::Tool(_)) => "tool",
+            Some(Event::Improve(_)) => "improve",
+            Some(Event::Undo) => "undo",
+            Some(Event::Close) => "close",
+            Some(Event::Tweak(_)) => "tweak",
+            Some(Event::Keep) => "keep",
+        }
+    }
+
+    #[test]
+    fn every_message_a_page_can_send_is_understood() {
+        for (message, expected) in [
+            (r#"{"t":"height","v":300}"#, "height"),
+            (r#"{"t":"wheel","v":-12.5}"#, "wheel"),
+            (r#"{"t":"error","v":"boom"}"#, "error"),
+            (r#"{"t":"ready","v":1}"#, "ready"),
+            (r#"{"t":"send","v":"hello"}"#, "send"),
+            (r#"{"t":"save","v":"{}"}"#, "save"),
+            (r#"{"t":"tool","v":"{}"}"#, "tool"),
+            (r#"{"t":"improve","v":"{}"}"#, "improve"),
+            (r#"{"t":"tweak","v":"{}"}"#, "tweak"),
+            (r#"{"t":"undo","v":1}"#, "undo"),
+            (r#"{"t":"keep","v":1}"#, "keep"),
+            (r#"{"t":"close","v":1}"#, "close"),
+        ] {
+            assert_eq!(kind(message), expected, "{message}");
+        }
+    }
+
+    #[test]
+    fn a_broken_or_hostile_message_is_ignored() {
+        let long = format!(r#"{{"t":"tool","v":"{}"}}"#, "x".repeat(5000));
+        let huge = format!(r#"{{"t":"save","v":"{}"}}"#, "x".repeat(70000));
+        for message in [
+            "",
+            "not json",
+            r#"{"v":1}"#,
+            r#"{"t":"nothing","v":1}"#,
+            r#"{"t":"height","v":"tall"}"#,
+            r#"{"t":"send","v":""}"#,
+            r#"{"t":"send","v":5}"#,
+            long.as_str(),
+            huge.as_str(),
+        ] {
+            assert_eq!(kind(message), "none", "{message:.60}");
+        }
+    }
 
     #[test]
     fn quick_edits_stack_per_part() {

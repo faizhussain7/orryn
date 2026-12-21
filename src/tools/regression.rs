@@ -1,0 +1,156 @@
+use serde_json::{Value, json};
+
+use super::registry::{TOOLS, offered_here};
+use super::{Check, ToolCall, check_action, extract_llm_tool_calls, openai_tool_schemas};
+
+fn sample(schema: &Value) -> Value {
+    let mut args = serde_json::Map::new();
+    let properties = schema["properties"].as_object().cloned().unwrap_or_default();
+    for (name, spec) in properties {
+        let value = match spec["type"].as_str() {
+            Some("integer") => json!(1),
+            Some("boolean") => json!(false),
+            Some("array") => json!(["one", "two"]),
+            _ => match spec["enum"].as_array().and_then(|list| list.first()) {
+                Some(first) => first.clone(),
+                None => json!("example"),
+            },
+        };
+        args.insert(name, value);
+    }
+    Value::Object(args)
+}
+
+fn formats(name: &str, args: &Value) -> Vec<(&'static str, String)> {
+    let call = json!({ "name": name, "arguments": args }).to_string();
+    vec![
+        ("tagged", format!("<tool_call>\n{call}\n</tool_call>")),
+        ("fenced", format!("I will look.\n```json\n{call}\n```")),
+        ("bare", call),
+    ]
+}
+
+fn everything() -> Vec<Value> {
+    openai_tool_schemas(true, true)
+}
+
+#[test]
+fn every_tool_is_declared_once_with_a_usable_schema() {
+    let mut seen = std::collections::HashSet::new();
+    for spec in TOOLS {
+        assert!(seen.insert(spec.name), "{} is declared twice", spec.name);
+        assert!(!spec.description.trim().is_empty(), "{} has no description", spec.name);
+        let schema = super::registry::tool_parameters_schema(spec.name);
+        assert_eq!(schema["type"], "object", "{}", spec.name);
+        let properties = schema["properties"].as_object().unwrap_or_else(|| panic!("{} has no properties", spec.name));
+        for need in schema["required"].as_array().into_iter().flatten() {
+            let need = need.as_str().unwrap();
+            assert!(properties.contains_key(need), "{} requires {need}, which is not a property", spec.name);
+        }
+    }
+}
+
+#[test]
+fn only_the_tools_that_work_here_are_offered() {
+    for tool in everything() {
+        let name = tool["function"]["name"].as_str().unwrap();
+        assert!(TOOLS.iter().any(|spec| spec.name == name), "{name} is not declared");
+        assert!(offered_here(name), "{name} is offered but does not work here");
+    }
+    assert!(openai_tool_schemas(false, false).is_empty());
+    let web: Vec<String> = openai_tool_schemas(false, true)
+        .iter()
+        .filter_map(|tool| tool["function"]["name"].as_str().map(String::from))
+        .collect();
+    assert!(web.iter().any(|name| name == "browse"), "{web:?}");
+    assert!(!web.iter().any(|name| name == "run_command" || name == "find_contacts"), "{web:?}");
+}
+
+#[test]
+fn every_offered_tool_is_understood_in_every_written_format() {
+    for tool in everything() {
+        let name = tool["function"]["name"].as_str().unwrap().to_string();
+        let args = sample(&tool["function"]["parameters"]);
+        for (format, text) in formats(&name, &args) {
+            let calls = extract_llm_tool_calls(&text);
+            assert_eq!(calls.len(), 1, "{name} in {format} gave {} calls: {text}", calls.len());
+            assert_eq!(calls[0].0.name, name, "{name} in {format}");
+            if let Err(error) = &calls[0].1 {
+                assert!(!error.to_lowercase().contains("unknown tool"), "{name} in {format}: {error}");
+            }
+        }
+    }
+}
+
+#[test]
+fn damaged_calls_for_every_tool_are_still_read() {
+    for tool in everything() {
+        let name = tool["function"]["name"].as_str().unwrap().to_string();
+        let args = sample(&tool["function"]["parameters"]);
+        let call = json!({ "name": name, "arguments": args }).to_string();
+        let broken = [
+            ("missing close brace", format!("<tool_call>{}</tool_call>", &call[..call.len() - 1])),
+            ("trailing text", format!("<tool_call>{call}</tool_call>\nDone.")),
+            ("spaces inside tags", format!("<tool_call>\n\n  {call}  \n\n</tool_call>")),
+        ];
+        for (what, text) in broken {
+            let calls = extract_llm_tool_calls(&text);
+            assert!(
+                calls.first().is_some_and(|(record, _)| record.name == name),
+                "{name} with {what} was not read: {text}"
+            );
+        }
+    }
+}
+
+#[test]
+fn every_browser_action_becomes_a_browser_call() {
+    for action in crate::browse::ACTIONS {
+        let text = format!(
+            "<tool_call>{{\"name\":\"browser\",\"arguments\":{{\"action\":\"{action}\",\"item\":1,\"text\":\"x\"}}}}</tool_call>"
+        );
+        let calls = extract_llm_tool_calls(&text);
+        assert_eq!(calls.len(), 1, "{action}");
+        match &calls[0].1 {
+            Ok(ToolCall::Browser { action: got, .. }) => assert_eq!(got, action),
+            other => panic!("{action} became {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn a_tool_that_does_not_exist_is_never_made_up() {
+    let text = "<tool_call>{\"name\":\"format_the_disk\",\"arguments\":{}}</tool_call>";
+    let calls = extract_llm_tool_calls(text);
+    assert!(calls.iter().all(|(_, call)| call.is_err()), "{calls:?}");
+}
+
+#[test]
+fn pages_can_reach_only_the_reading_tools() {
+    for name in ["device_status", "calendar", "location", "memories"] {
+        assert!(super::page_tool(name, &json!({})).is_some(), "{name}");
+    }
+    assert!(super::page_tool("contacts", &json!({ "query": "a" })).is_some());
+    assert!(super::page_tool("contacts", &json!({})).is_none());
+    for name in ["run_command", "browser", "write_file", "send_reminder", "open_app", "save_memory", "tap", ""] {
+        assert!(super::page_tool(name, &json!({ "query": "a", "days": 3 })).is_none(), "{name}");
+    }
+    match super::page_tool("calendar", &json!({ "days": 99999 })) {
+        Some(ToolCall::ListCalendar { days }) => assert!((1..=60).contains(&days)),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn commands_and_file_writes_ask_unless_the_user_allowed_them() {
+    use crate::access::Access;
+    let wipe = ToolCall::RunCommand { command: "rm -rf /".into() };
+    for access in [Access::Ask, Access::Edits, Access::Run, Access::Full] {
+        assert!(matches!(check_action(&wipe, access, false), Check::Ask(_) | Check::Refuse(_)), "{access:?}");
+    }
+    let harmless = ToolCall::RunCommand { command: "echo hello".into() };
+    assert!(matches!(check_action(&harmless, Access::Ask, false), Check::Ask(_)));
+    assert!(matches!(check_action(&harmless, Access::Run, false), Check::Go));
+    let hidden = ToolCall::RunCommand { command: "echo \u{202e}hello".into() };
+    assert!(matches!(check_action(&hidden, Access::Full, false), Check::Refuse(_)));
+}

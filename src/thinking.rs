@@ -80,6 +80,7 @@ const STEMS: &[&str] = &[
 const CORRECTIONS: &[&str] = &["again", "instead", "not", "dont", "still", "wrong"];
 const LONG: usize = 60;
 const WORTH: usize = 9;
+const PAGE_THOUGHT: usize = 1200;
 const BRIEF: usize = if cfg!(target_os = "android") {
     160
 } else {
@@ -107,7 +108,11 @@ impl Thinking {
         match self {
             Self::On => Some(limit),
             Self::Off => None,
-            Self::Auto if page || attachment || hard(prompt) => Some(limit),
+            Self::Auto if page => Some(match limit {
+                0 => PAGE_THOUGHT,
+                limit => limit.min(PAGE_THOUGHT),
+            }),
+            Self::Auto if attachment || hard(prompt) => Some(limit),
             Self::Auto if worth(prompt) => Some(match limit {
                 0 => BRIEF,
                 limit => limit.min(BRIEF),

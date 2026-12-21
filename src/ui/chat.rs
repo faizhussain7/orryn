@@ -388,13 +388,27 @@ fn bubble(app: &App, pal: &Pal, kit: &Kit, message: &Message, width: f32, last: 
     }
     if !answer.is_empty() {
         if app.state.read().settings.show_cards {
-            for (index, part) in split(answer).into_iter().enumerate() {
+            let parts = split(answer);
+            let count = parts.len();
+            for (index, part) in parts.into_iter().enumerate() {
+                let last_part = index + 1 == count;
                 reply = reply.child(match part {
                     Part::Markdown(text) => markdown(kit, text, &format!("{key}-md{index}")),
                     Part::Surface(nodes) => {
                         let scope = format!("{key}-ui{index}");
-                        surface::view(app, pal, kit, &nodes, &scope, width, &pictures)
-                            .transition(arrive())
+                        let view = surface::view(app, pal, kit, &nodes, &scope, width, &pictures)
+                            .transition(arrive());
+                        if message.streaming && last_part && crate::surface::unfinished(answer) {
+                            col().w_full().gap(8.0).child(view).child(
+                                Skeleton::new()
+                                    .width(width * 0.6)
+                                    .height(12.0)
+                                    .build(kit)
+                                    .key(format!("{key}-more{index}")),
+                            )
+                        } else {
+                            view
+                        }
                     }
                     Part::Page(html) => {
                         super::pages::view(app, pal, kit, message, index, &html, width, last)

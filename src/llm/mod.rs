@@ -3,6 +3,8 @@ mod cores;
 #[cfg(feature = "llm")]
 mod grammar;
 mod echo;
+#[cfg(test)]
+pub mod scripted;
 
 #[cfg(feature = "llm")]
 mod llama;
@@ -115,6 +117,10 @@ fn engine(
     page: bool,
     steady: bool,
 ) -> Box<dyn InferenceEngine> {
+    #[cfg(test)]
+    if let Some(engine) = scripted::engine(state) {
+        return engine;
+    }
     let guard = state.read();
     let active = guard.settings.active_model.clone();
     let info = active.as_ref().and_then(|id| guard.find_model(id));

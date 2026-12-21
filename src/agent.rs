@@ -523,7 +523,10 @@ impl Worker {
             });
         }
         let shapes = !page && self.state.read().settings.show_cards;
-        let context = system_prompt(&memory_context, device_tools, web_tools, shapes);
+        let mut context = system_prompt(&memory_context, device_tools, web_tools, shapes);
+        if shapes && let Some(example) = tools::example(&prompt) {
+            context.push_str(example);
+        }
         self.publish(|p| {
             p.step(StepKind::Model, |s| {
                 s.label = "Model ready".into();
@@ -570,6 +573,7 @@ impl Worker {
         let mut total_tokens = 0usize;
         let mut rewriting = false;
         let mut tidied = false;
+        let mut figured = false;
         let mut page_checked = false;
         let mut hurried = false;
         let mut model_name = label;
@@ -850,6 +854,12 @@ impl Worker {
                 } else if !tidied && let Some(fault) = crate::surface::fault(answer) {
                     tidied = true;
                     Some(fault)
+                } else if !figured
+                    && messages.iter().any(|m| matches!(m, ChatMsg::Tool { .. }))
+                    && let Some(note) = crate::surface::unsupported(answer, &evidence(&messages))
+                {
+                    figured = true;
+                    Some(note)
                 } else if nudged {
                     None
                 } else {
@@ -2057,6 +2067,19 @@ fn stalled(answer: &str, untried: bool) -> Option<&'static str> {
     }
     (untried && REFUSALS.iter().any(|words| lower.contains(words)))
         .then_some("You have tools for this. If my request needs one, use it now, then answer.")
+}
+
+fn evidence(messages: &[ChatMsg]) -> String {
+    let mut text = String::new();
+    for message in messages {
+        match message {
+            ChatMsg::User(said) => text.push_str(said),
+            ChatMsg::Tool { content, .. } => text.push_str(content),
+            ChatMsg::Assistant { .. } => {}
+        }
+        text.push('\n');
+    }
+    text
 }
 
 fn system_prompt(memories: &str, device: bool, web: bool, shapes: bool) -> String {
