@@ -31,7 +31,7 @@ final class PageWeb {
     private PageWeb() {}
 
     @SuppressLint("SetJavaScriptEnabled")
-    static WebView create(Context context, String html, String policy, int paper, Listener listener) {
+    static WebView create(Context context, java.util.function.Supplier<String> html, String policy, int paper, Listener listener) {
         WebView view = new WebView(context);
         view.setBackgroundColor(paper);
         view.setOverScrollMode(View.OVER_SCROLL_NEVER);
@@ -58,7 +58,7 @@ final class PageWeb {
                 Map<String, String> headers = new HashMap<>();
                 headers.put("Content-Security-Policy", policy);
                 headers.put("Cache-Control", "no-store");
-                byte[] body = ours ? html.getBytes(StandardCharsets.UTF_8) : new byte[0];
+                byte[] body = ours ? html.get().getBytes(StandardCharsets.UTF_8) : new byte[0];
                 return new WebResourceResponse("text/html", "utf-8", ours ? 200 : 403,
                         ours ? "OK" : "Blocked", headers, new ByteArrayInputStream(body));
             }

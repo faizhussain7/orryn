@@ -10,8 +10,8 @@ android {
         applicationId = "com.mfhapps.orryn"
         minSdk = 31
         targetSdk = 36
-        versionCode = 28
-        versionName = "2.0.2"
+        versionCode = 29
+        versionName = "2.1.0"
 
         ndk {
             abiFilters += listOf("arm64-v8a")

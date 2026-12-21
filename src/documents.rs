@@ -120,6 +120,7 @@ pub fn relevant(text: &str, question: &str) -> (String, bool) {
         .filter(|word| word.chars().count() > 2 && !COMMON.contains(word))
         .collect();
     let lowered: Vec<String> = passages.iter().map(|p| p.to_lowercase()).collect();
+    let titles: Vec<String> = lowered.iter().map(|p| headings(p)).collect();
     let mut scores = vec![0.0f32; passages.len()];
     for word in words {
         let holding: Vec<usize> = (0..lowered.len())
@@ -128,6 +129,9 @@ pub fn relevant(text: &str, question: &str) -> (String, bool) {
         let weight = (1.0 + passages.len() as f32 / (1 + holding.len()) as f32).ln();
         for at in holding {
             scores[at] += weight;
+            if titles[at].contains(word) {
+                scores[at] += weight;
+            }
         }
     }
     let mut ranked: Vec<usize> = (0..passages.len()).filter(|&at| scores[at] > 0.0).collect();
@@ -146,6 +150,17 @@ pub fn relevant(text: &str, question: &str) -> (String, bool) {
         last = Some(at);
     }
     (picked, true)
+}
+
+fn headings(passage: &str) -> String {
+    passage
+        .lines()
+        .filter(|line| {
+            let line = line.trim();
+            line.starts_with('#') || line.starts_with('|') && line.matches('|').count() > 2
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn passages(text: &str) -> Vec<String> {
@@ -420,5 +435,25 @@ fn paragraphs(xml: &Xml, text: &mut String) {
         {
             text.push_str(found);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::relevant;
+
+    #[test]
+    fn a_matching_heading_beats_a_passing_mention() {
+        let filler = "plain words about other things. ".repeat(40);
+        let mut text = String::new();
+        for at in 0..30 {
+            if at == 20 {
+                text.push_str("\n## Refund policy\nRefunds take five days.\n");
+            }
+            text.push_str(&filler);
+            text.push('\n');
+        }
+        let (picked, part) = relevant(&text, "refund policy");
+        assert!(part && picked.contains("Refunds take five days"));
     }
 }

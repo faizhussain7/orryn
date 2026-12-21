@@ -1250,6 +1250,15 @@ pub fn history(app: &App, pal: &Pal, kit: &Kit) -> El {
             .radius(22.0)
             .on_press(|app: &mut App, tx: &mut Tx| app.new_chat(tx)),
     );
+    if crate::pagelib::count() > 0 {
+        list = list.child(
+            button(pal, "history-pages", "Saved pages", Kind::Secondary)
+                .w_full()
+                .h(44.0)
+                .radius(22.0)
+                .on_press(|app: &mut App| app.sheet = Some(Sheet::Pages)),
+        );
+    }
     if state.sessions.is_empty() {
         return list.child(
             col()

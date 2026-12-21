@@ -110,6 +110,7 @@ pub enum Sheet {
     History,
     Switcher,
     Filters,
+    Pages,
     Model(Box<ModelInfo>),
     DeleteModel(Box<ModelInfo>),
 }
@@ -1236,6 +1237,12 @@ fn view(app: &App, cx: &mut Cx<App>) -> El {
     let shell = chat::message_menu(app, &kit, shell, &mut layer);
     let shell = chat::session_menu(app, &kit, shell, &mut layer);
     sheets(app, &pal, &kit, cx, layout, &mut layer);
+    layer.extend(pages::fullscreen(
+        app,
+        &pal,
+        [width, full_height],
+        [top.max(bar), right, bottom, left],
+    ));
     layer.extend(viewer::view(
         app,
         &pal,
@@ -1703,6 +1710,7 @@ fn sheets(
             palette::view(app, pal, kit),
         ),
         Sheet::History => ("history", "Chats".into(), chat::history(app, pal, kit)),
+        Sheet::Pages => ("pages", "Saved pages".into(), pages::library(app, pal)),
         Sheet::Switcher => (
             "switcher",
             "Choose a model".into(),

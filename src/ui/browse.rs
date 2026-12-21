@@ -85,6 +85,10 @@ pub fn place(app: &App, width: f32, height: f32, split: bool, keyboard: bool) ->
 }
 
 pub fn covered(app: &App) -> bool {
+    blocked(app) || app.pages.full_screen()
+}
+
+pub fn blocked(app: &App) -> bool {
     app.menu.is_some()
         || app.chat_menu.is_some()
         || app.sheet.is_some()

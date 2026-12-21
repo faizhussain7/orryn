@@ -12,6 +12,7 @@ enum Command {
     NewChat,
     Go(Tab),
     History,
+    SavedPages,
     ToggleTheme,
     ToggleWeb,
     CopyChat,
@@ -34,6 +35,7 @@ fn entries(app: &App) -> Vec<Entry> {
     let mut all = vec![
         entry("New chat", "Action", Command::NewChat),
         entry("Chat history", "Action", Command::History),
+        entry("Saved pages", "Action", Command::SavedPages),
         entry("Copy this chat as Markdown", "Action", Command::CopyChat),
         entry(
             "Switch between light and dark",
@@ -81,6 +83,7 @@ fn run(app: &mut App, command: Command, tx: &mut Tx) {
         Command::NewChat => app.new_chat(tx),
         Command::Go(tab) => app.go(tab, tx),
         Command::History => app.sheet = Some(Sheet::History),
+        Command::SavedPages => app.sheet = Some(Sheet::Pages),
         Command::CopyChat => {
             tx.copy(app.chat.to_markdown());
             app.say("Chat copied", tx);

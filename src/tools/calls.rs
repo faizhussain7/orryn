@@ -664,10 +664,21 @@ fn parse_tool_value(val: &Value, seq: usize) -> Option<Read> {
                     about: about.to_string(),
                     count: pictures as usize,
                 });
+            let new_tab = arg_yes("new_tab");
             shows.or_else(|| {
                 target
                     .or_else(|| (!find.is_empty()).then(|| find.clone()))
-                    .map(|target| on_web(&target, find))
+                    .map(|target| match on_web(&target, find) {
+                        ToolCall::Browse { url, .. } if new_tab => ToolCall::Browser {
+                            action: "tab_open".into(),
+                            item: 0,
+                            to: 0,
+                            text: url,
+                            selector: String::new(),
+                            seconds: 8,
+                        },
+                        call => call,
+                    })
             })
         }
         "find_pictures" | "find_images" | "image_search" => {

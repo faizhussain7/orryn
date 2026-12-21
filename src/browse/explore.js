@@ -391,7 +391,7 @@
       const cookies = document.cookie ? document.cookie.split("; ").map(c => c.split("=")[0] + " (" + c.length + " chars)") : [];
       return answer({
         text: "Cookies the page can read:\n" + lines(cookies, 40) + "\nlocalStorage:\n" + lines(names(localStorage), 40) +
-          "\nsessionStorage:\n" + lines(names(sessionStorage), 40) + "\n(Values are hidden on purpose.)",
+          "\nsessionStorage:\n" + lines(names(sessionStorage), 40) + "\n(Values are hidden on purpose. Cookies the page cannot read, such as login cookies marked HttpOnly, are not listed.)",
       });
     },
     extract,

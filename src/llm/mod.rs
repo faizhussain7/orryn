@@ -1,5 +1,7 @@
 #[cfg(all(feature = "llm", target_os = "android"))]
 mod cores;
+#[cfg(feature = "llm")]
+mod grammar;
 mod echo;
 
 #[cfg(feature = "llm")]
