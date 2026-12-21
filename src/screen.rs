@@ -157,6 +157,72 @@ fn words(text: &str) -> Vec<String> {
         .collect()
 }
 
+fn keywords(goal: &str) -> String {
+    const SKIP: &[&str] = &[
+        "open",
+        "tell",
+        "give",
+        "find",
+        "what",
+        "which",
+        "show",
+        "take",
+        "list",
+        "does",
+        "have",
+        "from",
+        "that",
+        "this",
+        "with",
+        "about",
+        "page",
+        "site",
+        "name",
+        "named",
+        "please",
+        "browse",
+        "search",
+        "look",
+        "check",
+        "read",
+        "need",
+        "want",
+        "much",
+        "many",
+        "latest",
+        "wikipedia",
+        "wiki",
+        "google",
+        "http",
+        "https",
+        "www",
+        "com",
+        "org",
+        "net",
+        "not",
+        "use",
+        "extract",
+        "scroll",
+        "then",
+        "and",
+        "the",
+        "for",
+        "you",
+        "your",
+        "can",
+        "will",
+        "tab",
+    ];
+    let mut found: Vec<String> = Vec::new();
+    for word in words(goal) {
+        if word.chars().count() >= 3 && !SKIP.contains(&word.as_str()) && !found.contains(&word) {
+            found.push(word);
+        }
+    }
+    found.truncate(5);
+    found.join(" ")
+}
+
 fn blocked(id: &str, name: &str) -> Option<&'static str> {
     const PARTS: &[(&str, &str)] = &[
         ("orryn", "itself"),
@@ -861,9 +927,26 @@ pub fn perform(call: &ToolCall, work: &mut Work) -> ToolOutput {
     let mut note = String::new();
     let web = current == browse::ID;
     let outcome = match call {
-        ToolCall::Browse { url, find } => browse::open(url, find).inspect(|screen| {
-            work.apps.insert(screen.id.clone());
-        }),
+        ToolCall::Browse { url, find } => {
+            let before = browse::view();
+            if before.live
+                && !before.url.is_empty()
+                && browse::host_of(&before.url) != browse::host_of(url)
+            {
+                note = format!(
+                    "This replaced {}, which was open. To keep a page open and use another beside it, call browse with new_tab.",
+                    browse::host_of(&before.url)
+                );
+            }
+            let find = if find.is_empty() {
+                keywords(&work.goal)
+            } else {
+                find.clone()
+            };
+            browse::open(url, &find).inspect(|screen| {
+                work.apps.insert(screen.id.clone());
+            })
+        }
         ToolCall::UseApp { app, .. } => screens::find(app.trim()).and_then(|found| {
             let open = work.apps.contains(&found.id);
             if open {
@@ -976,7 +1059,18 @@ pub fn perform(call: &ToolCall, work: &mut Work) -> ToolOutput {
 
 #[cfg(test)]
 mod tests {
-    use super::changes;
+    use super::{changes, keywords};
+
+    #[test]
+    fn what_to_find_comes_from_the_request() {
+        assert_eq!(
+            keywords(
+                "Open wikipedia.org/wiki/List_of_programming_languages and find the language named Zig"
+            ),
+            "programming languages language zig"
+        );
+        assert_eq!(keywords("open it"), "");
+    }
 
     #[test]
     fn a_small_change_sends_only_what_changed() {

@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
-use rune::{El, NativeView, ScrollPos, Tx, col, el, icon, row};
+use rune::{El, Key, KeyEvent, NativeView, ScrollPos, Tx, col, el, icon, row};
 use rune_kit::{Kit, Markdown};
 
 use super::theme::{Kind, Pal, button, label, pill, strong};
@@ -20,7 +20,6 @@ pub const INLINE: bool = cfg!(any(target_os = "macos", target_os = "windows"));
 
 const START_HEIGHT: f32 = 420.0;
 const HEIGHT: f32 = 720.0;
-const LARGE_HEIGHT: f32 = 2400.0;
 const LIVE: usize = 3;
 const OPENED: usize = 3;
 const DRAW_EVERY: Duration = Duration::from_millis(600);
@@ -37,6 +36,9 @@ enum Event {
     Send(String),
     Save(String),
     Tool(String),
+    Improve(String),
+    Undo,
+    Close,
 }
 
 fn event(message: &str) -> Option<Event> {
@@ -63,6 +65,12 @@ fn event(message: &str) -> Option<Event> {
             .as_str()
             .filter(|data| data.len() <= 2048)
             .map(|data| Event::Tool(data.to_string())),
+        "improve" => value
+            .as_str()
+            .filter(|data| data.len() <= 4096)
+            .map(|data| Event::Improve(data.to_string())),
+        "undo" => Some(Event::Undo),
+        "close" => Some(Event::Close),
         _ => None,
     }
 }
@@ -113,7 +121,12 @@ pub struct Pages {
     repairs: HashMap<String, u8>,
     opened: Vec<String>,
     code: HashSet<String>,
-    large: HashSet<String>,
+    full: Option<String>,
+    trail: Vec<String>,
+    follow: Option<String>,
+    insets: Rc<Cell<[f32; 4]>>,
+    moded: Option<String>,
+    showing: Option<String>,
     seen: u64,
     looks: u32,
     scroll: Rc<Cell<f32>>,
@@ -121,6 +134,10 @@ pub struct Pages {
 }
 
 impl Pages {
+    pub fn full_screen(&self) -> bool {
+        self.full.is_some()
+    }
+
     pub fn visible(&self) -> bool {
         self.visible
     }
@@ -197,6 +214,39 @@ impl Pages {
         }
         let all = wanted(chat, web);
         self.visible = !all.is_empty();
+        if let Some(from) = self.follow.clone() {
+            let newest = all
+                .iter()
+                .rev()
+                .find(|page| !page.link && !page.streaming)
+                .map(|page| (page.key.clone(), page.html.clone()));
+            match newest {
+                Some((key, html)) if key != from && !chat.pending() => {
+                    self.opened.retain(|opened| opened != &key);
+                    self.opened.push(key.clone());
+                    if INLINE {
+                        if let Some(old) = self.full.replace(key) {
+                            self.trail.push(old);
+                        }
+                    } else if let Some(old) = self.showing.replace(key.clone()) {
+                        self.trail.push(old);
+                        let title = page::title(&html).unwrap_or_else(|| "Page".into());
+                        let document =
+                            page::document(&html, dark, false, &crate::pagedata::get(&key));
+                        crate::platform::pages::swap(&title, &document);
+                    }
+                    self.follow = None;
+                }
+                _ if !chat.pending() => {
+                    match self.find(&from).and_then(|page| page.web.as_ref()) {
+                        Some(web) => web.run(STATUS_CLEAR),
+                        None => crate::platform::pages::reply(STATUS_CLEAR),
+                    }
+                    self.follow = None;
+                }
+                _ => {}
+            }
+        }
         let recent = all.len().saturating_sub(LIVE);
         let shown: Vec<Wanted> = all
             .into_iter()
@@ -409,7 +459,7 @@ impl App {
                         && (page.height - height).abs() > 1.0
                         && !(page.draft && height < page.height)
                     {
-                        page.height = height.clamp(60.0, LARGE_HEIGHT);
+                        page.height = height.clamp(60.0, HEIGHT);
                         changed = true;
                     }
                 }
@@ -423,7 +473,53 @@ impl App {
                     self.page_failed(key, error);
                     changed = true;
                 }
+                Some(Event::Improve(data)) => {
+                    self.improve(key, &data, tx);
+                    changed = true;
+                }
+                Some(Event::Undo) => {
+                    if let Some(back) = self.pages.trail.pop() {
+                        self.pages.opened.retain(|opened| opened != &back);
+                        self.pages.opened.push(back.clone());
+                        if INLINE {
+                            self.pages.full = Some(back);
+                        } else if let Some(html) = wanted(&self.chat, false)
+                            .into_iter()
+                            .find(|page| page.key == back)
+                            .map(|page| page.html)
+                        {
+                            let title = page::title(&html).unwrap_or_else(|| "Page".into());
+                            let document = page::document(
+                                &html,
+                                self.dark(),
+                                false,
+                                &crate::pagedata::get(&back),
+                            );
+                            crate::platform::pages::swap(&title, &document);
+                            self.pages.showing = Some(back);
+                        }
+                        changed = true;
+                    } else {
+                        let script = "window.__orrynStatus && window.__orrynStatus('Nothing to undo')";
+                        match self.pages.find(&key).and_then(|page| page.web.as_ref()) {
+                            Some(web) => web.run(script),
+                            None => crate::platform::pages::reply(script),
+                        }
+                    }
+                }
+                Some(Event::Close) => {
+                    self.pages.full = None;
+                    self.pages.showing = None;
+                    self.pages.trail.clear();
+                    self.pages.follow = None;
+                    changed = true;
+                }
                 Some(Event::Ready) => {
+                    if self.pages.full.as_deref() == Some(key.as_str())
+                        && let Some(web) = self.pages.find(&key).and_then(|p| p.web.as_ref())
+                    {
+                        web.run(&mode_script(true, self.pages.insets.get()));
+                    }
                     changed |=
                         !self.pages.errors.contains_key(&key) && self.pages.checked.insert(key);
                 }
@@ -441,7 +537,70 @@ impl App {
                 None => {}
             }
         }
+        if self.pages.moded != self.pages.full {
+            if let Some(web) = self
+                .pages
+                .moded
+                .as_deref()
+                .and_then(|key| self.pages.find(key))
+                .and_then(|page| page.web.as_ref())
+            {
+                web.run(&mode_script(false, [0.0; 4]));
+            }
+            self.pages.moded = self.pages.full.clone();
+            changed = true;
+        }
         changed
+    }
+
+    fn improve(&mut self, key: String, data: &str, tx: &mut Tx) {
+        let Ok(part) = serde_json::from_str::<serde_json::Value>(data) else {
+            return;
+        };
+        let field = |name: &str, most: usize| {
+            part[name]
+                .as_str()
+                .unwrap_or_default()
+                .chars()
+                .take(most)
+                .collect::<String>()
+        };
+        let (ask, selector, html, text) = (
+            field("ask", 600),
+            field("selector", 300),
+            field("html", 1500),
+            field("text", 200),
+        );
+        if ask.trim().is_empty() {
+            return;
+        }
+        let tell = |app: &App, note: &str| {
+            let script = format!("window.__orrynStatus && window.__orrynStatus('{note}')");
+            match app.pages.find(&key).and_then(|page| page.web.as_ref()) {
+                Some(web) => web.run(&script),
+                None => crate::platform::pages::reply(&script),
+            }
+        };
+        if self.chat.pending() {
+            tell(self, "Wait for the last reply to finish");
+            return;
+        }
+        tell(self, "Changing this part...");
+        self.pages.follow = wanted(&self.chat, false)
+            .into_iter()
+            .rev()
+            .find(|page| !page.link && !page.streaming)
+            .map(|page| page.key)
+            .or(Some(key.clone()));
+        let shown = if text.is_empty() {
+            String::new()
+        } else {
+            format!(" It shows \"{text}\".")
+        };
+        let prompt = format!(
+            "Change this part of the page: {ask}\nThe part is {selector}.{shown} Its HTML is:\n```html\n{html}\n```\nChange only this part and keep everything else exactly as it is."
+        );
+        self.send(prompt, tx);
     }
 
     fn page_tool(&mut self, key: String, request: &str) {
@@ -518,6 +677,9 @@ impl App {
         let title = page::title(html).unwrap_or_else(|| "Page".into());
         let document = page::document(html, dark, false, &crate::pagedata::get(key));
         if crate::platform::pages::open(key, &title, &document, page::POLICY, dark, self.wake()) {
+            self.pages.trail.clear();
+            self.pages.follow = None;
+            self.pages.showing = Some(key.to_string());
             self.tap(tx);
         } else {
             self.say("This page could not be opened", tx);
@@ -531,8 +693,56 @@ fn toggle(set: &mut HashSet<String>, key: &str) {
     }
 }
 
-fn frame(app: &App, page: &Page, title: &str, width: f32, height: f32) -> El {
-    let covered = super::browse::covered(app);
+const STATUS_CLEAR: &str = "window.__orrynStatus && window.__orrynStatus('')";
+
+fn mode_script(full: bool, [top, right, bottom, left]: [f32; 4]) -> String {
+    format!(
+        "window.__orrynMode && window.__orrynMode({full}, [{top}, {right}, {bottom}, {left}])"
+    )
+}
+
+pub fn fullscreen(
+    app: &App,
+    pal: &Pal,
+    window: [f32; 2],
+    [top, right, bottom, left]: [f32; 4],
+) -> Option<El> {
+    let key = app.pages.full.as_ref()?;
+    let page = app.pages.find(key)?;
+    app.pages.insets.set([0.0, right, bottom, left]);
+    let width = window[0];
+    let height = (window[1] - top).max(1.0);
+    let at = key.clone();
+    let inner = frame(app, page, "Page", width + 2.0, height, true);
+    Some(
+        col()
+            .key("page-full")
+            .role("dialog")
+            .label("Page, full screen")
+            .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+            .fill(pal.bg)
+            .pt(top)
+            .focusable(true)
+            .no_focus_ring()
+            .on_key(move |app: &mut App, event: &KeyEvent, tx: &mut Tx| {
+                if matches!(event.key, Key::Escape) && app.pages.full.as_deref() == Some(&at) {
+                    app.pages.full = None;
+                    app.pages.trail.clear();
+                    tx.request_poll();
+                    return true;
+                }
+                false
+            })
+            .child(inner),
+    )
+}
+
+fn frame(app: &App, page: &Page, title: &str, width: f32, height: f32, full: bool) -> El {
+    let covered = if full {
+        super::browse::blocked(app)
+    } else {
+        super::browse::covered(app)
+    };
     let mut frame = el()
         .key(format!("{}-view", page.key))
         .w(width - 2.0)
@@ -542,7 +752,26 @@ fn frame(app: &App, page: &Page, title: &str, width: f32, height: f32) -> El {
     if !covered {
         frame = frame.native_view(&page.slot);
     }
-    if cfg!(target_os = "windows") {
+    if full {
+        let at = page.key.clone();
+        frame = frame.on_layout_tx(move |app: &mut App, [_, _, width, height], tx| {
+            let insets = app.pages.insets.get();
+            let Some(page) = app.pages.live.iter_mut().find(|page| page.key == at) else {
+                return;
+            };
+            if page.size == [width, height] {
+                tx.live_only();
+                return;
+            }
+            page.size = [width, height];
+            if let Some(web) = &page.web {
+                if cfg!(target_os = "windows") {
+                    web.resize(page.size);
+                }
+                web.run(&mode_script(true, insets));
+            }
+        });
+    } else if cfg!(target_os = "windows") {
         let at = page.key.clone();
         frame = frame.on_layout_tx(move |app: &mut App, [_, _, width, height], tx| {
             let Some(page) = app.pages.live.iter_mut().find(|page| page.key == at) else {
@@ -613,7 +842,7 @@ pub fn link(
         .border(1.0, pal.border)
         .child(head);
     if let Some(page) = live {
-        card = card.child(frame(app, page, &link.title, width, START_HEIGHT));
+        card = card.child(frame(app, page, &link.title, width, START_HEIGHT, false));
     }
     card
 }
@@ -770,17 +999,16 @@ pub fn view(
                     .child(label("Runs", 11.5, pal.success)),
             );
         }
-        if live.is_some_and(|page| page.height > HEIGHT) && !code {
+        if INLINE && live.is_some() && !code && !failed {
             let at = key.clone();
-            let large = pages.large.contains(&key);
             head = head.child(
-                pill(
-                    pal,
-                    format!("{key}-size"),
-                    if large { "Smaller" } else { "Full height" },
-                    large,
-                )
-                .on_press(move |app: &mut App| toggle(&mut app.pages.large, &at)),
+                pill(pal, format!("{key}-full"), "Full screen", false).on_press(
+                    move |app: &mut App, tx: &mut Tx| {
+                        app.pages.trail.clear();
+                        app.pages.full = Some(at.clone());
+                        tx.request_poll();
+                    },
+                ),
             );
         }
         if !failed && (INLINE || super::MOBILE) {
@@ -805,12 +1033,15 @@ pub fn view(
             .pb(12.0)
             .child(Markdown::new(format!("```html\n{}\n```", html.trim_end())).build(kit))
     } else if let Some(page) = live {
-        let limit = if pages.large.contains(&key) {
-            LARGE_HEIGHT
+        if pages.full.as_deref() == Some(key.as_str()) {
+            col()
+                .w_full()
+                .h(START_HEIGHT.min(page.height))
+                .center()
+                .child(label("Showing full screen", 13.0, pal.muted))
         } else {
-            HEIGHT
-        };
-        frame(app, page, &title, width, page.height.min(limit))
+            frame(app, page, &title, width, page.height.min(HEIGHT), false)
+        }
     } else if message.streaming {
         el()
     } else {

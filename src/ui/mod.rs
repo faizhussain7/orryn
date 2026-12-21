@@ -1236,6 +1236,12 @@ fn view(app: &App, cx: &mut Cx<App>) -> El {
     let shell = chat::message_menu(app, &kit, shell, &mut layer);
     let shell = chat::session_menu(app, &kit, shell, &mut layer);
     sheets(app, &pal, &kit, cx, layout, &mut layer);
+    layer.extend(pages::fullscreen(
+        app,
+        &pal,
+        [width, full_height],
+        [top.max(bar), right, bottom, left],
+    ));
     layer.extend(viewer::view(
         app,
         &pal,

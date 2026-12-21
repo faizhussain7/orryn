@@ -119,6 +119,7 @@ public final class OrrynBridge {
                         args.getString("policy"), args.getBoolean("dark"));
                 return start(new Intent(app, PageActivity.class));
             case "replyPage": return PageActivity.reply(args.getString("script"));
+            case "swapPage": return PageActivity.swap(args.getString("title"), args.getString("html"));
             case "previewPage":
                 return OrrynPreview.show(activity.get(), args.getString("key"), args.getString("html"),
                         args.getString("policy"), args.getBoolean("dark"));

@@ -144,15 +144,15 @@ card "Title"
   check "Task"
   link "Name" https://address
   button "Label" > message to send next
-  facts "Trip"
-    Where: Paris
+  facts "Title"
+    Label: Value
   plan 1
     Book flights
     Pack
   each item "Rice | 2; Beans | 5"
     stat "{item_1}" "{item_2}"
 ```
-each repeats the lines indented under it once per item, items separated by ; and fields by |, read as {item}, {item_1}, {item_2}, {i} and {n}; do not put inputs or sliders inside it. Combine them freely, pick only what suits the answer, and fill them with real values. You are not limited to these. When a picture of your own would explain it better, such as an illustration, a map of an idea, an animation or a chart of another kind, or when the user needs something interactive, such as a game, calculator or small app, design it yourself as one complete ```html page with its CSS, SVG and JavaScript inside and nothing loaded from the internet."#;
+each repeats the lines indented under it once per item, items separated by ; and fields by |, read as {item}, {item_1}, {item_2}, {i} and {n}; do not put inputs or sliders inside it. Write numbers, prices and names exactly as the user gave them and never add units or currency. Combine them freely, pick only what suits the answer, and fill them with real values. You are not limited to these. When a picture of your own would explain it better, such as an illustration, a map of an idea, an animation or a chart of another kind, or when the user needs something interactive, such as a game, calculator or small app, design it yourself as one complete ```html page with its CSS, SVG and JavaScript inside and nothing loaded from the internet."#;
 
 pub fn guide(device: bool, web: bool, shapes: bool) -> String {
     let mut guide = format!("You run in Orryn on the user's {DEVICE}.");
@@ -454,6 +454,7 @@ pub(super) fn tool_parameters_schema(name: &str) -> Value {
                 "target": text("A short search phrase without private details, or a site or link such as wikipedia.org"),
                 "find": text("What you need from that page, in a few words"),
                 "pictures": { "type": "integer", "description": "How many pictures to show, 1 to 12. Then target is only what they should show" },
+                "new_tab": { "type": "boolean", "description": "Open it in a new tab and keep the page that is open now" },
             }),
             vec!["target"],
         ),

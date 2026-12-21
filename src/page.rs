@@ -1,4 +1,4 @@
-pub const GUIDE: &str = "Answer with one complete HTML page in a ```html block, with all CSS and JavaScript written inside it. Nothing can load from the internet. The CSS variables --bg --surface --text --muted --accent --border match the app. window.orryn.send(text) sends a message to this chat. Ready classes you can use: card, stack, row, grid, badge, primary for the main button, muted, big for a large number, bar with a child whose width is the share, field around a span label and an input, chip and seg (add on to the chosen one) for choices, list with li rows, kpi for a number with a label, empty for an empty state, error for a message under a field, scroll around a wide table, and input.switch for a toggle. A dialog, details with summary, progress and meter are already styled. window.orryn.save(key, value), window.orryn.load(key, fallback) and window.orryn.remove(key) keep small data between visits, so use them for anything the user would want back, such as a list, a score or a setting. await window.orryn.tool(name, args) reads from the device and returns text: \"device_status\" for battery, storage and network, \"calendar\" with {days}, \"contacts\" with {query}, \"location\" and \"memories\". It can fail, so catch the error and show it. Give it a title, start with the style, then the layout, then the script. Make it whole: every control works, it fits a phone and a wide window, and it shows something helpful when empty, when finished and when the input is wrong.";
+pub const GUIDE: &str = "Answer with one complete HTML page in a ```html block, with all CSS and JavaScript written inside it. Nothing can load from the internet. The CSS variables --bg --surface --text --muted --accent --border match the app. window.orryn.send(text) sends a message to this chat. Ready classes you can use: card, stack, row, grid, badge, primary for the main button, muted, big for a large number, bar with a child whose width is the share, field around a span label and an input, chip and seg (add on to the chosen one) for choices, list with li rows, kpi for a number with a label, empty for an empty state, error for a message under a field, scroll around a wide table, and input.switch for a toggle. A dialog, details with summary, progress and meter are already styled. window.orryn.save(key, value), window.orryn.load(key, fallback) and window.orryn.remove(key) keep small data between visits, so use them for anything the user would want back, such as a list, a score or a setting. await window.orryn.device() gives {battery, network, freeStorage, ram}, and await window.orryn.calendar(7) gives {events: [{title, when}]} for the next 7 days. Both can fail, so catch the error and show it. Never write made-up device data, and never use localStorage. await window.orryn.tool(\"contacts\", {query}), \"location\" and \"memories\" read other things. A list the user fills needs an input and an Add button. Give it a title, start with the style, then the layout, then the script. Make it whole: every control works, it fits a phone and a wide window, and it shows something helpful when empty, when finished and when the input is wrong.";
 
 pub const CHANGE: &str = "Change the page you wrote last. Say in one short sentence what you changed, then give only the parts that change in one ```edit block. Each part is written like this:
 <<<<<<< FIND
@@ -221,6 +221,201 @@ pub fn revised(page: &str, answer: &str) -> Result<Option<String>, String> {
     ))
 }
 
+pub fn html_in(answer: &str) -> Option<String> {
+    let start = answer.find("```html")? + "```html".len();
+    let rest = answer[start..].trim_start_matches(['\r', '\n']);
+    let end = rest.find("\n```").unwrap_or(rest.len());
+    Some(rest[..end].to_string())
+}
+
+const DEVICE_WORDS: &[(&str, &[&str])] = &[
+    ("battery", &["battery"]),
+    ("storage", &["storage", "free space", "disk"]),
+    ("network", &["network", "wifi", "wi-fi", "internet"]),
+    ("calendar", &["calendar", "events", "schedule"]),
+    ("contacts", &["contacts"]),
+    ("location", &["location"]),
+];
+
+pub fn problems(prompt: &str, answer: &str) -> Vec<String> {
+    let Some(html) = html_in(answer) else {
+        return Vec::new();
+    };
+    let page = html.to_ascii_lowercase();
+    let ask = prompt.to_ascii_lowercase();
+    let mut found = Vec::new();
+    if page.contains("localstorage") || page.contains("sessionstorage") {
+        found.push("It uses localStorage, which is not kept. Use window.orryn.save(key, value) and window.orryn.load(key, fallback) instead.".to_string());
+    }
+    let wants: Vec<&str> = DEVICE_WORDS
+        .iter()
+        .filter(|(_, words)| words.iter().any(|word| ask.contains(word)))
+        .map(|(name, _)| *name)
+        .collect();
+    let reads = page.contains("orryn.device(")
+        || page.contains("orryn.calendar(")
+        || page.contains("orryn.tool(");
+    if !wants.is_empty() && !reads {
+        found.push(format!(
+            "The user asked for {}, but the page never reads it from the device. Use await window.orryn.device() or await window.orryn.calendar(7) and show an error if they fail. Never write made-up numbers.",
+            wants.join(", ")
+        ));
+    } else if [
+        "simulate",
+        "placeholder data",
+        "sample data",
+        "dummy",
+        "hardcoded",
+        "hard-coded",
+        "mock",
+    ]
+    .iter()
+    .any(|word| page.contains(word))
+        && !wants.is_empty()
+    {
+        found.push("The page says it uses simulated or sample device data. Read the real data with window.orryn.device() or window.orryn.calendar(7).".to_string());
+    }
+    let list = [
+        "to-do",
+        "todo",
+        "to do",
+        "tasks",
+        "shopping list",
+        "notes app",
+    ]
+    .iter()
+    .any(|word| ask.contains(word));
+    if list
+        && !["<input", "<textarea", "<form"]
+            .iter()
+            .any(|tag| page.contains(tag))
+    {
+        found.push(
+            "The user fills a list, but the page has no input and no Add button. Add them."
+                .to_string(),
+        );
+    }
+    if page.contains("innerhtml") && page.contains("${") && !page.contains("textcontent") {
+        found.push("It builds list items from user text with innerHTML. Use textContent so typed text cannot break the page.".to_string());
+    }
+    if ["switch", "toggle"].iter().any(|word| ask.contains(word))
+        && !(page.contains("type=\"checkbox\"")
+            || page.contains("type='checkbox'")
+            || page.contains("role=\"switch\""))
+    {
+        found.push(
+            "The switch is not a real control. Use <input type=\"checkbox\" class=\"switch\">."
+                .to_string(),
+        );
+    }
+    found.truncate(4);
+    found
+}
+
+pub fn fault(prompt: &str, answer: &str) -> Option<String> {
+    let found = problems(prompt, answer);
+    if found.is_empty() {
+        return None;
+    }
+    let list: Vec<String> = found.iter().map(|line| format!("- {line}")).collect();
+    Some(format!(
+        "The page has problems:\n{}\n{WHOLE}",
+        list.join("\n")
+    ))
+}
+
+const TODO: &str = r#"<!doctype html><html><head><meta charset="utf-8"><title>To-do</title><style>
+.add{display:flex;gap:8px}.add input{flex:1}li.done span{text-decoration:line-through;color:var(--muted)}
+</style></head><body><div class="stack"><h1>To-do</h1>
+<form class="add"><input id="text" placeholder="New task" autocomplete="off"><button class="primary">Add</button></form>
+<ul class="list" id="items"></ul><div class="empty" id="none">Nothing to do yet</div></div>
+<script>
+let tasks = orryn.load('tasks', []);
+const list = document.getElementById('items'), none = document.getElementById('none');
+function draw() {
+  list.replaceChildren();
+  tasks.forEach((task, at) => {
+    const li = document.createElement('li');
+    if (task.done) li.className = 'done';
+    const box = document.createElement('input'); box.type = 'checkbox'; box.checked = task.done;
+    box.onchange = () => { task.done = box.checked; save(); };
+    const text = document.createElement('span'); text.textContent = task.text;
+    const del = document.createElement('button'); del.textContent = 'Delete';
+    del.onclick = () => { tasks.splice(at, 1); save(); };
+    li.append(box, text, del); list.append(li);
+  });
+  none.hidden = tasks.length > 0; list.hidden = tasks.length === 0;
+}
+function save() { orryn.save('tasks', tasks); draw(); }
+document.querySelector('.add').onsubmit = event => {
+  event.preventDefault();
+  const input = document.getElementById('text'), value = input.value.trim();
+  if (value) { tasks.push({ text: value, done: false }); input.value = ''; save(); }
+};
+draw();
+</script></body></html>"#;
+
+const TIMER: &str = r#"<!doctype html><html><head><meta charset="utf-8"><title>Timer</title></head><body>
+<div class="stack"><h1>Timer</h1><div class="card"><div class="big" id="time">00:00</div></div>
+<div class="field"><span>Minutes</span><input id="mins" type="number" min="1" max="180" value="5"></div>
+<div class="row"><button class="primary" id="go">Start</button><button id="stop">Reset</button></div>
+<div class="muted" id="note"></div></div>
+<script>
+let left = 0, timer = null;
+const show = () => { const m = String(Math.floor(left / 60)).padStart(2, '0'), s = String(left % 60).padStart(2, '0'); document.getElementById('time').textContent = m + ':' + s; };
+document.getElementById('go').onclick = () => {
+  clearInterval(timer);
+  const mins = Number(document.getElementById('mins').value);
+  if (!(mins >= 1)) { document.getElementById('note').textContent = 'Enter a number of minutes from 1 to 180'; return; }
+  document.getElementById('note').textContent = ''; left = Math.round(mins * 60); show();
+  timer = setInterval(() => { left -= 1; show(); if (left <= 0) { clearInterval(timer); document.getElementById('note').textContent = 'Time is up'; } }, 1000);
+};
+document.getElementById('stop').onclick = () => { clearInterval(timer); left = 0; show(); document.getElementById('note').textContent = ''; };
+show();
+</script></body></html>"#;
+
+const CALCULATOR: &str = r#"<!doctype html><html><head><meta charset="utf-8"><title>Calculator</title><style>
+.keys{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}.keys button{padding:14px}
+</style></head><body><div class="stack"><h1>Calculator</h1>
+<div class="card"><div class="muted" id="sum">&nbsp;</div><div class="big" id="out">0</div></div>
+<div class="keys" id="keys"></div></div>
+<script>
+let a = '', op = '', b = '';
+const out = document.getElementById('out'), sum = document.getElementById('sum');
+const keys = ['7','8','9','/','4','5','6','*','1','2','3','-','0','.','=','+','C'];
+const show = () => { out.textContent = b || a || '0'; sum.textContent = a && op ? a + ' ' + op : '\u00a0'; };
+const run = () => {
+  const x = Number(a), y = Number(b);
+  const r = op === '+' ? x + y : op === '-' ? x - y : op === '*' ? x * y : y === 0 ? NaN : x / y;
+  if (!Number.isFinite(r)) { a = b = op = ''; out.textContent = 'Cannot divide by zero'; return false; }
+  a = String(Math.round(r * 1e10) / 1e10); b = ''; op = ''; return true;
+};
+function press(k) {
+  if (k === 'C') { a = b = op = ''; }
+  else if ('+-*/'.includes(k)) { if (a && b) { if (!run()) return; } if (a) op = k; }
+  else if (k === '=') { if (a && op && b && !run()) return; }
+  else if (op) { b += k; } else { a += k; }
+  show();
+}
+const holder = document.getElementById('keys');
+keys.forEach(k => { const el = document.createElement('button'); el.textContent = k; el.onclick = () => press(k); holder.append(el); });
+show();
+</script></body></html>"#;
+
+pub fn starter(prompt: &str) -> Option<&'static str> {
+    let ask = prompt.to_ascii_lowercase();
+    let has = |words: &[&str]| words.iter().any(|word| ask.contains(word));
+    if has(&["to-do", "todo", "to do", "task list", "tasks"]) {
+        Some(TODO)
+    } else if has(&["timer", "countdown", "pomodoro"]) {
+        Some(TIMER)
+    } else if has(&["calculator"]) {
+        Some(CALCULATOR)
+    } else {
+        None
+    }
+}
+
 fn themed(html: &str) -> bool {
     let lower = html.to_ascii_lowercase();
     let uses = ["var(--bg", "var(--surface", "var(--text"]
@@ -298,7 +493,7 @@ pub fn document(html: &str, dark: bool, draft: bool, saved: &str) -> String {
         "@layer orryn { html { background: #fff; } }"
     };
     let mut head = format!(
-        "<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><meta http-equiv=\"Content-Security-Policy\" content=\"{POLICY}\"><meta http-equiv=\"x-dns-prefetch-control\" content=\"off\"><style>@layer orryn {{ :root {{ color-scheme: {scheme}; {colors} }} }}\n{BASE}{look}</style><script>{RUNTIME}</script>\n"
+        "<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1,viewport-fit=cover\"><meta http-equiv=\"Content-Security-Policy\" content=\"{POLICY}\"><meta http-equiv=\"x-dns-prefetch-control\" content=\"off\"><style>@layer orryn {{ :root {{ color-scheme: {scheme}; {colors} }} }}\n{BASE}{look}</style><script>{RUNTIME}</script>\n"
     );
     let lines = head.matches('\n').count();
     head = head
@@ -373,5 +568,33 @@ mod tests {
         assert!(plain.contains("color-scheme: dark"));
         assert!(plain.find(POLICY) < plain.find("<p>hi"));
         assert!(!plain.contains("__OFFSET__"));
+    }
+
+    #[test]
+    fn a_page_that_fakes_or_forgets_is_sent_back() {
+        let bad = "```html\n<script>localStorage.setItem('a',1); // simulate battery\nbattery.textContent='85%';</script>\n```";
+        let found = problems("Make a to-do page with my battery", bad);
+        assert!(found.iter().any(|f| f.contains("localStorage")));
+        assert!(found.iter().any(|f| f.contains("never reads it")));
+        assert!(found.iter().any(|f| f.contains("no input")));
+        let good = "```html\n<input><script>orryn.save('a',1);orryn.device().then(d=>d.battery)</script>\n```";
+        assert!(problems("Make a to-do page with my battery", good).is_empty());
+        assert!(fault("a clock", "no page here").is_none());
+    }
+
+    #[test]
+    fn common_requests_start_from_a_working_page() {
+        for (prompt, title) in [
+            ("make a to-do app", "To-do"),
+            ("build a pomodoro timer", "Timer"),
+            ("make a calculator", "Calculator"),
+        ] {
+            assert!(
+                starter(prompt).is_some_and(|page| page.contains(title)),
+                "{prompt}"
+            );
+        }
+        assert!(starter("make a snake game").is_none());
+        assert!(problems("make a to-do app", &format!("```html\n{TODO}\n```")).is_empty());
     }
 }

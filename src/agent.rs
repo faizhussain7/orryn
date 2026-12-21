@@ -551,10 +551,19 @@ impl Worker {
                 crate::page::GUIDE
             };
             *text = format!("{text}\n\n{guide}");
+            if base.is_none()
+                && let Some(start) = crate::page::starter(&prompt)
+            {
+                text.push_str(&format!(
+                    "\n\nStart from this working page and change only what the request needs:\n```html\n{start}\n```"
+                ));
+            }
         }
         let mut total_tokens = 0usize;
         let mut rewriting = false;
         let mut tidied = false;
+        let mut page_checked = false;
+        let mut hurried = false;
         let mut model_name = label;
         let mut failure = None;
         let mut fallbacks: Vec<String> = Vec::new();
@@ -754,6 +763,19 @@ impl Worker {
                     }
                 }
             }
+            if page && base.is_none() && !page_checked && !self.cancelled() {
+                let answer = reasoning::answer(&cleaned).to_string();
+                if let Some(fault) = crate::page::fault(&prompt, &answer) {
+                    page_checked = true;
+                    messages.push(ChatMsg::Assistant {
+                        thought: String::new(),
+                        content: answer,
+                        tool_calls: Vec::new(),
+                    });
+                    messages.push(ChatMsg::User(fault));
+                    continue;
+                }
+            }
             let use_fallbacks = |p: &mut Progress, fallbacks: &[String]| {
                 if !fallbacks.is_empty() {
                     p.text = fallbacks.join("\n\n");
@@ -857,6 +879,12 @@ impl Worker {
                         stepping = false;
                     } else {
                         force_synthesis = true;
+                    }
+                    if !hurried && acted {
+                        hurried = true;
+                        messages.push(ChatMsg::User(
+                            "Answer the question now in one or two sentences, using what you read above. If it is not there, say so.".into(),
+                        ));
                     }
                     keep(false);
                     continue;

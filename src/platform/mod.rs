@@ -150,6 +150,14 @@ pub mod pages {
     }
 
     #[cfg(target_os = "android")]
+    pub fn swap(title: &str, document: &str) {
+        let _ = super::call::<bool>("swapPage", super::json!({ "title": title, "html": document }));
+    }
+
+    #[cfg(not(target_os = "android"))]
+    pub fn swap(_: &str, _: &str) {}
+
+    #[cfg(target_os = "android")]
     pub fn reply(script: &str) {
         let _ = super::call::<bool>("replyPage", super::json!({ "script": script }));
     }
