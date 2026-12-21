@@ -1,0 +1,32 @@
+# Regression checks
+
+Run `scripts/regress.sh` before every release (add `--android` to build the phone library too). It needs no model, no phone and no network.
+
+## What runs
+
+| Check | Where | What it protects |
+| --- | --- | --- |
+| Scripted-model turns | `src/regression/turns.rs` | Whole chat turns with a fake model that replies from a list: plain answers, tool calls (clean and damaged), page requests, a bad page being sent back, edits to a shown page, history. The fake model records what it was sent, so tests can check the prompts and tools too. |
+| Every tool | `src/tools/regression.rs` | Built from the real tool list, so a new tool is tested without writing anything. Each tool must have a valid schema, be read in the tagged, fenced and bare formats, survive damaged calls, and every browser action must become a browser call. Commands and file writes must still ask. Pages may reach only the reading tools. |
+| Prompt routing | `src/regression/prompts.rs` | Tables of prompts that must, or must not, be treated as a page request or a device question, and that page requests never think without a limit. |
+| Pages | `src/regression/pages.rs` | A matrix of bad pages that must be caught and good pages that must pass, the starter pages passing their own checks, what every page document carries (safe areas, tweak and status hooks, policy), and the page runtime being valid JavaScript. |
+| Reading | `src/regression/reading.rs` | Long files keep their start and the part you asked about, headings and table rows are found, short files are given whole. |
+| Page messages | `src/ui/pages.rs` tests | Every message a page can send is understood, and broken or oversized ones are ignored. |
+| Thinking loops | `src/llm/llama.rs` tests | A repeating thought is caught. |
+| Java | `scripts/regress.sh` | Every Java file compiles except the three that need the Rune library. This is the check that would have caught the 2.1.0 build failure. |
+| Generated cards, real pixels | `scripts/regress.sh` | Renders every card scene, dark and light, narrow and wide, with the real app and fails on a crash or blank picture. |
+| Both builds | `scripts/regress.sh` | Desktop and Android Rust builds. |
+
+## The rule
+
+A bug is not fixed until a test fails without the fix. Add the prompt, page or reply that went wrong to the matching table, make it fail, then fix the code. New tools need no test of their own beyond a row in the tables above, because the tool tests read the real list.
+
+## What cannot be checked automatically
+
+These need a real model or a phone, so they stay manual: [test-prompts.md](test-prompts.md).
+
+- Whether a model actually obeys the instructions it is given.
+- Tool-call grammar with a real Qwen-style model.
+- Full screen, Improve drag selection and the saved pages sheet on a screen.
+- Android edge-to-edge and the keyboard.
+- Real websites, human checks and downloads.

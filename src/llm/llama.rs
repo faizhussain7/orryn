@@ -370,6 +370,16 @@ fn ensure_runtime<'a>(
         .ok_or_else(|| "Model runtime unavailable".to_string())
 }
 
+fn repeating(text: &str) -> bool {
+    if text.len() < 1200 {
+        return false;
+    }
+    let from = (text.len() - 100..text.len())
+        .find(|at| text.is_char_boundary(*at))
+        .unwrap_or(0);
+    text.matches(&text[from..]).count() >= 4
+}
+
 fn sampler(
     model: &LlamaModel,
     seed: u32,
@@ -994,6 +1004,8 @@ impl InferenceEngine for LlamaEngine {
         let mut thinking = thought_opened && !opening.contains("</think>");
         let mut thought = 0usize;
         let mut thought_tail = String::new();
+        let mut thought_log = String::new();
+        let mut stuck = false;
         let mut closing: VecDeque<LlamaToken> = VecDeque::new();
         let started = Instant::now();
 
@@ -1030,9 +1042,19 @@ impl InferenceEngine for LlamaEngine {
             if thinking {
                 thought += 1;
                 thought_tail.push_str(&String::from_utf8_lossy(&piece));
+                thought_log.push_str(&String::from_utf8_lossy(&piece));
+                if thought_log.len() > 6000 {
+                    let cut = (thought_log.len() - 4000..thought_log.len())
+                        .find(|at| thought_log.is_char_boundary(*at))
+                        .unwrap_or(0);
+                    thought_log.drain(..cut);
+                }
                 if thought_tail.contains("</think>") {
                     thinking = false;
                 } else if self.budget > 0 && thought == self.budget {
+                    closing = vocab.tokenize(b"\n</think>\n\n", false, true).into();
+                } else if !stuck && thought % 32 == 0 && repeating(&thought_log) {
+                    stuck = true;
                     closing = vocab.tokenize(b"\n</think>\n\n", false, true).into();
                 }
                 let keep = thought_tail.len().saturating_sub(16);
@@ -1111,5 +1133,18 @@ impl InferenceEngine for LlamaEngine {
             tok_per_sec: generated as f32 / elapsed,
             truncated: !finished,
         })
+    }
+}
+
+#[cfg(test)]
+mod loop_tests {
+    use super::repeating;
+
+    #[test]
+    fn a_thought_that_repeats_itself_is_caught() {
+        let said = "We will also need to handle the case when the user clicks reset: we'll set left=0.\n";
+        assert!(repeating(&said.repeat(30)));
+        let varied: String = (0..60).map(|n| format!("Step {n} does something different here.\n")).collect();
+        assert!(!repeating(&varied));
     }
 }

@@ -46,3 +46,6 @@ fn start() {
 
 #[cfg(target_os = "android")]
 rune::android_main!(start);
+
+#[cfg(test)]
+mod regression;

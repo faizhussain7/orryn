@@ -67,6 +67,13 @@ const THINGS: &[&str] = &[
     "stopwatch",
     "svg",
     "timer",
+    "pricing",
+    "todo",
+    "checklist",
+    "counter",
+    "kanban",
+    "scoreboard",
+    "notepad",
     "tracker",
     "ui",
     "visualisation",
@@ -90,6 +97,9 @@ const FILLER: &[&str] = &[
 
 fn words(text: &str) -> Vec<String> {
     text.to_lowercase()
+        .replace("to-do", "todo")
+        .replace("to do list", "todo list")
+        .replace("to do app", "todo app")
         .split(|c: char| !c.is_alphanumeric() && c != '+')
         .filter(|word| !word.is_empty())
         .map(str::to_string)
@@ -110,7 +120,8 @@ pub fn wanted(prompt: &str) -> bool {
     });
     !asks
         && !has(OTHER_CODE)
-        && (has(VERBS) && (has(THINGS) || has(&["interactive"]))
+        && (has(&["visualize", "visualise", "simulate", "animate", "plot"])
+            || has(VERBS) && (has(THINGS) || has(&["interactive"]))
             || has(MILD_VERBS) && (special || has(&["interactive"])))
 }
 
@@ -358,18 +369,22 @@ draw();
 const TIMER: &str = r#"<!doctype html><html><head><meta charset="utf-8"><title>Timer</title></head><body>
 <div class="stack"><h1>Timer</h1><div class="card"><div class="big" id="time">00:00</div></div>
 <div class="field"><span>Minutes</span><input id="mins" type="number" min="1" max="180" value="5"></div>
-<div class="row"><button class="primary" id="go">Start</button><button id="stop">Reset</button></div>
+<div class="row"><button class="primary" id="go">Start</button><button id="pause">Pause</button><button id="stop">Reset</button></div>
 <div class="muted" id="note"></div></div>
 <script>
 let left = 0, timer = null;
 const show = () => { const m = String(Math.floor(left / 60)).padStart(2, '0'), s = String(left % 60).padStart(2, '0'); document.getElementById('time').textContent = m + ':' + s; };
 document.getElementById('go').onclick = () => {
   clearInterval(timer);
-  const mins = Number(document.getElementById('mins').value);
-  if (!(mins >= 1)) { document.getElementById('note').textContent = 'Enter a number of minutes from 1 to 180'; return; }
-  document.getElementById('note').textContent = ''; left = Math.round(mins * 60); show();
+  if (left <= 0) {
+    const mins = Number(document.getElementById('mins').value);
+    if (!(mins >= 1)) { document.getElementById('note').textContent = 'Enter a number of minutes from 1 to 180'; return; }
+    left = Math.round(mins * 60);
+  }
+  document.getElementById('note').textContent = ''; show();
   timer = setInterval(() => { left -= 1; show(); if (left <= 0) { clearInterval(timer); document.getElementById('note').textContent = 'Time is up'; } }, 1000);
 };
+document.getElementById('pause').onclick = () => { clearInterval(timer); if (left > 0) document.getElementById('note').textContent = 'Paused'; };
 document.getElementById('stop').onclick = () => { clearInterval(timer); left = 0; show(); document.getElementById('note').textContent = ''; };
 show();
 </script></body></html>"#;

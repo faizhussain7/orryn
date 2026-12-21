@@ -12,6 +12,8 @@ use crate::notify::Design;
 use crate::state::SharedState;
 
 mod calls;
+#[cfg(test)]
+mod regression;
 mod registry;
 
 pub use calls::{
@@ -19,7 +21,7 @@ pub use calls::{
     without_calls,
 };
 use registry::{ON_PHONE, ONLINE, TOOLS, offered_here, works_here};
-pub use registry::{about_device, guide, openai_tool_schemas};
+pub use registry::{about_device, example, guide, openai_tool_schemas};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum DevicePerm {

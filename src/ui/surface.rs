@@ -141,11 +141,28 @@ impl Scene<'_> {
             }
             Kind::Column | Kind::Tab => self.column(node, key, width),
             Kind::Row => {
-                let natural = node
+                let small = |c: &Node| matches!(c.kind, Kind::Button | Kind::Badge | Kind::Link);
+                let natural = node.children.iter().all(|c| {
+                    small(c)
+                        || matches!(c.kind, Kind::Text | Kind::Note)
+                            && node.children.iter().any(small)
+                });
+                let wording = node
                     .children
                     .iter()
-                    .all(|c| matches!(c.kind, Kind::Button | Kind::Badge | Kind::Link));
-                if natural {
+                    .any(|c| matches!(c.kind, Kind::Text | Kind::Note));
+                if natural && wording {
+                    let mut line = row().key(key).w_full().gap(GAP).center_y();
+                    for (at, child) in node.children.iter().enumerate() {
+                        let made = self.node(child, &format!("{key}.{at}"), width);
+                        line = line.child(if matches!(child.kind, Kind::Text | Kind::Note) {
+                            el().grow(1.0).shrink().min_w(0.0).child(made)
+                        } else {
+                            made
+                        });
+                    }
+                    line
+                } else if natural {
                     row()
                         .key(key)
                         .w_full()
@@ -239,6 +256,9 @@ impl Scene<'_> {
                     })
             }
             Kind::Stat => {
+                if self.text(node.arg(1)).trim().is_empty() {
+                    return el().key(key);
+                }
                 let mut stat = col()
                     .key(key)
                     .w_full()
@@ -257,6 +277,28 @@ impl Scene<'_> {
                     let hint = self.text(node.arg(2));
                     let color = cards::trend(pal, &hint);
                     stat = stat.child(label(hint, 11.5, color).w_full().wrap());
+                }
+                if let Some(trend) = &node.trend {
+                    let points = sparkline(&self.text(trend));
+                    if points.len() >= 2 {
+                        let high = points.iter().cloned().fold(f32::MIN, f32::max);
+                        let low = points.iter().cloned().fold(f32::MAX, f32::min);
+                        let span = (high - low).max(f32::EPSILON);
+                        let mut bars = row().w_full().h(26.0).gap(3.0).items_end();
+                        for (at, point) in points.iter().enumerate() {
+                            let last = at + 1 == points.len();
+                            let tall = 5.0 + 21.0 * (point - low) / span;
+                            bars = bars.child(
+                                el()
+                                    .key(format!("{key}-spark{at}"))
+                                    .grow(1.0)
+                                    .h(tall)
+                                    .radius(2.0)
+                                    .fill(if last { pal.accent } else { pal.border_strong }),
+                            );
+                        }
+                        stat = stat.child(bars);
+                    }
                 }
                 stat
             }
@@ -481,7 +523,10 @@ impl Scene<'_> {
                 let name = self.text(node.args.first().unwrap_or(&node.id));
                 let input = TextInput::new(field)
                     .label(name.clone())
-                    .placeholder(self.text(node.arg(1)))
+                    .placeholder(match node.arg(1) {
+                        "" => format!("Enter {}", name.to_lowercase()),
+                        hint => self.text(hint),
+                    })
                     .on_edit(move |app: &mut App| {
                         app.fields
                             .entry(state.clone())
@@ -856,4 +901,10 @@ impl Scene<'_> {
         chosen.sort();
         format!("{filled} ({})", chosen.join(", "))
     }
+}
+
+fn sparkline(text: &str) -> Vec<f32> {
+    text.split([',', ' ', '|'])
+        .filter_map(|cell| number(cell.trim()).map(|(value, _)| value as f32))
+        .collect()
 }
