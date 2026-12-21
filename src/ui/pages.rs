@@ -40,6 +40,7 @@ enum Event {
     Undo,
     Close,
     Tweak(String),
+    Keep,
 }
 
 fn event(message: &str) -> Option<Event> {
@@ -74,6 +75,7 @@ fn event(message: &str) -> Option<Event> {
             .as_str()
             .filter(|data| data.len() <= 1024)
             .map(|data| Event::Tweak(data.to_string())),
+        "keep" => Some(Event::Keep),
         "undo" => Some(Event::Undo),
         "close" => Some(Event::Close),
         _ => None,
@@ -132,6 +134,7 @@ pub struct Pages {
     insets: Rc<Cell<[f32; 4]>>,
     moded: Option<String>,
     showing: Option<String>,
+    noted: bool,
     tweaks: HashMap<String, Vec<(String, String)>>,
     seen: u64,
     looks: u32,
@@ -242,6 +245,7 @@ impl Pages {
                         crate::platform::pages::swap(&title, &document);
                         self.tweaks.clear();
                     }
+                    self.noted = true;
                     self.follow = None;
                 }
                 _ if !chat.pending() => {
@@ -540,6 +544,15 @@ impl App {
                         }
                     }
                 }
+                Some(Event::Keep) => {
+                    let at = self
+                        .pages
+                        .full
+                        .clone()
+                        .or_else(|| self.pages.showing.clone())
+                        .unwrap_or_else(|| key.clone());
+                    self.keep_page(&at, &key, tx);
+                }
                 Some(Event::Close) => {
                     self.pages.full = None;
                     self.pages.showing = None;
@@ -550,6 +563,13 @@ impl App {
                 Some(Event::Ready) => {
                     if self.pages.tweaks.get(&key).is_some_and(|list| !list.is_empty()) {
                         self.apply_tweaks(&key);
+                    }
+                    if std::mem::take(&mut self.pages.noted) {
+                        let script = "window.__orrynStatus && window.__orrynStatus('Changed. Undo goes back, Keep saves it')";
+                        match self.pages.find(&key).and_then(|page| page.web.as_ref()) {
+                            Some(web) => web.run(script),
+                            None => crate::platform::pages::reply(script),
+                        }
                     }
                     if self.pages.full.as_deref() == Some(key.as_str())
                         && let Some(web) = self.pages.find(&key).and_then(|p| p.web.as_ref())
@@ -587,6 +607,35 @@ impl App {
             changed = true;
         }
         changed
+    }
+
+    pub(super) fn keep_page(&mut self, at: &str, tweaks: &str, tx: &mut Tx) {
+        let Some(mut html) = wanted(&self.chat, false)
+            .into_iter()
+            .find(|page| page.key == at)
+            .map(|page| page.html)
+        else {
+            self.say("This page could not be kept", tx);
+            return;
+        };
+        if let Some(list) = self.pages.tweaks.get(tweaks).filter(|list| !list.is_empty()) {
+            html.push_str(&format!("\n<style>{}</style>", tweak_css(list)));
+        }
+        let title = page::title(&html).unwrap_or_else(|| "Page".into());
+        match crate::pagelib::keep(&title, &html) {
+            Ok(()) => self.say("Page kept in Saved pages", tx),
+            Err(error) => self.say(error, tx),
+        }
+    }
+
+    pub(super) fn open_saved(&mut self, id: &str, tx: &mut Tx) {
+        let Some(saved) = crate::pagelib::find(id) else {
+            return;
+        };
+        self.chat.add_page(&saved.html, &self.state);
+        self.sheet = None;
+        self.go(Tab::Chat, tx);
+        tx.request_poll();
     }
 
     fn apply_tweaks(&self, key: &str) {
@@ -782,6 +831,65 @@ fn mode_script(full: bool, [top, right, bottom, left]: [f32; 4]) -> String {
     format!(
         "window.__orrynMode && window.__orrynMode({full}, [{top}, {right}, {bottom}, {left}])"
     )
+}
+
+pub fn library(app: &App, pal: &Pal) -> El {
+    let saved = crate::pagelib::list();
+    let mut list = col().w_full().gap(6.0);
+    if saved.is_empty() {
+        return list.child(
+            col()
+                .w_full()
+                .items_center()
+                .py(28.0)
+                .gap(8.0)
+                .child(icon(&icons::SPARK, 24.0).color(pal.muted))
+                .child(label(
+                    "Pages you keep will appear here.",
+                    13.0,
+                    pal.muted,
+                )),
+        );
+    }
+    let _ = app;
+    for page in saved {
+        let (open, forget) = (page.id.clone(), page.id.clone());
+        let when = chrono::DateTime::from_timestamp(page.at, 0)
+            .map(|t| t.with_timezone(&chrono::Local).format("%e %b %H:%M").to_string())
+            .unwrap_or_default();
+        list = list.child(
+            row()
+                .key(format!("saved-{}", page.id))
+                .w_full()
+                .min_h(56.0)
+                .gap(6.0)
+                .center_y()
+                .fill(pal.card)
+                .child(
+                    col()
+                        .key(format!("saved-open-{}", page.id))
+                        .role("button")
+                        .label(format!("Open {}", page.title))
+                        .focusable(true)
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .px(14.0)
+                        .py(10.0)
+                        .gap(3.0)
+                        .on_press(move |app: &mut App, tx: &mut Tx| app.open_saved(&open, tx))
+                        .child(label(page.title.clone(), 14.0, pal.text).w_full().truncate())
+                        .child(label(when, 11.5, pal.muted).w_full().truncate()),
+                )
+                .child(
+                    pill(pal, format!("saved-del-{}", page.id), "Remove", false).on_press(
+                        move |_: &mut App| {
+                            crate::pagelib::forget(&forget);
+                        },
+                    ),
+                ),
+        );
+    }
+    list
 }
 
 pub fn fullscreen(
@@ -1100,6 +1208,12 @@ pub fn view(
                 pill(pal, format!("{key}-code"), "Code", code)
                     .on_press(move |app: &mut App| toggle(&mut app.pages.code, &at)),
             );
+        }
+        if !failed {
+            let at = key.clone();
+            head = head.child(pill(pal, format!("{key}-keep"), "Keep", false).on_press(
+                move |app: &mut App, tx: &mut Tx| app.keep_page(&at, &at, tx),
+            ));
         }
         if super::MOBILE {
             let (source, name) = (html.to_string(), title.clone());

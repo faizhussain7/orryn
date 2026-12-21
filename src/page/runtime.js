@@ -250,7 +250,8 @@
     if (!fullNow) return;
     bar = make('div', { className: 'bar', role: 'toolbar', ariaLabel: 'Page tools' },
       make('button', { className: 'improve', textContent: 'Improve', ariaLabel: 'Improve a part of this page', onclick: select }),
-      make('button', { textContent: 'Undo', onclick: () => post('undo', 1) }),
+      make('button', { textContent: 'Undo', ariaLabel: 'Undo the last change', onclick: () => post('undo', 1) }),
+      make('button', { textContent: 'Keep', ariaLabel: 'Keep this page in saved pages', onclick: () => post('keep', 1) }),
       make('button', { textContent: 'Done', onclick: () => post('close', 1) }));
     shadow.append(bar);
   };

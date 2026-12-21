@@ -19,6 +19,7 @@ pub mod net;
 pub mod notify;
 pub mod page;
 pub mod pagedata;
+pub mod pagelib;
 pub mod paths;
 pub mod picture;
 pub mod platform;

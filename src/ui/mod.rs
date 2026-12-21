@@ -110,6 +110,7 @@ pub enum Sheet {
     History,
     Switcher,
     Filters,
+    Pages,
     Model(Box<ModelInfo>),
     DeleteModel(Box<ModelInfo>),
 }
@@ -1709,6 +1710,7 @@ fn sheets(
             palette::view(app, pal, kit),
         ),
         Sheet::History => ("history", "Chats".into(), chat::history(app, pal, kit)),
+        Sheet::Pages => ("pages", "Saved pages".into(), pages::library(app, pal)),
         Sheet::Switcher => (
             "switcher",
             "Choose a model".into(),

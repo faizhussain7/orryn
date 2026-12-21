@@ -257,6 +257,19 @@ impl Chat {
         }
     }
 
+    pub fn add_page(&mut self, html: &str, state: &SharedState) {
+        let time = chrono::Local::now().format("%H:%M").to_string();
+        self.messages.push(Message {
+            id: self.next_id,
+            user: false,
+            body: format!("```html\n{}\n```", html.trim()),
+            time,
+            ..Message::default()
+        });
+        self.next_id += 1;
+        self.persist(state);
+    }
+
     pub fn persist(&self, state: &SharedState) {
         let Some(first) = self
             .messages

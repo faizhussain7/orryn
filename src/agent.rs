@@ -513,7 +513,15 @@ impl Worker {
                 .pictures(&subject, web::image_count(&prompt), &mut material)
                 .is_empty();
         }
-        let schemas = tools::openai_tool_schemas(device_tools, web_tools);
+        let mut schemas = tools::openai_tool_schemas(device_tools, web_tools);
+        if page && base.is_none() {
+            schemas.retain(|tool| {
+                matches!(
+                    tool["function"]["name"].as_str(),
+                    Some("browse" | "device_info" | "list_events" | "find_contacts")
+                )
+            });
+        }
         let shapes = !page && self.state.read().settings.show_cards;
         let context = system_prompt(&memory_context, device_tools, web_tools, shapes);
         self.publish(|p| {
