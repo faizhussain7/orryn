@@ -61,7 +61,7 @@ final class OrrynPreview {
 
     private void start(String html, String policy, boolean dark) {
         int paper = dark ? Color.rgb(22, 22, 23) : Color.WHITE;
-        web = PageWeb.create(activity, html, policy, paper, new PageWeb.Listener() {
+        web = PageWeb.create(activity, () -> html, policy, paper, new PageWeb.Listener() {
             @Override
             public void said(String kind, String message) {
                 if (kind.equals("ready") || kind.equals("error")) {
