@@ -63,7 +63,7 @@ jobs:
 
   windows:
     name: Windows app
-    if: inputs.platform == 'all' || inputs.platform == 'windows'
+    if: inputs.platform == 'all' || inputs.platform == 'no-macos' || inputs.platform == 'windows'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
@@ -80,7 +80,7 @@ jobs:
 
   android:
     name: Android signed APK and bundle
-    if: inputs.platform == 'all' || inputs.platform == 'android'
+    if: inputs.platform == 'all' || inputs.platform == 'no-macos' || inputs.platform == 'android'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7

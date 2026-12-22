@@ -7,6 +7,10 @@ on:
         description: Mark it as a pre-release
         type: boolean
         default: true
+      macos:
+        description: Include the macOS app
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -15,7 +19,7 @@ jobs:
   build:
     uses: ./.github/workflows/build.yml
     with:
-      platform: all
+      platform: ${{ inputs.macos && 'all' || 'no-macos' }}
     secrets: inherit
 
   publish:
@@ -35,12 +39,12 @@ jobs:
           VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)"
           echo "VERSION=$VERSION" >>"$GITHUB_ENV"
           mkdir -p release windows
-          find artifacts/Orryn-macOS -name '*.dmg' -exec cp {} release/ \;
+          if [ "${{ inputs.macos }}" = true ]; then find artifacts/Orryn-macOS -name '*.dmg' -exec cp {} release/ \;; fi
           cp "$(find artifacts/Orryn-Android-release -name app-release.apk)" "release/Orryn-$VERSION-android-arm64.apk"
           cp "$(find artifacts/Orryn-Windows -name orryn.exe)" "$(find artifacts/Orryn-Windows -name orryn-browser.exe)" windows/
           cp LICENSE NOTICE THIRD_PARTY_NOTICES.md windows/
           (cd windows && zip -q -9 "../release/Orryn-$VERSION-windows-x64.zip" ./*)
-          test -f "release/Orryn-$VERSION-macos-arm64.dmg"
+          if [ "${{ inputs.macos }}" = true ]; then test -f "release/Orryn-$VERSION-macos-arm64.dmg"; fi
           (cd release && sha256sum ./* | sed 's# \./# #' >SHA256SUMS.txt)
           cat release/SHA256SUMS.txt
       - name: Write the notes
@@ -73,6 +77,10 @@ jobs:
           if [ -f "docs/releases/$VERSION.md" ]; then cat "docs/releases/$VERSION.md" >>notes.md; fi
           cat install.md >>notes.md
           printf '\nFound a problem? [Report it](https://github.com/faizhussain7/orryn/issues).\n' >>notes.md
+          if [ "${{ inputs.macos }}" != true ]; then
+            sed -i '/macos-arm64.dmg/d; /^\*\*macOS\./d' notes.md
+            printf '\nThe macOS app for this version is not part of this release yet.\n' >>notes.md
+          fi
           sed -i "s/@VERSION@/$VERSION/g" notes.md
       - name: Publish
         env:
