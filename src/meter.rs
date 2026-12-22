@@ -147,8 +147,10 @@ mod sample {
             let now = ticks()?;
             let took = self.at.elapsed().as_secs_f32().max(0.05);
             let rate = unsafe { libc::sysconf(libc::_SC_CLK_TCK) }.max(1) as f32;
-            let cores = unsafe { libc::sysconf(libc::_SC_NPROCESSORS_CONF) }.max(1) as f32;
-            let used = (now - self.ticks) / rate / took / cores * 100.0;
+            let cores = crate::llm::budget().unwrap_or_else(|| {
+                unsafe { libc::sysconf(libc::_SC_NPROCESSORS_ONLN) }.max(1) as usize
+            }) as f32;
+            let used = ((now - self.ticks) / rate / took / cores * 100.0).min(100.0);
             self.at = std::time::Instant::now();
             self.ticks = now;
             Some(used)

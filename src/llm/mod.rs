@@ -1,8 +1,8 @@
 #[cfg(all(feature = "llm", target_os = "android"))]
 mod cores;
+mod echo;
 #[cfg(feature = "llm")]
 mod grammar;
-mod echo;
 #[cfg(test)]
 pub mod scripted;
 
@@ -51,6 +51,37 @@ pub struct GenerationStats {
     pub tokens: usize,
     pub tok_per_sec: f32,
     pub truncated: bool,
+}
+
+static ASKING: AtomicU32 = AtomicU32::new(0);
+
+/// Held while a real message is waiting for or using the model, so background warm-up steps aside.
+pub struct Demand;
+
+impl Demand {
+    pub fn new() -> Self {
+        ASKING.fetch_add(1, Ordering::SeqCst);
+        Self
+    }
+}
+
+impl Drop for Demand {
+    fn drop(&mut self) {
+        ASKING.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+#[cfg_attr(not(feature = "llm"), allow(dead_code))]
+fn asked() -> bool {
+    ASKING.load(Ordering::SeqCst) > 0
+}
+
+/// How many cores the model is allowed to keep busy, used to scale the CPU meter.
+pub fn budget() -> Option<usize> {
+    #[cfg(all(feature = "llm", target_os = "android"))]
+    return Some(cores::threads() as usize);
+    #[cfg(not(all(feature = "llm", target_os = "android")))]
+    None
 }
 
 static CONTEXT_USED: AtomicU32 = AtomicU32::new(0);
@@ -169,5 +200,19 @@ fn engine(
             &info.name,
             "Model file is on disk, but this build was compiled without the `llm` feature.",
         ))
+    }
+}
+
+#[cfg(test)]
+mod demand_tests {
+    use super::{Demand, asked};
+
+    #[test]
+    fn warm_up_steps_aside_while_a_message_is_waiting() {
+        assert!(!asked());
+        let turn = Demand::new();
+        assert!(asked());
+        drop(turn);
+        assert!(!asked());
     }
 }
