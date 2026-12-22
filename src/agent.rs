@@ -361,6 +361,7 @@ impl Worker {
     }
 
     fn run(&self, request: Request) -> Option<Result<GenerationStats, String>> {
+        let _demand = llm::Demand::new();
         let Request {
             prompt,
             history,

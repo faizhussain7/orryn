@@ -31,6 +31,7 @@ const RUNTIME_MEMORY: u64 = if cfg!(target_os = "macos") {
 };
 const REPLY_RESERVE: usize = 1024;
 const N_BATCH: usize = 512;
+const WARM_STEP: usize = 64;
 const MARKS: usize = if cfg!(target_os = "android") { 2 } else { 4 };
 const MARK_GAP: usize = 16;
 const STEADY_TEMP: f32 = 0.4;
@@ -777,13 +778,24 @@ fn read_in(
     batch: &mut LlamaBatch,
     cancel: &AtomicBool,
 ) -> Result<bool, String> {
+    read_steps(rt, tokens, batch, cancel, N_BATCH, &|| false)
+}
+
+fn read_steps(
+    rt: &mut CachedRuntime,
+    tokens: &[LlamaToken],
+    batch: &mut LlamaBatch,
+    cancel: &AtomicBool,
+    step: usize,
+    yield_now: &dyn Fn() -> bool,
+) -> Result<bool, String> {
     let ctx = rt.ctx.as_mut().ok_or("Inference context missing")?;
     while rt.cached_tokens.len() < tokens.len() {
-        if cancel.load(Ordering::Relaxed) {
+        if cancel.load(Ordering::Relaxed) || yield_now() {
             return Ok(false);
         }
         let from = rt.cached_tokens.len();
-        let to = tokens.len().min(from + N_BATCH);
+        let to = tokens.len().min(from + step);
         batch.clear();
         for (at, &token) in tokens.iter().enumerate().take(to).skip(from) {
             batch
@@ -843,9 +855,15 @@ impl InferenceEngine for LlamaEngine {
     }
 
     fn warm(&self, tools: &[Value], context: &str, common: &str) {
+        if super::asked() {
+            return;
+        }
         let Ok(mut guard) = runtime_slot().lock() else {
             return;
         };
+        if super::asked() {
+            return;
+        }
         let Ok(rt) = ensure_runtime(&mut guard, &self.path) else {
             return;
         };
@@ -868,6 +886,9 @@ impl InferenceEngine for LlamaEngine {
         }
         let mut batch = LlamaBatch::new(N_BATCH, 1);
         let go = AtomicBool::new(false);
+        let step = |rt: &mut CachedRuntime, tokens: &[LlamaToken], batch: &mut LlamaBatch| {
+            read_steps(rt, tokens, batch, &go, WARM_STEP, &super::asked)
+        };
         if super::opening::SAVED && open > 0 {
             let open = &one[..open];
             let restored = rt
@@ -876,18 +897,25 @@ impl InferenceEngine for LlamaEngine {
                 .is_some_and(|ctx| super::opening::restore(ctx, &self.path, open));
             if restored {
                 rt.cached_tokens = open.to_vec();
-            } else if let Ok(true) = read_in(rt, open, &mut batch, &go) {
-                if let Some(ctx) = rt.ctx.as_ref() {
-                    super::opening::save(ctx, &self.path, open);
-                }
             } else {
-                reset(rt);
-                return;
+                match step(rt, open, &mut batch) {
+                    Ok(true) => {
+                        if let Some(ctx) = rt.ctx.as_ref() {
+                            super::opening::save(ctx, &self.path, open);
+                        }
+                    }
+                    Ok(false) => return,
+                    Err(_) => {
+                        reset(rt);
+                        return;
+                    }
+                }
             }
         }
-        match read_in(rt, &one[..shared], &mut batch, &go) {
+        match step(rt, &one[..shared], &mut batch) {
             Ok(true) => mark(rt),
-            _ => reset(rt),
+            Ok(false) => {}
+            Err(_) => reset(rt),
         }
     }
 
@@ -1142,9 +1170,12 @@ mod loop_tests {
 
     #[test]
     fn a_thought_that_repeats_itself_is_caught() {
-        let said = "We will also need to handle the case when the user clicks reset: we'll set left=0.\n";
+        let said =
+            "We will also need to handle the case when the user clicks reset: we'll set left=0.\n";
         assert!(repeating(&said.repeat(30)));
-        let varied: String = (0..60).map(|n| format!("Step {n} does something different here.\n")).collect();
+        let varied: String = (0..60)
+            .map(|n| format!("Step {n} does something different here.\n"))
+            .collect();
         assert!(!repeating(&varied));
     }
 }
