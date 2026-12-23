@@ -1,4 +1,4 @@
-const MARKS: [(&str, &str); 3] = [
+pub const MARKS: [(&str, &str); 3] = [
     ("<think>", "</think>"),
     ("<|channel>thought", "<channel|>"),
     (

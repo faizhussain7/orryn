@@ -9,6 +9,7 @@ use objc2::runtime::{AnyObject, Bool, ProtocolObject};
 use objc2::{
     AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, class, define_class, msg_send, sel,
 };
+use objc2_av_foundation::{AVAuthorizationStatus, AVCaptureDevice, AVMediaTypeAudio};
 use objc2_contacts::{
     CNAuthorizationStatus, CNContact, CNContactEmailAddressesKey, CNContactFamilyNameKey,
     CNContactFetchRequest, CNContactGivenNameKey, CNContactOrganizationNameKey,
@@ -99,6 +100,13 @@ pub fn status(key: &str) -> Status {
                     ],
                 )
             }
+            "microphone" => {
+                let kind = AVMediaTypeAudio.map(|kind| AVCaptureDevice::authorizationStatusForMediaType(kind));
+                status_of(
+                    kind.map_or(0, |now| now.0),
+                    &[AVAuthorizationStatus::Authorized.0],
+                )
+            }
             "control" => {
                 if controls(false) {
                     Status::Allowed
@@ -171,6 +179,18 @@ pub fn ask(key: &str) -> bool {
                 std::thread::sleep(Duration::from_millis(300));
             }
             status("location") == Status::Allowed
+        }
+        "microphone" => {
+            let done = RcBlock::new(move |granted: Bool| {
+                let _ = tell.send(granted.as_bool());
+            });
+            let Some(kind) = (unsafe { AVMediaTypeAudio }) else {
+                return false;
+            };
+            unsafe {
+                AVCaptureDevice::requestAccessForMediaType_completionHandler(kind, &done);
+            }
+            answered(&answers)
         }
         "control" => {
             forget_older_build();

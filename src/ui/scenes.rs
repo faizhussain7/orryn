@@ -45,6 +45,14 @@ pub const SCENES: &[Scene] = &[
         conversation(app);
         app.menu = Some((1, 120.0, 160.0));
     }),
+    ("voice", |app| talk(app, crate::voice::Stage::Listening)),
+    ("voice-think", |app| talk(app, crate::voice::Stage::Thinking)),
+    ("voice-speak", |app| talk(app, crate::voice::Stage::Speaking)),
+    ("voice-light", |app| {
+        talk(app, crate::voice::Stage::Speaking);
+        app.state.write().settings.dark_mode = false;
+    }),
+    ("voice-setup", |app| app.voice.open = true),
     ("rich", rich),
     ("ui-compare", |app| showcase(app, 0)),
     ("ui-budget", |app| showcase(app, 1)),
@@ -121,6 +129,21 @@ pub const SHOWCASE: &[(&str, &str)] = &[
         "Here is a long one.\n```ui\ncard \"A title that is quite long and has to wrap onto a second line on a narrow phone\"\n  callout \"Heads up\" \"This is a very long explanation that should wrap neatly across several lines without clipping or overflowing the card edge on a small screen.\" tone=warn\n  row\n    badge \"New\"\n    text \"A long line of text beside a badge that must wrap beside it, not under it.\"\n  button \"A button with a rather long label that wraps\" > Tell me more\n```",
     ),
 ];
+
+fn talk(app: &mut App, stage: crate::voice::Stage) {
+    conversation(app);
+    app.voice.open = true;
+    app.voice.shown = Some(stage);
+    app.voice.said = "What should I do this week?".into();
+    if stage == crate::voice::Stage::Speaking {
+        app.voice.pretend("You have two free mornings, so start with the desktop build.");
+    }
+    for (group, bands) in app.voice.levels.bands.iter().enumerate() {
+        bands.set(std::array::from_fn(|i| {
+            0.5 + 0.45 * ((group * 4 + i) as f32 * 1.3).sin()
+        }));
+    }
+}
 
 fn showcase(app: &mut App, at: usize) {
     sample_model(app);

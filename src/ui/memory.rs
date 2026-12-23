@@ -2,7 +2,7 @@ use rune::{El, ScrollSpec, Tx, col, row};
 use rune_kit::{Kit, SwipeAction, SwipeRow, TextInput};
 
 use super::logo::mark;
-use super::theme::{Kind, Pal, button, display, icon_button, label, pill};
+use super::theme::{Kind, Pal, button, display, icon_button, label, pill, field};
 use super::{App, COLUMN, Layout, icons};
 use crate::state::OrrynState;
 
@@ -103,18 +103,27 @@ pub fn view(app: &App, pal: &Pal, kit: &Kit, layout: Layout) -> El {
         page = page.child(display("Memory", 28.0, pal.text));
     }
     page = page.child(
-        col()
+        row()
             .w_full()
-            .items_center()
-            .gap(8.0)
-            .child(mark(pal, "memory-mark", 48.0, false))
-            .child(display(title, 22.0, pal.text))
-            .child(label(
-                "Used in replies while Memory is on.",
-                12.5,
-                pal.secondary,
-            ))
-            .child(label("Encrypted on this device.", 12.5, pal.muted)),
+            .gap(16.0)
+            .py(8.0)
+            .center_y()
+            .child(mark(pal, "memory-mark", 40.0, false))
+            .child(
+                col()
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .gap(4.0)
+                    .child(display(title, 20.0, pal.text))
+                    .child(
+                        label(
+                            "Used in replies. Encrypted on this device",
+                            12.5,
+                            pal.secondary,
+                        )
+                        .wrap(),
+                    ),
+            ),
     );
 
     page = page.child(
@@ -123,16 +132,19 @@ pub fn view(app: &App, pal: &Pal, kit: &Kit, layout: Layout) -> El {
             .gap(8.0)
             .center_y()
             .child(
-                TextInput::new(&app.memory_input)
-                    .placeholder("Something Orryn should remember")
-                    .on_edit(|app: &mut App| &mut app.memory_input)
-                    .on_submit(|app: &mut App, tx| {
-                        let fact = app.memory_input.text.clone();
-                        add(app, &fact, tx);
-                    })
-                    .build(kit)
-                    .grow(1.0)
-                    .min_w(0.0),
+                field(
+                    pal,
+                    TextInput::new(&app.memory_input)
+                        .placeholder("Something Orryn should remember")
+                        .on_edit(|app: &mut App| &mut app.memory_input)
+                        .on_submit(|app: &mut App, tx| {
+                            let fact = app.memory_input.text.clone();
+                            add(app, &fact, tx);
+                        })
+                        .build(kit),
+                )
+                .grow(1.0)
+                .min_w(0.0),
             )
             .child(
                 button(pal, "memory-add", "Remember", Kind::Primary).on_press(
@@ -161,7 +173,9 @@ pub fn view(app: &App, pal: &Pal, kit: &Kit, layout: Layout) -> El {
         let mut line = row()
             .key(format!("memory-{}", item.id))
             .w_full()
-            .padding(12.0)
+            .py(8.0)
+            .pl(16.0)
+            .pr(8.0)
             .gap(10.0)
             .radius(18.0)
             .center_y()

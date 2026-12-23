@@ -14,6 +14,8 @@ under its own license.
 | winit, sctk-adwaita, parley_engine, wgpu-hal, naga (patched by Rune) | Their upstream licenses | via the Rune repository |
 | LLVM libc++ (`libc++_shared.so` on Android) | Apache-2.0 WITH LLVM-exception | <https://libcxx.llvm.org> |
 | wry (in the built-in browser and generated pages on macOS and Windows) | MIT or Apache-2.0 | <https://github.com/tauri-apps/wry> |
+| sherpa-onnx (hearing, voice and wake word engine) | Apache-2.0 | <https://github.com/k2-fsa/sherpa-onnx> |
+| ONNX Runtime | MIT | <https://github.com/microsoft/onnxruntime> |
 | Gradle Wrapper | Apache-2.0 | <https://gradle.org> |
 
 Rune's own notices, including cursor images and other bundled assets, are in
@@ -21,6 +23,11 @@ Rune's own notices, including cursor images and other bundled assets, are in
 
 Model maker names and logos shown in the model list are loaded from Hugging Face
 and belong to their owners.
+
+The voice files are downloaded only when you turn voice on, from the
+[sherpa-onnx releases](https://github.com/k2-fsa/sherpa-onnx/releases): Meta
+Omnilingual ASR for hearing, Supertonic 3 for the voice, Silero VAD, and a
+Zipformer wake word model. Each has its own license.
 
 Models are not part of Orryn. Each model you download from Hugging Face has its
 own license and usage terms; check them before use.

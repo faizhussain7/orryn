@@ -26,6 +26,10 @@ Only the latest release on `main` receives security fixes.
   switch on with Web search. A live link is loaded from its own site, which sees
   the address, such as the place in a map link. Links in a reply that read
   private content load only when you press **Show here** or open them.
+- What you say is turned into text on the device and the sound is not saved. The
+  microphone is open only while you talk with Orryn or it speaks, or all the
+  time Orryn is open if you switch on "Hey Orryn". Turning voice on downloads its files from
+  GitHub and checks them against known SHA-256 values.
 - Once a reply has read web pages, a file or an attachment, tools that act
   outside your files are blocked for the rest of that reply. Once it has read
   private content, such as a file, contacts or the clipboard, the model can no

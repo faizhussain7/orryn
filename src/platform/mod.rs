@@ -8,6 +8,7 @@ mod macos;
 mod macos_screen;
 #[cfg(any(target_os = "android", target_os = "macos", target_os = "windows"))]
 pub mod shell;
+pub mod voice;
 #[cfg(target_os = "windows")]
 mod windows;
 #[cfg(target_os = "windows")]

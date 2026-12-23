@@ -154,3 +154,32 @@ fn commands_and_file_writes_ask_unless_the_user_allowed_them() {
     let hidden = ToolCall::RunCommand { command: "echo \u{202e}hello".into() };
     assert!(matches!(check_action(&hidden, Access::Full, false), Check::Refuse(_)));
 }
+
+#[test]
+fn the_opening_prompt_stays_small() {
+    let guide = super::guide(true, true, true);
+    let tools: usize = everything()
+        .iter()
+        .map(|tool| tool["function"].to_string().len())
+        .sum();
+    // About four letters a token, so this keeps a whole opening near 2,000 tokens.
+    assert!(guide.len() + tools < 9_000, "guide {} and tools {tools} letters", guide.len());
+}
+
+#[test]
+fn every_browser_action_is_explained_once_when_a_page_opens() {
+    let guide = super::page_guide(|_| false).unwrap();
+    for action in crate::browse::ACTIONS {
+        assert!(guide.contains(action), "{action} is not explained");
+    }
+    assert!(super::page_guide(|text| guide.contains(text)).is_none());
+}
+
+#[test]
+fn the_guide_never_says_the_opposite_of_the_tools() {
+    let guide = super::guide(true, true, true);
+    assert!(!guide.contains("cannot download"));
+    for old in ["web_search", "read_page", "open_app"] {
+        assert!(!guide.contains(old), "{old}");
+    }
+}

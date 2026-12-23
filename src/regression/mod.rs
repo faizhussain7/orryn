@@ -29,6 +29,17 @@ impl Run {
 
     pub fn ask(&mut self, prompt: &str) -> &str {
         assert!(self.chat.send(prompt, &self.state, Arc::new(|| {})));
+        self.finish()
+    }
+
+    /// Something said aloud, with the facts that were read during the pause.
+    pub fn hear(&mut self, prompt: &str, facts: Option<&str>) -> &str {
+        let facts = facts.map(str::to_string);
+        assert!(self.chat.send_spoken(prompt, facts, &self.state, Arc::new(|| {})).is_some());
+        self.finish()
+    }
+
+    fn finish(&mut self) -> &str {
         let deadline = Instant::now() + Duration::from_secs(30);
         while self.chat.pending() {
             assert!(Instant::now() < deadline, "the turn did not finish");

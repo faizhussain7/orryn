@@ -14,6 +14,7 @@ use crate::support;
 use crate::thinking::Thinking;
 use crate::tools;
 use crate::update::{Phase, supported};
+use crate::voice::Setup;
 
 fn line(pal: &Pal, title: &str, hint: impl Into<String>, control: El) -> El {
     row()
@@ -136,33 +137,6 @@ fn assistant(app: &App, pal: &Pal, kit: &Kit, settings: &AppSettings) -> El {
             settings.show_cards,
             |s| s.show_cards = !s.show_cards,
         ))
-        .child(choice(
-            pal,
-            "Thinking",
-            "Auto thinks when a request needs more than a quick answer",
-            &[("Auto", 0), ("Always", 1), ("Never", 2)],
-            settings.thinking as u64,
-            |s, value| {
-                s.thinking = match value {
-                    1 => Thinking::On,
-                    2 => Thinking::Off,
-                    _ => Thinking::Auto,
-                }
-            },
-        ))
-        .child(choice(
-            pal,
-            "Thinking length",
-            "Stops long thoughts and moves on to the answer",
-            &[
-                ("No limit", 0),
-                ("Short", 512),
-                ("Medium", 2048),
-                ("Long", 8192),
-            ],
-            settings.thinking_limit as u64,
-            |s, value| s.thinking_limit = value as usize,
-        ))
         .child(switch_line(
             pal,
             kit,
@@ -179,6 +153,140 @@ fn assistant(app: &App, pal: &Pal, kit: &Kit, settings: &AppSettings) -> El {
             settings.follow_ups,
             |s| s.follow_ups = !s.follow_ups,
         ))
+}
+
+fn thinking(pal: &Pal, settings: &AppSettings) -> El {
+    panel(pal)
+        .shrink()
+        .child(choice(
+            pal,
+            "When to think",
+            "Auto thinks when a request needs more than a quick answer",
+            &[("Auto", 0), ("Always", 1), ("Never", 2)],
+            settings.thinking as u64,
+            |s, value| {
+                s.thinking = match value {
+                    1 => Thinking::On,
+                    2 => Thinking::Off,
+                    _ => Thinking::Auto,
+                }
+            },
+        ))
+        .child(choice(
+            pal,
+            "How long",
+            "Stops long thoughts and moves on to the answer",
+            &[
+                ("No limit", 0),
+                ("Short", 512),
+                ("Medium", 2048),
+                ("Long", 8192),
+            ],
+            settings.thinking_limit as u64,
+            |s, value| s.thinking_limit = value as usize,
+        ))
+}
+
+fn voice(app: &App, pal: &Pal, kit: &Kit, settings: &AppSettings) -> El {
+    let files = app.voice.files.now();
+    let ready = files == Setup::Ready;
+    let size = human_bytes(crate::voice::download_size());
+    let (hint, control) = match files {
+        Setup::Ready => (
+            "Works without internet. What you say stays on this device".to_string(),
+            button(pal, "voice-try", "Talk", Kind::Primary)
+                .on_press(|app: &mut App, tx: &mut Tx| app.voice_talk(tx)),
+        ),
+        Setup::Getting(part) => (
+            format!("Downloading, {}% of {size}", (part * 100.0) as u32),
+            button(pal, "voice-stop-get", "Cancel", Kind::Secondary)
+                .on_press(|app: &mut App| app.voice.files.stop()),
+        ),
+        other => (
+            match other {
+                Setup::Failed(problem) => problem,
+                _ => format!("Speak in your own language and hear the answer. Needs {size} once"),
+            },
+            button(pal, "voice-get-files", "Download", Kind::Primary).on_press(
+                |app: &mut App, tx: &mut Tx| {
+                    let wake = app.wake();
+                    app.voice.files.get(wake);
+                    tx.request_poll();
+                },
+            ),
+        ),
+    };
+    let mut card = panel(pal)
+        .shrink()
+        .child(line(pal, "Talk with Orryn", hint, control));
+    if !ready {
+        return card;
+    }
+    const VOICES: [(&str, u64); 10] = [
+        ("1", 0),
+        ("2", 1),
+        ("3", 2),
+        ("4", 3),
+        ("5", 4),
+        ("6", 5),
+        ("7", 6),
+        ("8", 7),
+        ("9", 8),
+        ("10", 9),
+    ];
+    card = card
+        .child(choice(
+            pal,
+            "Voice",
+            "For 31 languages. Others use this device's own voice, if it has one",
+            &VOICES,
+            u64::from(settings.voice_number),
+            |s, value| s.voice_number = value as u8,
+        ))
+        .child(choice(
+            pal,
+            "Hindi or Urdu",
+            "They sound alike, so choose the one Orryn answers in",
+            &[("Hindi", 0), ("Urdu", 1)],
+            u64::from(settings.speak_urdu),
+            |s, value| s.speak_urdu = value == 1,
+        ))
+        .child(switch_line(
+            pal,
+            kit,
+            "Hey Orryn",
+            "Start talking by name while Orryn is open. The microphone stays on, and similar names can set it off",
+            settings.hey_orryn,
+            |s| s.hey_orryn = !s.hey_orryn,
+        ))
+        .child(switch_line(
+            pal,
+            kit,
+            "Say upcoming events",
+            "Reads a calendar event aloud 10 minutes before it starts",
+            settings.voice_reminders,
+            |s| s.voice_reminders = !s.voice_reminders,
+        ));
+    if !MOBILE {
+        card = card.child(line(
+            pal,
+            "Hold to talk from any app",
+            "Keep the keys down while you speak, then let go",
+            chip(super::TALK_KEYS, pal.secondary, pal.raised),
+        ));
+    }
+    card.child(line(
+        pal,
+        "Voice files",
+        format!("{size} on this device"),
+        button(pal, "voice-remove", "Remove", Kind::Danger).on_press(
+            |app: &mut App, tx: &mut Tx| {
+                app.close_voice();
+                app.voice.files.remove();
+                app.say("Voice files removed", tx);
+            },
+        ),
+    ))
 }
 
 fn theme_choice(pal: &Pal, settings: &AppSettings) -> El {
@@ -206,8 +314,10 @@ fn theme_choice(pal: &Pal, settings: &AppSettings) -> El {
     }
     col()
         .w_full()
+        .px(10.0)
+        .py(6.0)
         .gap(8.0)
-        .child(label("Theme", 13.0, pal.text))
+        .child(label("Theme", 14.0, pal.text))
         .child(pills)
 }
 
@@ -591,7 +701,11 @@ pub fn view(app: &App, pal: &Pal, kit: &Kit, layout: Layout) -> El {
 
     page = page
         .child(section_title(pal, "Assistant"))
-        .child(assistant(app, pal, kit, &settings));
+        .child(assistant(app, pal, kit, &settings))
+        .child(section_title(pal, "Thinking"))
+        .child(thinking(pal, &settings))
+        .child(section_title(pal, "Voice"))
+        .child(voice(app, pal, kit, &settings));
 
     let mut appearance = panel(pal).shrink().child(theme_choice(pal, &settings));
     if MOBILE {

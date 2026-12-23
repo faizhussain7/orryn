@@ -167,6 +167,16 @@ pub fn button(p: &Pal, key: impl Into<String>, title: impl Into<String>, kind: K
         .child(text(title).font(style(13.0, 600.0)).color(fg))
 }
 
+/// A text field that lines up with the buttons beside it.
+pub fn field(p: &Pal, input: El) -> El {
+    input
+        .h(36.0)
+        .px(8.0)
+        .radius(18.0)
+        .fill(p.card)
+        .border(1.0, p.border)
+}
+
 pub fn icon_button(p: &Pal, key: impl Into<String>, glyph: &'static rune::Icon, name: &str) -> El {
     row()
         .key(key)

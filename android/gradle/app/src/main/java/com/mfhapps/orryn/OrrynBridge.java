@@ -170,6 +170,11 @@ public final class OrrynBridge {
             case "updateHide": return OrrynUpdateService.hide(app);
             case "systemBars": return OrrynBars.set(activity.get(), args.getBoolean("dark"));
             case "openFile": return openFile(args.getString("path"));
+            case "appNames": return OrrynVoice.appNames(app);
+            case "removesEcho": return OrrynVoice.removesEcho();
+            case "speakToFile":
+                return OrrynVoice.speakToFile(app, args.getString("language"), args.getString("text"),
+                        args.getString("path"));
             case "openApp": return openApp(args.getString("name"));
             case "openMaps":
                 return start(new Intent(Intent.ACTION_VIEW,
@@ -228,6 +233,7 @@ public final class OrrynBridge {
             case "bluetooth":
                 return Build.VERSION.SDK_INT >= 31
                         ? new String[]{Manifest.permission.BLUETOOTH_CONNECT} : new String[0];
+            case "microphone": return new String[]{Manifest.permission.RECORD_AUDIO};
             default: throw new IllegalArgumentException("unknown permission " + key);
         }
     }

@@ -3,8 +3,7 @@ use rune_kit::{Kit, Markdown, Skeleton, Spinner, TextInput};
 
 use super::theme::{
     Kind, Pal, button, chip, display, divider, icon_button, label, panel, pill, section_title,
-    strong,
-};
+    strong, field};
 use super::{App, COLUMN, Layout, Sheet, icons};
 use crate::device::human_bytes;
 use crate::models::{
@@ -189,7 +188,7 @@ fn actions(app: &App, pal: &Pal, model: &ModelInfo, width: f32, key: &str) -> El
                 .gap(8.0)
                 .center_y()
                 .child(if active {
-                    button(pal, format!("{key}-active"), "Active", Kind::Secondary).opacity(0.7)
+                    chip("In use", pal.accent, pal.accent_soft)
                 } else {
                     button(pal, format!("{key}-use"), "Use model", Kind::Primary).on_press(
                         move |app: &mut App, tx: &mut Tx| app.select_model(id.clone(), tx),
@@ -317,9 +316,14 @@ fn card(app: &App, pal: &Pal, model: &ModelInfo, width: f32) -> El {
     if likes > 0 {
         popularity.push(format!("{} likes", compact_count(likes)));
     }
-    let mut chips = row().w_full().gap(6.0).flex_wrap();
+    let mut chips = row().grow(1.0).min_w(0.0).gap(6.0).flex_wrap();
     for spec in specs.into_iter().filter(|s| !s.is_empty()) {
         chips = chips.child(chip(spec, pal.secondary, pal.raised).shrink());
+    }
+
+    if let Some(good) = app.state.read().settings.tool_ratings.get(&model.id).copied() {
+        let color = if good { pal.success } else { pal.secondary };
+        chips = chips.child(chip(crate::tools::rating::label(good), color, pal.raised).shrink());
     }
 
     let status = status_of(app, model);
@@ -365,8 +369,19 @@ fn card(app: &App, pal: &Pal, model: &ModelInfo, width: f32) -> El {
     }
 
     let action = actions(app, pal, model, width - 36.0, &key);
+    let card = panel(pal).key(key.clone()).shrink().gap(12.0).child(head);
     let foot = if status == ModelStatus::Downloading {
         action
+    } else if popularity.is_empty() {
+        // One row is enough when there is nothing else to say.
+        return card.child(
+            row()
+                .w_full()
+                .gap(10.0)
+                .center_y()
+                .child(chips)
+                .child(action.shrink()),
+        );
     } else {
         row()
             .w_full()
@@ -381,13 +396,7 @@ fn card(app: &App, pal: &Pal, model: &ModelInfo, width: f32) -> El {
             .child(action.shrink())
     };
 
-    panel(pal)
-        .key(key.clone())
-        .shrink()
-        .gap(12.0)
-        .child(head)
-        .child(chips)
-        .child(foot)
+    card.child(row().w_full().child(chips)).child(foot)
 }
 
 fn device_hero(pal: &Pal, device: &crate::device::DeviceProfile) -> El {
@@ -457,13 +466,16 @@ pub fn view(app: &App, pal: &Pal, kit: &Kit, layout: Layout) -> El {
             .gap(8.0)
             .center_y()
             .child(
-                TextInput::new(&app.search)
-                    .placeholder("Search Hugging Face")
-                    .on_edit(|app: &mut App| &mut app.search)
-                    .on_submit(search)
-                    .build(kit)
-                    .grow(1.0)
-                    .min_w(0.0),
+                field(
+                    pal,
+                    TextInput::new(&app.search)
+                        .placeholder("Search Hugging Face")
+                        .on_edit(|app: &mut App| &mut app.search)
+                        .on_submit(search)
+                        .build(kit),
+                )
+                .grow(1.0)
+                .min_w(0.0),
             )
             .child(button(pal, "search-go", "Search", Kind::Secondary).on_press(search))
             .children((!super::MOBILE).then(|| {

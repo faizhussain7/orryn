@@ -12,6 +12,7 @@ use crate::notify::Design;
 use crate::state::SharedState;
 
 mod calls;
+pub mod rating;
 #[cfg(test)]
 mod regression;
 mod registry;
@@ -21,7 +22,16 @@ pub use calls::{
     without_calls,
 };
 use registry::{ON_PHONE, ONLINE, TOOLS, offered_here, works_here};
-pub use registry::{about_device, example, guide, openai_tool_schemas};
+pub use registry::{about_device, example, guide, openai_tool_schemas, page_guide};
+
+/// Whether the result of an earlier call may be repeated to the model in a later reply. Private
+/// things and words written by others are left out, because Orryn asks before mixing them with the web.
+pub fn may_repeat(tool: &str, arguments: &serde_json::Value) -> bool {
+    let call = serde_json::json!({ "name": tool, "arguments": arguments }).to_string();
+    extract_llm_tool_calls(&call)
+        .first()
+        .is_some_and(|(_, call)| call.as_ref().is_ok_and(|call| !call.private() && !call.online()))
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum DevicePerm {
@@ -190,6 +200,7 @@ pub fn open_system(screen: &str) -> bool {
                 "location" => "Privacy_LocationServices",
                 "photos" => "Privacy_Photos",
                 "control" => "Privacy_Accessibility",
+                "microphone" => "Privacy_Microphone",
                 _ => "Privacy",
             };
             format!("x-apple.systempreferences:com.apple.preference.security?{page}").into()

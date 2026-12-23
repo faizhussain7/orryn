@@ -31,6 +31,8 @@ pub struct Message {
     pub guarded: bool,
     pub ask: Option<tools::Approval>,
     pub resumes: u8,
+    /// Set when a spoken answer was interrupted: the part that was really heard.
+    pub heard: Option<String>,
 }
 
 impl Message {
@@ -153,6 +155,7 @@ impl Chat {
                 steps: settled(m.steps),
                 context: m.context,
                 guarded: m.guarded,
+                heard: m.heard,
                 ..Message::default()
             })
             .collect();
@@ -302,6 +305,7 @@ impl Chat {
                 steps: m.steps.clone(),
                 context: m.context,
                 guarded: m.guarded,
+                heard: m.heard.clone(),
                 unfinished: (m.streaming || m.interrupted).then_some(m.resumes),
             })
             .collect();
@@ -316,6 +320,56 @@ impl Chat {
     }
 
     pub fn send(&mut self, prompt: &str, state: &SharedState, wake: Wake) -> bool {
+        self.ask(prompt, None, state, wake)
+    }
+
+    /// Sends something that was said aloud, with facts that were already read for it. Returns
+    /// the reply to read out.
+    pub fn send_spoken(
+        &mut self,
+        prompt: &str,
+        facts: Option<String>,
+        state: &SharedState,
+        wake: Wake,
+    ) -> Option<u64> {
+        self.ask(prompt, Some(facts.unwrap_or_default()), state, wake)
+            .then(|| self.turn.as_ref().map(|(id, _)| *id))
+            .flatten()
+    }
+
+    /// Keeps an exchange that needed no model.
+    pub fn note(&mut self, prompt: &str, reply: &str, state: &SharedState) {
+        if self.pending() {
+            return;
+        }
+        let time = chrono::Local::now().format("%H:%M").to_string();
+        for (user, body) in [(true, prompt), (false, reply)] {
+            self.messages.push(Message {
+                id: self.next_id,
+                user,
+                body: body.to_string(),
+                time: time.clone(),
+                ..Message::default()
+            });
+            self.next_id += 1;
+        }
+        self.persist(state);
+    }
+
+    pub fn heard_only(&mut self, id: u64, heard: String, state: &SharedState) {
+        if let Some(message) = self.messages.iter_mut().find(|m| m.id == id) {
+            message.heard = Some(heard);
+        }
+        self.persist(state);
+    }
+
+    fn ask(
+        &mut self,
+        prompt: &str,
+        spoken: Option<String>,
+        state: &SharedState,
+        wake: Wake,
+    ) -> bool {
         let prompt = prompt.trim().to_string();
         if prompt.is_empty() || self.pending() {
             return false;
@@ -331,6 +385,7 @@ impl Chat {
         let history = self.history();
         let mut request = self.request(prompt.clone(), history, state);
         self.create = false;
+        request.spoken = spoken;
         if request.slash_tool.is_none() {
             request.attachment = self.attachment.clone();
         }
@@ -417,6 +472,7 @@ impl Chat {
             reply: 0,
             partial: String::new(),
             steps: Vec::new(),
+            spoken: None,
         }
     }
 
@@ -517,7 +573,9 @@ impl Chat {
         self.messages
             .iter()
             .filter(|m| {
-                m.user || (!reasoning::answer(&m.body).trim().is_empty() && m.body != INTERRUPTED)
+                m.user
+                    || m.heard.as_ref().is_none_or(|heard| !heard.is_empty())
+                        && (!reasoning::answer(&m.body).trim().is_empty() && m.body != INTERRUPTED)
             })
             .flat_map(|m| {
                 if m.user {
@@ -526,7 +584,10 @@ impl Chat {
                 let mut told = crate::agent::retold(m.id, &m.steps);
                 told.push(ChatMsg::Assistant {
                     thought: String::new(),
-                    content: with_files(reasoning::answer(&m.body), &m.blocks),
+                    content: match &m.heard {
+                        Some(heard) => heard.clone(),
+                        None => with_files(reasoning::answer(&m.body), &m.blocks),
+                    },
                     tool_calls: Vec::new(),
                 });
                 told
@@ -765,6 +826,24 @@ mod tests {
 
         chat.delete_session(&first, &state);
         assert!(chat.messages.is_empty() && state.read().sessions.is_empty());
+    }
+
+    #[test]
+    fn after_an_interruption_the_model_remembers_only_what_was_heard() {
+        let state = state();
+        let mut chat = Chat::restore(&state);
+        chat.note("hi", "One two. Three four.", &state);
+        let reply = chat.messages[1].id;
+        chat.heard_only(reply, "One two.".into(), &state);
+        let mut reopened = Chat::restore(&state);
+        assert_eq!(reopened.messages[1].body, "One two. Three four.");
+        let last = |chat: &Chat| match chat.history().pop() {
+            Some(ChatMsg::Assistant { content, .. }) => Some(content),
+            _ => None,
+        };
+        assert_eq!(last(&reopened).as_deref(), Some("One two."));
+        reopened.heard_only(reply, String::new(), &state);
+        assert_eq!(last(&reopened), None);
     }
 
     #[test]

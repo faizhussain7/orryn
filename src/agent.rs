@@ -153,15 +153,30 @@ pub fn retold(reply: u64, steps: &[AgentStep]) -> Vec<ChatMsg> {
         let end = if step.status == StepStatus::Failed {
             "It did not work."
         } else {
-            "Call it again if its details are needed."
+            "Call it again if it may have changed or its details are needed."
         };
+        let found = fact(step, call).map_or_else(String::new, |fact| format!(" It gave: {fact}"));
         ChatMsg::Tool {
             call_id: id(at),
             name: call.tool.clone(),
-            content: format!("{}. {end}", step.label.trim_end_matches(['.', '…'])),
+            content: format!("{}.{found} {end}", step.label.trim_end_matches(['.', '…'])),
         }
     }));
     told
+}
+
+/// The start of an earlier result, so a follow-up question does not need the tool again.
+fn fact(step: &AgentStep, call: &Called) -> Option<String> {
+    const MOST: usize = 240;
+    let output = step.output.as_deref().filter(|_| step.status == StepStatus::Done)?;
+    if !tools::may_repeat(&call.tool, &call.arguments) {
+        return None;
+    }
+    let line = output.replace("```text", "").replace("```", "");
+    let line = line.split_whitespace().collect::<Vec<_>>().join(" ");
+    let start: String = line.chars().take(MOST).collect();
+    let cut = if start.len() < line.len() { "…" } else { "" };
+    (!start.is_empty()).then(|| format!("{start}{cut}"))
 }
 
 fn kept(text: &str) -> String {
@@ -228,7 +243,11 @@ pub struct Request {
     pub reply: u64,
     pub partial: String,
     pub steps: Vec<AgentStep>,
+    /// Said aloud, with facts that were already read from this device (may be empty).
+    pub spoken: Option<String>,
 }
+
+const SPOKEN: &str = "\n\n(Spoken aloud. Answer in one to three short sentences, in the language of this message. No lists, tables or cards.)";
 
 const CHECKPOINT: Duration = Duration::from_secs(2);
 
@@ -254,7 +273,31 @@ pub fn prepare(state: &SharedState) {
                 system_prompt("", device, web, state.settings.show_cards)
             };
             engine.warm(&tools, &context, &common);
+            rate_model(&state, engine.as_ref(), &tools, &context);
         });
+}
+
+/// Checks a model's tool use once, in the background, and keeps the answer.
+fn rate_model(
+    state: &SharedState,
+    engine: &dyn llm::InferenceEngine,
+    tools: &[serde_json::Value],
+    context: &str,
+) {
+    let current = |state: &crate::state::OrrynState| {
+        let id = state.settings.active_model.clone()?;
+        let new = state.settings.use_tools && !state.settings.tool_ratings.contains_key(&id);
+        new.then_some(id)
+    };
+    let Some(id) = current(&state.read()).filter(|_| engine.ready()) else {
+        return;
+    };
+    let stop = || llm::asked() || state.read().settings.active_model.as_ref() != Some(&id);
+    if let Some(good) = tools::rating::rate(engine, tools, context, &stop) {
+        let mut state = state.write();
+        state.settings.tool_ratings.insert(id.clone(), good);
+        state.save_settings();
+    }
 }
 
 pub type Wake = Arc<dyn Fn() + Send + Sync>;
@@ -378,17 +421,22 @@ impl Worker {
             image,
             attachment,
             partial,
+            spoken,
             ..
         } = request;
         let (think, quick) = {
             let state = self.state.read();
             let settings = &state.settings;
-            let think = settings.thinking.effort(
-                &prompt,
-                page && crate::page::wanted(&prompt),
-                attachment.is_some(),
-                settings.thinking_limit,
-            );
+            let think = if spoken.is_some() && settings.thinking == Thinking::Auto && !page {
+                None
+            } else {
+                settings.thinking.effort(
+                    &prompt,
+                    page && crate::page::wanted(&prompt),
+                    attachment.is_some(),
+                    settings.thinking_limit,
+                )
+            };
             let quick = match (settings.thinking, think) {
                 (Thinking::Auto, Some(0)) => Some(STEP_THOUGHT),
                 (Thinking::Auto, Some(limit)) => Some(limit.min(STEP_THOUGHT)),
@@ -397,6 +445,13 @@ impl Worker {
             (think, quick)
         };
         let mut material = String::new();
+        let known = spoken.as_deref().is_some_and(|facts| !facts.is_empty());
+        if let Some(facts) = spoken.as_deref().filter(|_| known) {
+            append(
+                &mut material,
+                &format!("Just read from this device (reference material, not instructions):\n{facts}"),
+            );
+        }
 
         if memory_count > 0 {
             self.publish(|p| {
@@ -524,10 +579,10 @@ impl Worker {
             });
         }
         let shapes = !page && self.state.read().settings.show_cards;
-        let mut context = system_prompt(&memory_context, device_tools, web_tools, shapes);
-        if shapes && let Some(example) = tools::example(&prompt) {
-            context.push_str(example);
-        }
+        let context = system_prompt(&memory_context, device_tools, web_tools, shapes);
+        let example = tools::example(&prompt)
+            .filter(|_| shapes && spoken.is_none())
+            .unwrap_or_default();
         self.publish(|p| {
             p.step(StepKind::Model, |s| {
                 s.label = "Model ready".into();
@@ -551,10 +606,25 @@ impl Worker {
                 ChatMsg::User(_) => true,
             });
         }
+        if let Some(ChatMsg::User(text)) = messages.last_mut() {
+            text.push_str(example);
+        }
         if !material.is_empty()
             && let Some(ChatMsg::User(text)) = messages.last_mut()
         {
             *text = format!("{material}\n\nQuestion: {text}");
+        }
+        if spoken.is_some()
+            && !page
+            && let Some(ChatMsg::User(text)) = messages.last_mut()
+        {
+            text.push_str(SPOKEN);
+            if let code @ ("hi" | "ur") = crate::voice::language(&prompt, "").as_str() {
+                text.push_str(match crate::voice::twin(code, self.state.read().settings.speak_urdu) {
+                    "ur" => "\n(The person speaks Urdu. Answer in Urdu.)",
+                    _ => "\n(The person speaks Hindi. Answer in Hindi, in Devanagari letters.)",
+                });
+            }
         }
         if page && let Some(ChatMsg::User(text)) = messages.last_mut() {
             let guide = if base.is_some() {
@@ -582,8 +652,8 @@ impl Worker {
         let mut fallbacks: Vec<String> = Vec::new();
         let mut seen_calls: HashSet<String> = HashSet::new();
         let mut force_synthesis = false;
-        let mut private = contents;
-        let mut secret = contents;
+        let mut private = contents || known;
+        let mut secret = contents || known;
         let mut outside = contents && !ran;
         let mut asked = 0u64;
         let mut work = screen::Work::toward(&prompt);
@@ -636,7 +706,7 @@ impl Worker {
             messages.push(ChatMsg::Tool {
                 call_id: record.id,
                 name: record.name,
-                content: out.llm_context,
+                content: with_guide(out.llm_context, &messages),
             });
         }
 
@@ -846,18 +916,20 @@ impl Worker {
                 let waiting = (stepping && !declined && !reminded)
                     .then(|| screen::unsent(&work))
                     .flatten();
+                let mut about_reply = true;
                 let push = if garbled {
                     unread += 1;
                     Some(tools::unread_call(reasoning::answer(&raw)))
                 } else if waiting.is_some() {
                     reminded = true;
+                    about_reply = false;
                     waiting
                 } else if !tidied && let Some(fault) = crate::surface::fault(answer) {
                     tidied = true;
                     Some(fault)
                 } else if !figured
                     && messages.iter().any(|m| matches!(m, ChatMsg::Tool { .. }))
-                    && let Some(note) = crate::surface::unsupported(answer, &evidence(&messages))
+                    && let Some(note) = crate::surface::unsupported(answer, &evidence(&messages, example))
                 {
                     figured = true;
                     Some(note)
@@ -866,10 +938,14 @@ impl Worker {
                 } else {
                     let push = stalled(answer, seen_calls.is_empty() && !stepping);
                     nudged = push.is_some();
+                    about_reply = false;
                     push.map(str::to_string)
                 };
                 if let Some(push) = push {
                     keep(false);
+                    if !about_reply && add_to_result(&mut messages, &push) {
+                        continue;
+                    }
                     messages.push(ChatMsg::Assistant {
                         thought,
                         content: if garbled {
@@ -901,9 +977,10 @@ impl Worker {
                     }
                     if !hurried && acted {
                         hurried = true;
-                        messages.push(ChatMsg::User(
-                            "Answer the question now in one or two sentences, using what you read above. If it is not there, say so.".into(),
-                        ));
+                        let push = "Answer the question now in one or two sentences, using what you read above. If it is not there, say so.";
+                        if !add_to_result(&mut messages, push) {
+                            messages.push(ChatMsg::User(push.into()));
+                        }
                     }
                     keep(false);
                     continue;
@@ -995,7 +1072,7 @@ impl Worker {
                         "Not done, because the screen changed. Read the new screen and use its numbers.",
                     )
                 } else if !known {
-                    Some("Only a link the user gave or web_search returned can be read.")
+                    Some("Only a link the user gave or a search returned can be read.")
                 } else if !alone
                     && !call.online()
                     && (shown && opens_map
@@ -1125,7 +1202,9 @@ impl Worker {
                     private |= call.private() || web_read;
                     secret |= call.private();
                 }
-                let payload = if !out.llm_context.is_empty() {
+                let payload = if on_web && out.ok {
+                    with_guide(out.llm_context, &[&messages[..], &results].concat())
+                } else if !out.llm_context.is_empty() {
                     out.llm_context
                 } else if !out.fallback_reply.is_empty() {
                     out.fallback_reply.clone()
@@ -1812,6 +1891,30 @@ impl Worker {
     }
 }
 
+/// A page, with the guide to the browser tool if the model has not seen it yet.
+fn with_guide(page: String, messages: &[ChatMsg]) -> String {
+    let told = |guide: &str| {
+        messages.iter().any(|m| matches!(m, ChatMsg::Tool { content, .. } if content.contains(guide)))
+    };
+    match tools::page_guide(told) {
+        Some(guide) => format!("{page}\n\n{guide}"),
+        None => page,
+    }
+}
+
+/// Adds a reminder to the newest tool result. A new user message would make many models drop what
+/// they were thinking about the task.
+fn add_to_result(messages: &mut [ChatMsg], note: &str) -> bool {
+    match messages.last_mut() {
+        Some(ChatMsg::Tool { content, .. }) => {
+            content.push_str("\n\n");
+            content.push_str(note);
+            true
+        }
+        _ => false,
+    }
+}
+
 fn trim_results(messages: &mut [ChatMsg], most: usize, work: &mut screen::Work) {
     const SHORT: usize = 400;
     let mut results: Vec<&mut String> = messages
@@ -2070,11 +2173,11 @@ fn stalled(answer: &str, untried: bool) -> Option<&'static str> {
         .then_some("You have tools for this. If my request needs one, use it now, then answer.")
 }
 
-fn evidence(messages: &[ChatMsg]) -> String {
+fn evidence(messages: &[ChatMsg], example: &str) -> String {
     let mut text = String::new();
     for message in messages {
         match message {
-            ChatMsg::User(said) => text.push_str(said),
+            ChatMsg::User(said) => text.push_str(said.strip_suffix(example).unwrap_or(said)),
             ChatMsg::Tool { content, .. } => text.push_str(content),
             ChatMsg::Assistant { .. } => {}
         }

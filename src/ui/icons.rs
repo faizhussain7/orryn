@@ -61,6 +61,26 @@ icon!(
     "o-stop",
     r#"<rect x="7" y="7" width="10" height="10" rx="1.5"/>"#
 );
+icon!(
+    STOP_FULL,
+    "o-stop-full",
+    r#"<rect x="6.500" y="6.500" width="11" height="11" rx="2" fill="currentColor"/>"#
+);
+icon!(
+    MIC,
+    "o-mic",
+    r#"<rect x="9" y="3.500" width="6" height="11" rx="3"/><path d="M5.500 11.500a6.500 6.500 0 0 0 13 0M12 18v3"/>"#
+);
+icon!(
+    MIC_OFF,
+    "o-mic-off",
+    r#"<path d="M9 9.500V11.500a3 3 0 0 0 4.500 2.600M15 11V6.500a3 3 0 0 0-5.700-1.300M5.500 11.500a6.500 6.500 0 0 0 10 5.500M18.500 11.500a6.500 6.500 0 0 1-.7 2.900M12 18v3M4 4l16 16"/>"#
+);
+icon!(
+    KEYBOARD,
+    "o-keyboard",
+    r#"<rect x="3" y="6" width="18" height="12" rx="2.500"/><path d="M7 10h.01M10.300 10h.01M13.700 10h.01M17 10h.01M8.500 14h7"/>"#
+);
 icon!(PLUS, "o-plus", r#"<path d="M12 5v14M5 12h14"/>"#);
 icon!(
     HISTORY,

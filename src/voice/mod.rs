@@ -1,0 +1,477 @@
+//! Talking with Orryn. Sound, hearing and speaking run on their own threads; this part decides
+//! what happens next. Every answer has a turn number, and anything late from an older turn is
+//! dropped.
+
+#[cfg(target_os = "android")]
+mod android;
+mod audio;
+mod listen;
+#[cfg(target_os = "macos")]
+mod mac;
+mod models;
+#[cfg(not(any(target_os = "android", target_os = "macos", target_os = "windows")))]
+mod none;
+mod router;
+mod speak;
+#[cfg(target_os = "windows")]
+mod windows;
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::{Duration, Instant};
+
+use chrono::{DateTime, Local};
+use parking_lot::Mutex;
+
+#[cfg(target_os = "android")]
+use android::Sound;
+pub use audio::Levels;
+use listen::{Input, Listener};
+pub use listen::{Mode, SILENCE};
+#[cfg(target_os = "macos")]
+use mac::Sound;
+pub use models::{Files, Setup, total as download_size};
+pub use router::{Quick, look_up};
+pub use speak::{language, twin};
+use speak::{Mouth, Say};
+
+#[cfg(not(any(target_os = "android", target_os = "macos", target_os = "windows")))]
+use none::Sound;
+#[cfg(target_os = "windows")]
+use windows::Sound;
+
+use crate::agent::Wake;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Stage {
+    #[default]
+    Idle,
+    Listening,
+    Thinking,
+    Speaking,
+    /// Something needs a tap before it happens.
+    Waiting,
+}
+
+pub enum Event {
+    Began,
+    /// Someone spoke over Orryn. Carries the words that had been heard until then.
+    Interrupted(String),
+    /// A pause. Good moment to read facts that may be needed.
+    Pause(String),
+    Heard(String, Option<Quick>),
+    Nothing,
+    Woke,
+    Silence,
+    Failed(String),
+}
+
+/// The answer that is being read aloud.
+#[derive(Default)]
+struct Reading {
+    message: Option<u64>,
+    said: Vec<String>,
+    /// Heard before the last interruption.
+    heard: String,
+    /// The words of the cut sentence that were still heard.
+    part: String,
+    done: bool,
+}
+
+pub struct Voice {
+    pub files: Files,
+    pub levels: Levels,
+    /// The voice screen is up.
+    pub open: bool,
+    pub muted: bool,
+    pub mode: Mode,
+    /// What the person said last.
+    pub said: String,
+    pub speaking_now: bool,
+    pub problem: Option<String>,
+    pub language: String,
+    /// Answers spoken Hindi and Urdu in Urdu.
+    pub urdu: bool,
+    /// The step that was already announced as needing a tap.
+    pub asked: Option<u64>,
+    /// Shows this stage in a still picture.
+    pub shown: Option<Stage>,
+    early: Arc<Mutex<Option<(String, Option<String>)>>>,
+    mouth: Mouth,
+    lines: Option<(Sender<Input>, Sender<Say>, Receiver<Event>)>,
+    reading: Reading,
+    paused: bool,
+    soon: Arc<Mutex<(Option<(String, DateTime<Local>)>, Vec<(String, i64)>)>>,
+    looked: Option<Instant>,
+}
+
+impl Default for Voice {
+    fn default() -> Self {
+        Self {
+            files: Files::default(),
+            levels: Levels::default(),
+            open: false,
+            muted: false,
+            mode: Mode::Off,
+            said: String::new(),
+            speaking_now: false,
+            problem: None,
+            language: "en".into(),
+            urdu: false,
+            asked: None,
+            shown: None,
+            early: Arc::default(),
+            mouth: Mouth {
+                queue: Arc::default(),
+                rate: Arc::new(AtomicI32::new(0)),
+                turn: Arc::new(AtomicU64::new(1)),
+                waiting: Arc::new(AtomicUsize::new(0)),
+                busy: Arc::new(AtomicBool::new(false)),
+                voice: Arc::new(AtomicI32::new(0)),
+                mute: Arc::default(),
+            },
+            lines: None,
+            reading: Reading::default(),
+            paused: false,
+            soon: Arc::default(),
+            looked: None,
+        }
+    }
+}
+
+impl Voice {
+    fn start(&mut self, wake: &Wake) {
+        if self.lines.is_some() {
+            return;
+        }
+        let (input, inputs) = channel();
+        let (say, says) = channel();
+        let (tell, events) = channel();
+        let listener = Listener {
+            input: inputs,
+            back: input.clone(),
+            tell,
+            wake: wake.clone(),
+            mouth: self.mouth.clone(),
+            levels: self.levels.clone(),
+        };
+        let (mouth, wake) = (self.mouth.clone(), wake.clone());
+        let threads = [
+            std::thread::Builder::new()
+                .name("orryn-listen".into())
+                .spawn(move || listener.run()),
+            std::thread::Builder::new()
+                .name("orryn-speak".into())
+                .spawn(move || speak::run(says, mouth, wake)),
+        ];
+        if threads.iter().all(Result::is_ok) {
+            self.lines = Some((input, say, events));
+        }
+    }
+
+    fn tell(&self, input: Input) {
+        if let Some((lines, _, _)) = &self.lines {
+            let _ = lines.send(input);
+        }
+    }
+
+    pub fn listen(&mut self, mode: Mode, wake: &Wake) {
+        if mode == Mode::Off && self.lines.is_none() {
+            return;
+        }
+        self.start(wake);
+        self.mode = mode;
+        self.speaking_now = false;
+        if matches!(mode, Mode::Hold | Mode::Talk) {
+            self.problem = None;
+        }
+        self.tell(Input::Mode(mode));
+    }
+
+    /// The person is done speaking, so there is no need to wait for silence.
+    pub fn finish(&mut self) {
+        if matches!(self.mode, Mode::Hold | Mode::Talk) {
+            self.tell(Input::Finish);
+        }
+    }
+
+    pub fn set_voice(&self, number: u8) {
+        self.mouth.voice.store(i32::from(number), Ordering::Relaxed);
+    }
+
+    /// Everything the threads reported since last time.
+    pub fn events(&self) -> Vec<Event> {
+        self.lines
+            .as_ref()
+            .map(|(_, _, events)| events.try_iter().collect())
+            .unwrap_or_default()
+    }
+
+    pub fn active(&self) -> bool {
+        self.lines.is_some()
+            && (matches!(self.mode, Mode::Hold | Mode::Talk) || self.busy() || !self.quiet())
+    }
+
+    /// Nothing is being said or prepared.
+    fn quiet(&self) -> bool {
+        self.mouth.queue.lock().is_empty() && self.mouth.waiting.load(Ordering::Acquire) == 0
+    }
+
+    pub fn busy(&self) -> bool {
+        self.mouth.busy.load(Ordering::Acquire)
+    }
+
+    pub fn stage(&self, asking: bool) -> Stage {
+        if asking {
+            Stage::Waiting
+        } else if self.mouth.queue.lock().saying().is_some() {
+            Stage::Speaking
+        } else if self.busy() || !self.quiet() {
+            Stage::Thinking
+        } else if matches!(self.mode, Mode::Hold | Mode::Talk) && !self.muted {
+            Stage::Listening
+        } else {
+            Stage::Idle
+        }
+    }
+
+    /// The sentence being said right now.
+    pub fn saying(&self) -> Option<String> {
+        self.mouth.queue.lock().saying().map(str::to_string)
+    }
+
+    /// The answer is only shown, because no voice here speaks its language.
+    pub fn mute(&self) -> bool {
+        self.mouth.mute.load(Ordering::Acquire)
+    }
+
+    /// Puts a sentence on the screen without any sound, for still pictures.
+    pub fn pretend(&self, text: &str) {
+        self.mouth.queue.lock().push(1, text.into(), vec![0.0]);
+    }
+
+    /// Falls silent now. Returns what was heard of the current answer.
+    pub fn hush(&mut self) -> Option<(u64, String)> {
+        let turn = self.mouth.turn.fetch_add(1, Ordering::AcqRel) + 1;
+        let last = {
+            let mut queue = self.mouth.queue.lock();
+            let last = queue.cut();
+            queue.fresh(turn);
+            last
+        };
+        self.mouth.busy.store(false, Ordering::Release);
+        self.paused = false;
+        let reading = std::mem::take(&mut self.reading);
+        let message = reading.message.filter(|_| !reading.done)?;
+        Some((message, join(&reading.heard, &join(&reading.part, &last))))
+    }
+
+    fn say(&self, text: &str) {
+        let Some((input, say, _)) = &self.lines else {
+            return;
+        };
+        self.mouth.waiting.fetch_add(1, Ordering::AcqRel);
+        let _ = input.send(Input::Speaker);
+        let _ = say.send(Say {
+            turn: self.mouth.turn.load(Ordering::Acquire),
+            text: text.to_string(),
+            usual: self.language.clone(),
+        });
+    }
+
+    /// Says something that is not a chat answer.
+    pub fn announce(&mut self, text: &str, wake: &Wake) {
+        self.start(wake);
+        self.say(text);
+    }
+
+    pub fn heard(&mut self, text: &str) {
+        self.said = text.to_string();
+        let found = speak::language(text, &self.language);
+        self.language = speak::twin(&found, self.urdu).to_string();
+        self.speaking_now = false;
+    }
+
+    /// Facts read during the pause, if they were for this very request.
+    pub fn facts(&self, text: &str) -> Option<String> {
+        self.early
+            .lock()
+            .take()
+            .filter(|(from, _)| from == text)
+            .and_then(|(_, facts)| facts)
+    }
+
+    pub fn read_ahead(&self, text: String) {
+        let early = self.early.clone();
+        std::thread::spawn(move || {
+            let facts = router::look_up(&text, false);
+            *early.lock() = Some((text, facts));
+        });
+    }
+
+    /// Reads this message aloud while it is being written.
+    pub fn follow(&mut self, message: u64) {
+        self.reading = Reading {
+            message: Some(message),
+            ..Reading::default()
+        };
+        self.mouth.busy.store(true, Ordering::Release);
+        self.tell(Input::Speaker);
+    }
+
+    pub fn following(&self) -> Option<u64> {
+        self.reading.message.filter(|_| !self.reading.done)
+    }
+
+    pub fn read(&mut self, answer: &str, finished: bool) {
+        if self.paused || self.reading.done {
+            return;
+        }
+        let all = speak::sentences(answer, finished);
+        for sentence in all.iter().skip(self.reading.said.len()) {
+            self.say(sentence);
+            self.reading.said.push(sentence.clone());
+        }
+        if finished {
+            if self.reading.said.is_empty() {
+                self.say(router::shown(&self.language));
+                self.reading.said.push(String::new());
+            }
+            self.mouth.busy.store(false, Ordering::Release);
+            self.reading.done = self.quiet();
+        }
+    }
+
+    pub fn ask_for_tap(&self) {
+        self.say(router::tap(&self.language));
+    }
+
+    /// Someone spoke over the answer. It waits until it is clear whether they meant it.
+    pub fn interrupted(&mut self, heard: &str) {
+        self.paused = true;
+        let mut rest = heard;
+        let mut whole = 0;
+        for sentence in &self.reading.said[self.reading.whole()..] {
+            let Some(after) = rest.trim_start().strip_prefix(sentence.as_str()) else {
+                break;
+            };
+            rest = after;
+            whole += 1;
+        }
+        let kept = self.reading.whole() + whole;
+        self.reading.said.truncate(kept);
+        self.reading.heard = self.reading.said.join(" ");
+        self.reading.part = rest.trim().to_string();
+    }
+
+    /// It was a cough or an echo, so the answer goes on from the sentence that was cut.
+    pub fn carry_on(&mut self) {
+        self.paused = false;
+        self.reading.part.clear();
+        self.speaking_now = false;
+    }
+
+    pub fn answer(&self, quick: &Quick) -> Option<String> {
+        let now = Local::now();
+        let own = |code| speak::twin(code, self.urdu);
+        Some(match quick {
+            Quick::Time(code) => router::time(own(code), now),
+            Quick::Date(code) => router::date(own(code), now),
+            Quick::Battery(code) => {
+                router::battery(own(code), crate::platform::status::battery()?.level)
+            }
+            Quick::Online(code) => {
+                router::online(own(code), crate::platform::status::connectivity() != "Offline").into()
+            }
+            Quick::Open(code, app) => {
+                if !crate::platform::intents::open_app(app) {
+                    return None;
+                }
+                router::opening(own(code), app)
+            }
+            Quick::Stop | Quick::Day => return None,
+        })
+    }
+
+    /// Looks for a calendar event that is about to start, about once a minute.
+    pub fn upcoming(&mut self, wake: &Wake) -> Option<String> {
+        const EVERY: Duration = Duration::from_secs(60);
+        if self.looked.is_none_or(|at| at.elapsed() >= EVERY) {
+            self.looked = Some(Instant::now());
+            let (soon, wake) = (self.soon.clone(), wake.clone());
+            std::thread::spawn(move || {
+                let mut told = soon.lock().1.clone();
+                let next = router::soon(Local::now(), &mut told);
+                let some = next.is_some();
+                *soon.lock() = (next, told);
+                if some {
+                    wake();
+                }
+            });
+        }
+        let (title, start) = self.soon.try_lock()?.0.take()?;
+        Some(format!("{title}. {}.", router::clock(start, &self.language)))
+    }
+}
+
+impl Reading {
+    /// How many sentences were heard whole before the last interruption.
+    fn whole(&self) -> usize {
+        let mut left = self.heard.as_str();
+        self.said
+            .iter()
+            .take_while(|sentence| {
+                match left.trim_start().strip_prefix(sentence.as_str()) {
+                    Some(rest) if !left.is_empty() => {
+                        left = rest;
+                        true
+                    }
+                    _ => false,
+                }
+            })
+            .count()
+    }
+}
+
+fn join(a: &str, b: &str) -> String {
+    format!("{a} {b}").trim().to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn reading(said: &[&str]) -> Voice {
+        Voice {
+            reading: Reading {
+                message: Some(7),
+                said: said.iter().map(|s| s.to_string()).collect(),
+                ..Reading::default()
+            },
+            ..Voice::default()
+        }
+    }
+
+    #[test]
+    fn after_a_cough_the_answer_goes_on_from_the_cut_sentence() {
+        let mut voice = reading(&["One two.", "Three four.", "Five six."]);
+        voice.interrupted("One two. Three");
+        assert_eq!(voice.reading.said, ["One two."]);
+        assert_eq!(voice.reading.heard, "One two.");
+        voice.carry_on();
+        voice.reading.said.push("Three four.".into());
+        voice.reading.said.push("Five six.".into());
+        voice.interrupted("Three four. Five");
+        assert_eq!(voice.reading.said, ["One two.", "Three four."]);
+    }
+
+    #[test]
+    fn a_real_interruption_keeps_only_what_was_heard() {
+        let mut voice = reading(&["One two.", "Three four."]);
+        voice.interrupted("One two. Three");
+        assert_eq!(voice.hush(), Some((7, "One two. Three".into())));
+        assert_eq!(voice.hush(), None);
+        assert_eq!(voice.stage(false), Stage::Idle);
+    }
+}

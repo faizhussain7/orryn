@@ -112,3 +112,77 @@ fn a_second_question_in_a_chat_sees_the_first() {
     let users = run.model.script.seen(1).users;
     assert!(users.iter().any(|text| text.contains("What is Zig?")), "{users:?}");
 }
+
+const BATTERY: &str = "<tool_call>{\"name\":\"device_info\",\"arguments\":{\"about\":\"storage\"}}</tool_call>";
+
+#[test]
+fn a_reminder_after_a_tool_result_is_not_a_new_user_message() {
+    let mut run = Run::with(&[BATTERY, "Let me check.", "You have room."]);
+    run.ask("How much storage do I have left?");
+    let first = run.model.script.seen(1);
+    let last = run.model.script.seen(2);
+    assert_eq!(last.users.len(), first.users.len(), "{:?}", last.users);
+    assert!(last.results.last().unwrap().contains("Do it now with a tool"), "{:?}", last.results);
+}
+
+#[test]
+fn a_follow_up_question_still_has_the_facts_from_the_last_tool() {
+    let mut run = Run::with(&[BATTERY, "You have room.", "Enough."]);
+    run.ask("How much storage do I have left?");
+    let found = run.model.script.seen(1).results.last().unwrap().clone();
+    run.ask("Is that enough for a film?");
+    let told = run.model.script.seen(2).results.last().unwrap().clone();
+    assert!(told.contains("It gave: ") && told.len() < 500, "{found}\n---\n{told}");
+}
+
+#[test]
+fn private_results_are_not_repeated_in_a_later_reply() {
+    use crate::tools::may_repeat;
+    use serde_json::json;
+    assert!(may_repeat("device_info", &json!({ "about": "battery" })));
+    for (tool, args) in [
+        ("device_info", json!({ "about": "clipboard" })),
+        ("find_contacts", json!({ "name": "Sara" })),
+        ("read_file", json!({ "path": "a.txt" })),
+        ("run_command", json!({ "command": "ls" })),
+        ("browse", json!({ "target": "wikipedia.org" })),
+        ("browse", json!({ "target": "red panda", "pictures": 4 })),
+    ] {
+        assert!(!may_repeat(tool, &args), "{tool}");
+    }
+}
+
+#[test]
+fn the_opening_prompt_is_the_same_for_every_question() {
+    let mut run = Run::with(&["One.", "Two.", "Three."]);
+    run.ask("Say hi");
+    run.ask("Quiz me on capitals");
+    run.ask("Compare tea vs coffee");
+    let seen = [0, 1, 2].map(|at| run.model.script.seen(at));
+    assert!(seen.iter().all(|one| one.context == seen[0].context && one.tools == seen[0].tools));
+    assert!(seen[1].last_user().contains("choose answer"));
+}
+
+#[test]
+fn a_spoken_turn_asks_for_a_short_answer_and_brings_its_facts() {
+    let mut run = Run::with(&["You have a dentist visit at 3."]);
+    let answer = run.hear("what is on my calendar today", Some("15:00 Dentist")).to_string();
+    assert!(answer.contains("dentist"), "{answer}");
+    let last = run.model.script.seen(0).last_user().to_string();
+    assert!(last.contains("Spoken aloud") && last.contains("15:00 Dentist"), "{last}");
+}
+
+#[test]
+fn spoken_hindi_is_answered_in_the_chosen_language() {
+    let heard = "آج موسم کیسا رہے گا اور مجھے کیا پہننا چاہیے";
+    for (urdu, wanted) in [(false, "Answer in Hindi"), (true, "Answer in Urdu")] {
+        let mut run = Run::with(&["ठीक है।"]);
+        run.state.write().settings.speak_urdu = urdu;
+        run.hear(heard, None);
+        let last = run.model.script.seen(0).last_user().to_string();
+        assert!(last.contains(wanted), "{last}");
+    }
+    let mut run = Run::with(&["Sunny."]);
+    run.hear("how is the weather in paris today", None);
+    assert!(!run.model.script.seen(0).last_user().contains("Hindi"));
+}
