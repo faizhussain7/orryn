@@ -250,9 +250,14 @@ fn outside(app: &App, pal: &Pal, kit: &Kit, ready: bool) -> El {
         app.background(move || {
             use crate::platform::permissions;
             let heard = listening || permissions::check("microphone") || permissions::request("microphone");
+            let shown = listening
+                || !heard
+                || permissions::check("notifications")
+                || permissions::request("notifications");
             let problem = match heard {
                 false => "Orryn needs the microphone for this",
                 true if !assist::listen(!listening) && !listening => "Choose Orryn as the phone's assistant first",
+                true if !shown => "Orryn is listening. Allow notifications to turn it off from any app",
                 true => "",
             };
             (problem.into(), None)

@@ -7,6 +7,7 @@ use super::theme::{Kind, Pal, button, display, icon_button, label, pill, strong}
 use super::{App, Layout, MOBILE, SHORT, Sheet, Tab, icons, voice};
 use crate::device::human_bytes;
 use crate::timers::{clock, now};
+#[cfg(not(target_os = "android"))]
 use crate::tools::DevicePerm;
 use crate::voice::{LANGUAGES, Setup, download_size, name};
 
