@@ -1,5 +1,3 @@
-//! Systems without voice support yet.
-
 use std::sync::Arc;
 use std::sync::mpsc::Sender;
 

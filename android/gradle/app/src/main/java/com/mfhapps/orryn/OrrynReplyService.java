@@ -138,7 +138,7 @@ public final class OrrynReplyService extends Service {
     private void show() {
         manager().notify(ID, notice());
         String token = view.optString("token");
-        if (token.isEmpty() || OrrynActivity.visible) {
+        if (token.isEmpty() || OrrynActivity.visible || OrrynAssist.visible()) {
             if (!asked.isEmpty()) {
                 manager().cancel(QUESTION_ID);
                 asked = "";

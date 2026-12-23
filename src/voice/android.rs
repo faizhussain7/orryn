@@ -1,5 +1,3 @@
-//! Sound on Android. The voice call input removes Orryn's own voice where the phone supports it.
-
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
@@ -58,7 +56,6 @@ impl Sound {
         self.rate
     }
 
-    /// Android closes a stream when headphones come or go.
     pub fn stale(&self) -> bool {
         self.lost.load(Ordering::Acquire)
     }
@@ -81,7 +78,6 @@ impl Sound {
         let lower = LinearResampler::create(SPEAKER, RATE).ok_or("The microphone rate is unusual")?;
         let microphone = microphone
             .data_callback(Box::new(move |_, samples, count| {
-                // Safety: Android passes `count` mono float samples that live for this call.
                 let samples = unsafe {
                     std::slice::from_raw_parts(samples.cast::<f32>(), count.max(0) as usize)
                 };
@@ -97,7 +93,6 @@ impl Sound {
                 .usage(AudioUsage::Assistant)
                 .content_type(AudioContentType::Speech)
                 .data_callback(Box::new(move |_, out, count| {
-                    // Safety: Android gives room for `count` mono float samples for this call.
                     let out = unsafe {
                         std::slice::from_raw_parts_mut(out.cast::<f32>(), count.max(0) as usize)
                     };

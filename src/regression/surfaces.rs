@@ -1,39 +1,5 @@
 use crate::surface::{Node, Part, parse, problems, split};
 
-pub fn outline(nodes: &[Node], depth: usize, out: &mut String) {
-    for node in nodes {
-        out.push_str(&format!(
-            "{}{:?} {:?}{}{}{}\n",
-            "  ".repeat(depth),
-            node.kind,
-            node.args,
-            if node.id.is_empty() { String::new() } else { format!(" id={}", node.id) },
-            if node.lines.is_empty() { String::new() } else { format!(" lines={:?}", node.lines) },
-            node.action.as_ref().map_or(String::new(), |a| format!(" action={a:?}")),
-        ));
-        outline(&node.children, depth + 1, out);
-    }
-}
-
-pub fn view(reply: &str) -> String {
-    let mut out = String::new();
-    for part in split(reply) {
-        match part {
-            Part::Surface(nodes) => {
-                out.push_str("[interface]\n");
-                outline(&nodes, 1, &mut out);
-            }
-            Part::Markdown(text) => out.push_str(&format!("[text] {:?}\n", text.trim())),
-            Part::Page(_) => out.push_str("[page]\n"),
-        }
-    }
-    let found = problems(reply);
-    if !found.is_empty() {
-        out.push_str(&format!("[problems] {found:?}\n"));
-    }
-    out
-}
-
 fn kinds(reply: &str) -> Vec<String> {
     let mut all = Vec::new();
     fn walk(nodes: &[Node], all: &mut Vec<String>) {
@@ -100,12 +66,12 @@ fn an_apostrophe_is_not_a_quote() {
 
 #[test]
 fn every_kind_of_element_can_be_written() {
-    let reply = "```ui\ncard \"All\"\n  row\n    stat \"A\" \"1\"\n    progress \"P\" 50\n    ring \"R\" 70\n    rating \"S\" 4\n  grid\n    badge \"New\"\n    text \"Hello\"\n  section \"Part\"\n    note \"Small\"\n    title \"Big\"\n    divider\n  tabs\n    tab \"One\"\n      step \"S\" \"D\"\n      bullet \"B\"\n  callout \"C\" tone=warn\n  chart \"Bars\"\n    A: 1\n  line \"Trend\" \"X\"\n    Jan: 1\n  share \"Mix\"\n    A: 1\n  table \"T\"\n    H | I\n    1 | 2\n  facts \"F\"\n    K: V\n  plan 1\n    Do it\n  check \"Done\"\n  input who \"Name\"\n  slider n \"N\" 0 9 3\n  toggle on \"On\"\n  choose pick \"Pick\" \"a\" \"b\"\n  link \"Docs\" https://rust-lang.org\n  button \"Go\" > Go {who}\n  each x \"a; b\"\n    text \"{x}\"\n```";
+    let reply = "```ui\ncard \"All\"\n  row\n    stat \"A\" \"1\"\n    progress \"P\" 50\n    ring \"R\" 70\n    rating \"S\" 4\n  grid\n    badge \"New\"\n    text \"Hello\"\n  section \"Part\"\n    note \"Small\"\n    title \"Big\"\n    divider\n  tabs\n    tab \"One\"\n      step \"S\" \"D\"\n      bullet \"B\"\n  callout \"C\" tone=warn\n  chart \"Bars\"\n    A: 1\n  line \"Trend\" \"X\"\n    Jan: 1\n  share \"Mix\"\n    A: 1\n  table \"T\"\n    H | I\n    1 | 2\n  facts \"F\"\n    K: V\n  plan 1\n    Do it\n  check \"Done\"\n  input who \"Name\"\n  slider n \"N\" 0 9 3\n  toggle on \"On\"\n  choose pick \"Pick\" \"a\" \"b\"\n  link \"Docs\" https://rust-lang.org\n  button \"Go\" > Go {who}\n  timer \"Tea\" 5m\n  countdown \"Trip\" 2030-01-31\n  deck\n    card \"One\"\n      text \"First\"\n  each x \"a; b\"\n    text \"{x}\"\n```";
     let found = kinds(reply);
     for kind in [
         "Card", "Row", "Stat", "Progress", "Ring", "Rating", "Grid", "Badge", "Text", "Section", "Note", "Title",
         "Divider", "Tabs", "Tab", "Step", "Bullet", "Callout", "Chart", "Line", "Share", "Table", "Facts", "Plan",
-        "Check", "Input", "Slider", "Toggle", "Choose", "Link", "Button", "Each",
+        "Check", "Input", "Slider", "Toggle", "Choose", "Link", "Button", "Each", "Timer", "Countdown", "Deck",
     ] {
         assert!(found.iter().any(|k| k == kind), "{kind} was not read");
     }
@@ -123,6 +89,9 @@ fn what_is_wrong_in_an_interface_is_named_so_the_model_can_fix_it() {
         ("```ui\nchart \"C\"\n  Jan: lots\n```", "Name: number"),
         ("```ui\ncard \"A\"\n  input q \"Q\"\n  input q \"Again\"\n```", "both named"),
         ("```ui\neach p \"a; b\"\n```", "nothing indented"),
+        ("```ui\ncard \"Q\"\n  choose a \"Pick\" \"X\" \"Y\" right=\"Z\"\n```", "not one of its options"),
+        ("```ui\ncard \"T\"\n  timer \"Tea\" soon\n```", "Tea"),
+        ("```ui\ncard \"T\"\n  countdown \"Trip\" someday\n```", "Trip"),
     ] {
         let found = problems(reply).join(" | ");
         assert!(found.contains(word), "{reply:?} gave {found:?}");
@@ -263,6 +232,7 @@ fn a_request_for_a_quiz_or_comparison_gets_a_matching_example() {
         ("Pixel 9 vs iPhone 16", "table"),
         ("Make a budget calculator", "slider"),
         ("Plan my week", "plan"),
+        ("Set a pomodoro timer", "timer"),
     ] {
         let text = example(ask).unwrap_or_default();
         assert!(text.contains(word), "{ask}: {text}");
@@ -270,4 +240,29 @@ fn a_request_for_a_quiz_or_comparison_gets_a_matching_example() {
         assert!(problems(&format!("```ui\n{block}```")).is_empty(), "{ask}");
     }
     assert!(example("What is 2 plus 2?").is_none());
+}
+
+#[test]
+fn a_quiz_starts_unanswered_and_keeps_score() {
+    use std::collections::HashMap;
+    let reply = "```ui\ncard \"Q\"\n  choose a \"One\" \"X\" \"Y\" right=\"Y\" why=\"Because\"\n  choose b \"Two\" \"X\" \"Y\" right=\"X\"\n  stat \"Score\" \"{score} of {questions}\"\n```";
+    assert!(problems(reply).is_empty(), "{:?}", problems(reply));
+    let Part::Surface(nodes) = &split(reply)[0] else {
+        panic!("no surface");
+    };
+    let mut values = HashMap::new();
+    crate::surface::defaults(nodes, &mut values);
+    assert_eq!((values["a"].as_str(), values["b"].as_str()), ("", ""));
+    values.insert("a".into(), "Y".into());
+    values.insert("b".into(), "Y".into());
+    crate::surface::live(nodes, &mut values);
+    assert_eq!(crate::surface::fill("{score} of {questions}", &values), "1 of 2");
+}
+
+#[test]
+fn big_numbers_get_separators_and_small_ones_do_not() {
+    use crate::surface::grouped;
+    assert_eq!(grouped("1234567"), "1,234,567");
+    assert_eq!(grouped("$4000.1234"), "$4,000.1234");
+    assert_eq!(grouped("999"), "999");
 }

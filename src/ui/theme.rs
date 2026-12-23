@@ -167,7 +167,6 @@ pub fn button(p: &Pal, key: impl Into<String>, title: impl Into<String>, kind: K
         .child(text(title).font(style(13.0, 600.0)).color(fg))
 }
 
-/// A text field that lines up with the buttons beside it.
 pub fn field(p: &Pal, input: El) -> El {
     input
         .h(36.0)

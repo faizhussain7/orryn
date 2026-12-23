@@ -1,7 +1,3 @@
-//! Learns how a model writes its thoughts and tool calls by filling in its own chat template with
-//! marker words and looking at what surrounds them. Nothing here knows any model by name, so a
-//! newly downloaded one works the same way as an old one.
-
 use hf_chat_template::{ChatTemplate, Content, Message, RenderInput};
 use serde_json::{Map, Value, json};
 
@@ -24,9 +20,7 @@ pub struct Template {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Profile {
     pub thoughts: Thoughts,
-    /// The template writes out tool definitions itself.
     pub tools: bool,
-    /// Switching thinking on or off changes the start of the prompt, not only its end.
     pub switch_moves_start: bool,
     pub calls: Option<Calls>,
 }
@@ -35,19 +29,14 @@ pub struct Profile {
 pub struct Thoughts {
     pub open: String,
     pub close: String,
-    /// Everything the model would write to go from its thought to its answer.
     pub leave: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Style {
-    /// `{"name": "x", "arguments": {}}`
     Json,
-    /// `x[ARGS]{}`
     Named,
-    /// `call:x{key:value}`
     Braced,
-    /// `<function=x><parameter=key>value</parameter></function>`
     Tagged,
 }
 
@@ -56,11 +45,8 @@ pub struct Calls {
     pub style: Style,
     pub open: String,
     pub close: String,
-    /// Text between the opening mark and the tool's name.
     pub before: String,
-    /// Text between the tool's name and its arguments.
     pub between: String,
-    /// What goes around text values.
     pub quote: String,
 }
 
@@ -111,7 +97,6 @@ impl Template {
         self.fill(messages, tools, system, think, true)
     }
 
-    /// Finishes a prompt so that the reply starts in, or past, a thought. True if it starts in one.
     pub fn begin_reply(&self, prompt: &mut String, think: bool) -> bool {
         let marks = &self.profile.thoughts;
         let opened = prompt.trim_end().ends_with(&marks.open);
@@ -269,7 +254,6 @@ fn message(message: &ChatMsg) -> Message {
     }
 }
 
-/// The last `<mark>` or `[MARK]` in the text, if the text ends with one.
 fn last_mark(text: &str) -> Option<&str> {
     let text = text.trim_end();
     let from = match text.chars().last()? {
@@ -280,7 +264,6 @@ fn last_mark(text: &str) -> Option<&str> {
     Some(&text[from..]).filter(|mark| mark.len() > 2 && mark.len() <= LONGEST_MARK)
 }
 
-/// The first `<mark>` or `[MARK]` in the text, if the text starts with one.
 fn first_mark(text: &str) -> Option<&str> {
     let text = text.trim_start();
     let to = match text.chars().next()? {

@@ -87,7 +87,6 @@ const BRIEF: usize = if cfg!(target_os = "android") {
     600
 };
 
-/// The most a hard question gets when the user set no limit of their own.
 const DEEP: usize = if cfg!(target_os = "android") {
     1024
 } else {

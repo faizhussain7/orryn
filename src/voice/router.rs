@@ -1,6 +1,7 @@
-//! The fast lane: a few everyday requests in many languages that need no model.
-
 use chrono::{DateTime, Datelike, Duration, Local, Locale};
+
+use super::orders::{self, Order};
+use super::tongue::Script;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Quick {
@@ -9,10 +10,9 @@ pub enum Quick {
     Battery(&'static str),
     Online(&'static str),
     Stop,
-    /// The day ahead. The model words it, from facts that were already read.
     Day,
-    /// An app that is installed here, by its exact name.
     Open(&'static str, String),
+    Order(&'static str, Order),
 }
 
 struct Phrases {
@@ -24,7 +24,6 @@ struct Phrases {
     online: &'static [&'static str],
     stop: &'static [&'static str],
     day: &'static [&'static str],
-    /// Words around an app name: before it, after it.
     open: &'static [(&'static str, &'static str)],
     say_time: &'static str,
     say_date: &'static str,
@@ -444,8 +443,16 @@ fn phrases(code: &str) -> &'static Phrases {
     ALL.iter().find(|p| p.code == code).unwrap_or(&ALL[0])
 }
 
-/// Small letters, no accents on Latin letters and no marks, so spelling differences do not matter.
-fn simple(text: &str) -> String {
+pub fn commands(code: &str, scripts: &[Script]) -> impl Iterator<Item = &'static str> {
+    let own = ALL.iter().find(|p| p.code == code);
+    let lists = own.map(|p| [p.time, p.date, p.battery, p.online, p.stop, p.day]).unwrap_or_default();
+    let scripts = scripts.to_vec();
+    lists.into_iter().flatten().copied().filter(move |phrase| {
+        phrase.chars().any(|c| scripts.contains(&Script::of(c)))
+    })
+}
+
+pub fn simple(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars().flat_map(char::to_lowercase) {
         let c = match c {
@@ -461,7 +468,6 @@ fn simple(text: &str) -> String {
             'ş' | 'š' => 's',
             'ý' | 'ỳ'..='ỹ' => 'y',
             'أ' | 'إ' | 'آ' => 'ا',
-            // Joiners, Arabic vowel marks and combining accents.
             '\u{0300}'..='\u{036f}' | '\u{064b}'..='\u{0652}' | '\u{200b}'..='\u{200f}' | '\'' | '’' => continue,
             _ if c.is_alphanumeric() || joins(c) => c,
             _ => ' ',
@@ -473,7 +479,6 @@ fn simple(text: &str) -> String {
     out.trim().to_string()
 }
 
-/// Vowel signs of Indian scripts are letters to a reader, but not to `is_alphanumeric`.
 fn joins(c: char) -> bool {
     matches!(c as u32, 0x0900..=0x0dff) && !matches!(c, '।' | '॥')
 }
@@ -492,8 +497,7 @@ fn distance(a: &[char], b: &[char]) -> usize {
     row[b.len()]
 }
 
-/// From 0 to 1, how alike two texts are.
-fn likeness(a: &str, b: &str) -> f32 {
+pub fn likeness(a: &str, b: &str) -> f32 {
     let letters = |s: &str| -> Vec<char> { s.chars().filter(|c| *c != ' ').collect() };
     let (a, b) = (letters(a), letters(b));
     let size = a.len().max(b.len());
@@ -503,14 +507,12 @@ fn likeness(a: &str, b: &str) -> f32 {
     1.0 - distance(&a, &b) as f32 / size as f32
 }
 
-/// True when `heard` is Orryn's own words coming back through the microphone.
 pub fn alike(heard: &str, said: &str) -> bool {
     let (heard, said) = (simple(heard), simple(said));
     let words: Vec<&str> = heard.split(' ').collect();
     words.len() > 2 && said.contains(&heard) || likeness(&heard, &said) > 0.7
 }
 
-/// Drops the name and polite words around a command.
 fn bare(text: &str) -> &str {
     let mut text = text;
     for start in ["hey orryn ", "hey orin ", "hey oren ", "orryn ", "ok ", "okay ", "please ", "por favor ", "bitte "] {
@@ -522,7 +524,7 @@ fn bare(text: &str) -> &str {
     text
 }
 
-fn matches(text: &str, options: &[&str]) -> bool {
+pub fn matches(text: &str, options: &[&str]) -> bool {
     let size = text.chars().count();
     options.iter().any(|option| {
         let option = simple(option);
@@ -531,13 +533,24 @@ fn matches(text: &str, options: &[&str]) -> bool {
     })
 }
 
-pub fn quick(text: &str) -> Option<Quick> {
+pub fn brief(text: &str) -> bool {
     let text = simple(text);
     let text = bare(&text);
-    if text.is_empty() || text.chars().count() > 60 {
+    !text.starts_with("remind me") || text.contains(" to ")
+}
+
+pub fn quick(text: &str, code: &str) -> Option<Quick> {
+    let text = simple(text);
+    let text = bare(&text);
+    let size = text.chars().count();
+    if text.is_empty() || size > 90 {
         return None;
     }
-    for p in &ALL {
+    if size > 60 {
+        return orders::find(text, code).map(|(code, order)| Quick::Order(code, order));
+    }
+    let (first, rest): (Vec<&Phrases>, Vec<&Phrases>) = ALL.iter().partition(|p| p.code == code);
+    for p in first.into_iter().chain(rest) {
         let found = if matches(text, p.time) {
             Quick::Time(p.code)
         } else if matches(text, p.date) {
@@ -555,6 +568,9 @@ pub fn quick(text: &str) -> Option<Quick> {
         };
         return Some(found);
     }
+    if let Some((code, order)) = orders::find(text, code) {
+        return Some(Quick::Order(code, order));
+    }
     ALL.iter().find_map(|p| {
         p.open.iter().find_map(|(before, after)| {
             let name = text.strip_prefix(simple_edge(before).as_str())?;
@@ -564,7 +580,6 @@ pub fn quick(text: &str) -> Option<Quick> {
     })
 }
 
-/// `simple`, but keeps the space that separates a word from an app name.
 fn simple_edge(text: &str) -> String {
     let core = simple(text);
     match (text.starts_with(' '), text.ends_with(' ')) {
@@ -574,7 +589,6 @@ fn simple_edge(text: &str) -> String {
     }
 }
 
-/// The installed app whose name is what was said, or `None` so the model can handle it.
 fn installed(name: &str) -> Option<String> {
     if name.chars().count() < 3 {
         return None;
@@ -626,7 +640,6 @@ pub fn opening(code: &str, app: &str) -> String {
     put(phrases(code).opening, app)
 }
 
-/// Said when an answer has nothing to read aloud.
 pub fn shown(code: &str) -> &'static str {
     phrases(code).shown
 }
@@ -635,7 +648,6 @@ pub fn tap(code: &str) -> &'static str {
     phrases(code).tap
 }
 
-/// Words that mean the answer probably needs the calendar.
 const PLANS: [&str; 44] = [
     "calendar", "schedule", "meeting", "appointment", "my day", "calendario", "agenda", "reunion", "cita",
     "calendrier", "rendez", "kalender", "termin", "besprechung", "riunione", "appuntament", "reuniao",
@@ -644,8 +656,6 @@ const PLANS: [&str; 44] = [
     "lich", "cuoc hop", "ক্যালেন্ডার", "মিটিং", "మీటింగ్",
 ];
 
-/// Facts worth reading while the person may still be finishing. Only ever looks, never changes
-/// anything, and never asks for a permission.
 pub fn look_up(text: &str, day: bool) -> Option<String> {
     let text = format!(" {} ", simple(text));
     if !day && !PLANS.iter().any(|word| text.contains(&format!(" {}", simple(word))) || !word.is_ascii() && text.contains(&simple(word))) {
@@ -677,7 +687,6 @@ pub fn look_up(text: &str, day: bool) -> Option<String> {
     Some(facts.join("\n"))
 }
 
-/// What is about to start, once per event.
 pub fn soon(now: DateTime<Local>, told: &mut Vec<(String, i64)>) -> Option<(String, DateTime<Local>)> {
     if !crate::platform::permissions::check("calendar") {
         return None;
@@ -711,7 +720,7 @@ mod tests {
                 (p.day, "day"),
             ] {
                 for text in options {
-                    let found = match quick(text) {
+                    let found = match quick(text, p.code) {
                         Some(Quick::Time(_)) => "time",
                         Some(Quick::Date(_)) => "date",
                         Some(Quick::Battery(_)) => "battery",
@@ -729,7 +738,7 @@ mod tests {
     #[test]
     fn small_mistakes_in_hearing_are_forgiven_but_real_questions_are_not_caught() {
         for text in ["What time is it?", "wat time is it", "hey orryn what time is it please", "What's the time"] {
-            assert_eq!(quick(text), Some(Quick::Time("en")), "{text}");
+            assert_eq!(quick(text, "en"), Some(Quick::Time("en")), "{text}");
         }
         for text in [
             "what time is it in tokyo",
@@ -743,17 +752,17 @@ mod tests {
             "why is the internet slow",
             "",
         ] {
-            assert_eq!(quick(text), None, "{text}");
+            assert_eq!(quick(text, "en"), None, "{text}");
         }
     }
 
     #[cfg(target_os = "macos")]
     #[test]
     fn apps_open_only_by_their_own_name() {
-        assert_eq!(quick("open calculator"), Some(Quick::Open("en", "Calculator".into())));
-        assert_eq!(quick("Öffne Safari"), Some(Quick::Open("de", "Safari".into())));
-        assert_eq!(quick("Calculator खोलो"), Some(Quick::Open("hi", "Calculator".into())));
-        assert_eq!(quick("open the pod bay doors"), None);
+        assert_eq!(quick("open calculator", "en"), Some(Quick::Open("en", "Calculator".into())));
+        assert_eq!(quick("Öffne Safari", "de"), Some(Quick::Open("de", "Safari".into())));
+        assert_eq!(quick("Calculator खोलो", "hi"), Some(Quick::Open("hi", "Calculator".into())));
+        assert_eq!(quick("open the pod bay doors", "en"), None);
     }
 
     #[test]

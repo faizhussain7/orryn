@@ -1,14 +1,9 @@
-//! Writes a grammar for the tool calls of one model, in the format its template uses, from the
-//! schemas of the tools it was given. It only starts working once the model opens a call, so it
-//! never pushes the model towards calling a tool.
-
 use std::collections::BTreeSet;
 
 use serde_json::{Map, Value};
 
 use super::template::{Calls, Style};
 
-/// More required values than this are not worth listing in every order.
 const ORDERED: usize = 3;
 
 const COMMON: &str = r#"ws ::= [ \t\n]{0,16}
@@ -173,7 +168,6 @@ impl Book<'_> {
         }
     }
 
-    /// A value written between tags, with nothing around text.
     fn raw(&mut self, spec: &Value) -> String {
         if let Some(choices) = spec["enum"].as_array() {
             let choices: Vec<String> =
@@ -197,7 +191,6 @@ struct Pairs {
     optional: Vec<String>,
 }
 
-/// Every needed pair once and in any order, with optional ones anywhere between them.
 fn arranged(pairs: &Pairs, between: &str) -> String {
     let any = |rules: &[String]| format!("({})", rules.join(" | "));
     if pairs.needed.is_empty() || pairs.needed.len() > ORDERED {
@@ -243,7 +236,6 @@ fn literal(text: &str) -> String {
     format!("\"{text}\"")
 }
 
-/// The learned text before a name, with its spaces made optional, and then the name.
 fn quoted(before: &str, name: &str) -> String {
     format!("{} {}", loose(before), literal(name))
 }
@@ -286,7 +278,6 @@ mod tests {
         }
     }
 
-    /// Every rule a grammar uses has to exist, or llama.cpp refuses the whole grammar.
     fn missing(text: &str) -> Vec<String> {
         let mut known = BTreeSet::new();
         let mut used = BTreeSet::new();

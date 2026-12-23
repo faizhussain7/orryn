@@ -6,9 +6,17 @@ pub const UPI_NUMBER: &str = "8688848217";
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const PAYPAL_LINK: &str = "https://www.paypal.com/qrcodes/p2pqrc/CR7X8Q3Z78SU6";
+pub const AMOUNTS: [u32; 4] = [50, 100, 200, 0];
+pub const HOME: &str = "https://github.com/faizhussain7/orryn";
+pub const NEWS: &str = "https://github.com/faizhussain7/orryn/releases";
+pub const PRIVACY: &str = "https://github.com/faizhussain7/orryn/blob/main/SECURITY.md";
+pub const NOTICES: &str = "https://github.com/faizhussain7/orryn/blob/main/THIRD_PARTY_NOTICES.md";
+pub const RUNE: &str = "https://github.com/anomalyco/rune";
+pub const LLAMA: &str = "https://github.com/ggml-org/llama.cpp";
+pub const SHERPA: &str = "https://github.com/k2-fsa/sherpa-onnx";
 const ISSUES: &str = "https://github.com/faizhussain7/orryn/issues";
 
-fn platform() -> &'static str {
+pub fn platform() -> &'static str {
     match std::env::consts::OS {
         "android" => "Android",
         "macos" => "macOS",
@@ -42,10 +50,17 @@ pub fn report_by_email(device: &str) -> bool {
     ))
 }
 
-pub fn pay_with_upi() -> bool {
-    open(&format!(
-        "upi://pay?pa={UPI_ID}&pn=Mohammed%20Faiz%20Hussain&tn=Orryn&cu=INR"
-    ))
+pub fn upi_link(amount: u32) -> String {
+    let link = format!("upi://pay?pa={UPI_ID}&pn=Mohammed%20Faiz%20Hussain&tn=Orryn&cu=INR");
+    if amount == 0 { link } else { format!("{link}&am={amount}.00") }
+}
+
+pub fn pay_with_upi(amount: u32) -> bool {
+    open(&upi_link(amount))
+}
+
+pub fn visit(link: &str) -> bool {
+    open(link)
 }
 
 pub fn open_paypal() -> bool {

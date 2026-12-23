@@ -1,17 +1,13 @@
-//! Microphone and speaker as one unit, so the system can take Orryn's own voice out of what the
-//! microphone hears. The callbacks here never wait for anything.
-
 use std::collections::VecDeque;
 
 use parking_lot::Mutex;
 use rune::Live;
 
-/// What speech recognition expects.
 pub const RATE: i32 = 16_000;
 const FADE: usize = 480;
+const SOFT: f32 = 0.18;
+const EASE: f32 = 0.0015;
 
-
-/// Loudness for the voice screen: three groups of four bands, low to high.
 #[derive(Clone)]
 pub struct Levels {
     pub bands: [Live<[f32; 4]>; 3],
@@ -31,7 +27,6 @@ const TONES: [f32; 12] = [
     120.0, 190.0, 280.0, 400.0, 560.0, 780.0, 1080.0, 1500.0, 2050.0, 2800.0, 3800.0, 5200.0,
 ];
 
-/// How strong each tone is in `samples`, from 0 to 1 (Goertzel's method).
 fn bands(samples: &[f32], rate: f32) -> [f32; 12] {
     TONES.map(|tone| {
         let turn = 2.0 * (std::f32::consts::TAU * tone / rate).cos();
@@ -76,14 +71,19 @@ struct Piece {
     at: usize,
 }
 
-/// Sentences waiting to be heard, and what has been heard so far.
 #[derive(Default)]
 pub struct Queue {
     pieces: VecDeque<Piece>,
     heard: String,
+    soft: bool,
+    gain: Option<f32>,
 }
 
 impl Queue {
+    pub fn soften(&mut self, soft: bool) {
+        self.soft = soft;
+    }
+
     pub fn push(&mut self, turn: u64, text: String, samples: Vec<f32>) {
         self.pieces.push_back(Piece { turn, text, samples, at: 0 });
     }
@@ -118,10 +118,17 @@ impl Queue {
             }
         }
         out[done..].fill(0.0);
+        let wanted = if self.soft { SOFT } else { 1.0 };
+        let mut gain = self.gain.unwrap_or(1.0);
+        if gain != 1.0 || wanted != 1.0 {
+            for sample in &mut out[..done] {
+                gain += (wanted - gain) * EASE;
+                *sample *= gain;
+            }
+            self.gain = Some(if (gain - wanted).abs() < 0.005 { wanted } else { gain });
+        }
     }
 
-    /// Stops at once, with a very short fade so it does not click. Returns the words that were
-    /// really heard.
     pub fn cut(&mut self) -> String {
         let mut heard = std::mem::take(&mut self.heard);
         let mut fading = None;
@@ -139,13 +146,13 @@ impl Queue {
             fading = Some(tail).filter(|tail| !tail.is_empty());
         }
         self.pieces.clear();
+        self.soft = false;
         if let Some(tail) = fading {
             self.push(0, String::new(), tail);
         }
         heard.trim().to_string()
     }
 
-    /// Forgets what was heard, at the start of a new answer.
     pub fn fresh(&mut self, turn: u64) {
         self.pieces.retain(|piece| piece.turn == turn);
         self.heard.clear();
@@ -154,13 +161,10 @@ impl Queue {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
-    /// Microphone and speaker together, with Orryn's own voice taken out of what is heard.
     Both,
-    /// Only the microphone, so other apps' sound is left alone.
     Microphone,
 }
 
-/// Fills one buffer for the speaker. Never waits: if the queue is in use, this buffer is silent.
 pub fn play(queue: &Mutex<Queue>, levels: &Levels, out: &mut [f32], rate: i32) {
     match queue.try_lock() {
         Some(mut queue) if !queue.is_empty() => {
@@ -190,6 +194,20 @@ mod tests {
         assert!(tail[0] > 0.4 && tail[FADE - 1] < 0.01, "it fades instead of clicking");
         assert!(tail[FADE..].iter().all(|s| *s == 0.0), "nothing plays after the cut");
         assert!(queue.is_empty());
+    }
+
+    #[test]
+    fn talking_over_it_makes_it_quieter_before_it_stops() {
+        let mut queue = Queue::default();
+        queue.push(1, "A long answer.".into(), vec![0.5; 40_000]);
+        let mut out = vec![0.0; 8000];
+        queue.soften(true);
+        queue.fill(&mut out);
+        assert!(out[0] > 0.45, "it does not jump");
+        assert!(out[7999] < 0.12, "{}", out[7999]);
+        queue.soften(false);
+        queue.fill(&mut out);
+        assert!(out[7999] > 0.45, "it comes back when it was only a noise");
     }
 
     #[test]

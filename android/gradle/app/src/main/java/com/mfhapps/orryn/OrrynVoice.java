@@ -5,6 +5,7 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.media.audiofx.AcousticEchoCanceler;
+import android.os.LocaleList;
 import android.os.Bundle;
 import android.speech.tts.TextToSpeech;
 import android.speech.tts.UtteranceProgressListener;
@@ -16,7 +17,6 @@ import java.util.Locale;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
-/** What talking with Orryn needs from Android. */
 final class OrrynVoice {
     private static final long WAIT_SECONDS = 20;
     private static TextToSpeech speaker;
@@ -33,11 +33,19 @@ final class OrrynVoice {
         return names;
     }
 
+    static JSONArray languages() {
+        LocaleList list = LocaleList.getDefault();
+        JSONArray tags = new JSONArray();
+        for (int at = 0; at < list.size(); at++) {
+            tags.put(list.get(at).toLanguageTag());
+        }
+        return tags;
+    }
+
     static boolean removesEcho() {
         return AcousticEchoCanceler.isAvailable();
     }
 
-    /** Never call this on the main thread: the engine answers there. */
     static synchronized boolean speakToFile(Context app, String language, String text, String path)
             throws InterruptedException {
         if (speaker == null) {

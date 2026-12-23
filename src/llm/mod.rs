@@ -59,7 +59,6 @@ pub struct GenerationStats {
 
 static ASKING: AtomicU32 = AtomicU32::new(0);
 
-/// Held while a real message is waiting for or using the model, so background warm-up steps aside.
 pub struct Demand(&'static AtomicU32);
 
 impl Demand {
@@ -83,7 +82,6 @@ pub fn asked() -> bool {
     ASKING.load(Ordering::SeqCst) > 0
 }
 
-/// How many cores the model is allowed to keep busy, used to scale the CPU meter.
 pub fn budget() -> Option<usize> {
     #[cfg(all(feature = "llm", target_os = "android"))]
     return Some(cores::threads() as usize);
@@ -218,7 +216,6 @@ mod demand_tests {
 
     #[test]
     fn warm_up_steps_aside_while_a_message_is_waiting() {
-        // Its own counter, because other tests run whole turns at the same time.
         static COUNT: AtomicU32 = AtomicU32::new(0);
         let turns = (Demand::on(&COUNT), Demand::on(&COUNT));
         assert_eq!(COUNT.load(Ordering::SeqCst), 2);

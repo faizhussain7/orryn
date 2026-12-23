@@ -330,6 +330,10 @@ pub fn download_cancelled(model_name: &str) {
     );
 }
 
+pub fn alert(title: &str, body: &str) {
+    post(&alert_id(), title, body);
+}
+
 pub fn test_ping() {
     post(
         &alert_id(),

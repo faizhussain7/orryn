@@ -1,10 +1,47 @@
-//! What talking needs from each system: installed app names and the built-in voices.
-
 use std::path::Path;
 
 #[cfg(target_os = "android")]
 pub fn removes_echo() -> bool {
     super::call("removesEcho", serde_json::json!({})).unwrap_or(false)
+}
+
+pub fn languages() -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for tag in preferred() {
+        let code = tag.split(['-', '_']).next().unwrap_or_default().to_lowercase();
+        let code = match code.as_str() {
+            "in" => "id",
+            "iw" => "he",
+            "cmn" | "yue" => "zh",
+            other => other,
+        };
+        if !code.is_empty() && !out.iter().any(|one| one == code) {
+            out.push(code.to_string());
+        }
+    }
+    out
+}
+
+#[cfg(target_os = "android")]
+fn preferred() -> Vec<String> {
+    super::call("languages", serde_json::json!({})).unwrap_or_default()
+}
+
+#[cfg(target_os = "macos")]
+fn preferred() -> Vec<String> {
+    objc2_foundation::NSLocale::preferredLanguages().iter().map(|tag| tag.to_string()).collect()
+}
+
+#[cfg(target_os = "windows")]
+fn preferred() -> Vec<String> {
+    windows::System::UserProfile::GlobalizationPreferences::Languages()
+        .map(|list| list.into_iter().map(|tag| tag.to_string()).collect())
+        .unwrap_or_default()
+}
+
+#[cfg(not(any(target_os = "android", target_os = "macos", target_os = "windows")))]
+fn preferred() -> Vec<String> {
+    std::env::var("LANG").into_iter().collect()
 }
 
 #[cfg(target_os = "android")]
@@ -18,7 +55,6 @@ pub fn speak(code: &str, text: &str, to: &Path) -> bool {
     super::call("speakToFile", args).unwrap_or(false)
 }
 
-/// Names of the files with this ending, up to `depth` folders down.
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 fn names(folder: &Path, ending: &str, depth: usize, out: &mut Vec<String>) {
     for item in std::fs::read_dir(folder).into_iter().flatten().flatten() {
@@ -66,7 +102,6 @@ pub fn speak(code: &str, text: &str, to: &Path) -> bool {
         return false;
     };
     let list = String::from_utf8_lossy(&list.stdout).into_owned();
-    // Names with brackets are the older robotic voices, so a plain name is preferred.
     let Some(name) = list
         .lines()
         .filter_map(|line| line.split_once('#')?.0.trim().rsplit_once(' '))

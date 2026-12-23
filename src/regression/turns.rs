@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use super::Run;
 
 #[test]
@@ -160,7 +162,7 @@ fn the_opening_prompt_is_the_same_for_every_question() {
     run.ask("Compare tea vs coffee");
     let seen = [0, 1, 2].map(|at| run.model.script.seen(at));
     assert!(seen.iter().all(|one| one.context == seen[0].context && one.tools == seen[0].tools));
-    assert!(seen[1].last_user().contains("choose answer"));
+    assert!(seen[1].last_user().contains("choose q1"));
 }
 
 #[test]
@@ -173,16 +175,51 @@ fn a_spoken_turn_asks_for_a_short_answer_and_brings_its_facts() {
 }
 
 #[test]
-fn spoken_hindi_is_answered_in_the_chosen_language() {
-    let heard = "آج موسم کیسا رہے گا اور مجھے کیا پہننا چاہیے";
-    for (urdu, wanted) in [(false, "Answer in Hindi"), (true, "Answer in Urdu")] {
-        let mut run = Run::with(&["ठीक है।"]);
-        run.state.write().settings.speak_urdu = urdu;
-        run.hear(heard, None);
+fn a_spoken_answer_is_in_the_language_that_was_heard() {
+    for (heard, code, unsure, wanted) in [
+        ("what can you do", "en", false, "Answer in English."),
+        ("wrkan ydu", "en", true, "Answer in English."),
+        ("आज मौसम कैसा है", "hi", false, "Answer in Hindi, in Devanagari"),
+        ("آج موسم کیسا ہے", "ur", false, "Answer in Urdu."),
+        ("raconte-moi une blague", "fr", false, "Answer in French."),
+    ] {
+        let mut run = Run::with(&["Okay."]);
+        run.hear_in(heard, None, code, unsure);
         let last = run.model.script.seen(0).last_user().to_string();
         assert!(last.contains(wanted), "{last}");
+        assert_eq!(last.contains("by their sound"), unsure, "{last}");
+        assert!(code != "en" || !last.contains("Urdu") && !last.contains("Hindi"), "{last}");
     }
-    let mut run = Run::with(&["Sunny."]);
-    run.hear("how is the weather in paris today", None);
-    assert!(!run.model.script.seen(0).last_user().contains("Hindi"));
+}
+
+#[test]
+fn a_translated_turn_is_only_the_sentence_with_no_tools_or_history() {
+    let mut run = Run::with(&["Sure.", "¿Dónde está la estación?"]);
+    run.ask("Remember that I like tea");
+    let spoken = crate::agent::Spoken {
+        language: "es".into(),
+        from: Some("English".into()),
+        ..Default::default()
+    };
+    assert!(run.chat.send_spoken("where is the station", spoken, &run.state, Arc::new(|| {})).is_some());
+    run.finish();
+    let seen = run.model.script.seen(1);
+    assert!(seen.tools.is_empty(), "{:?}", seen.tools);
+    assert_eq!(seen.users.len(), 1, "{:?}", seen.users);
+    assert!(seen.last_user().starts_with("Translate this from English to Spanish."), "{}", seen.last_user());
+    assert!(seen.last_user().ends_with("where is the station"), "{}", seen.last_user());
+}
+
+#[test]
+fn a_locked_phone_gets_no_memories_and_no_device_tools() {
+    let mut run = Run::with(&["Hello.", "Hello."]);
+    let _ = run.state.write().add_memory("My door code is 4411");
+    run.ask("what is on my calendar");
+    let open = run.model.script.seen(0);
+    assert!(open.context.contains("4411") && open.tools.iter().any(|tool| tool == "list_events"));
+    run.chat.guest = true;
+    run.ask("what is on my calendar");
+    let locked = run.model.script.seen(1);
+    assert!(!locked.context.contains("4411"), "{}", locked.context);
+    assert!(!locked.tools.iter().any(|tool| tool == "list_events"), "{:?}", locked.tools);
 }

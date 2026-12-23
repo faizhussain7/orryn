@@ -7,11 +7,11 @@ use rune_kit::{
     TextInput, context_menu,
 };
 
-use super::logo::{drawn, logo, mark};
+use super::logo::mark;
 use super::motion::{arrive, chevron, step as step_in, swap, unfold};
 use super::surface;
 use super::theme::{Kind, Pal, button, display, icon_button, label, panel, pill};
-use super::{App, COLUMN, Layout, SHORT, Sheet, Tab, cards, downloaded, icons};
+use super::{App, COLUMN, Layout, Sheet, Tab, cards, downloaded, icons};
 use crate::access::Access;
 use crate::agent::{AgentStep, Answer, StepKind, StepStatus};
 use crate::chat::Message;
@@ -23,15 +23,6 @@ use crate::surface::{Part, caption_pictures, live_links, places_pictures, split}
 use crate::thinking::Thinking;
 use crate::tools::Approval;
 
-fn greeting(hour: u32) -> &'static str {
-    match hour {
-        5..=11 => "Good morning",
-        12..=16 => "Good afternoon",
-        17..=21 => "Good evening",
-        _ => "Still up?",
-    }
-}
-
 pub fn view(app: &App, pal: &Pal, kit: &Kit, layout: Layout) -> El {
     let width = (layout.content_w - 28.0).min(COLUMN);
 
@@ -39,7 +30,7 @@ pub fn view(app: &App, pal: &Pal, kit: &Kit, layout: Layout) -> El {
     let solid = super::pages::INLINE && app.pages.visible() && !app.chat.messages.is_empty();
 
     let body = if app.chat.messages.is_empty() {
-        welcome(app, pal, width, layout)
+        super::home::view(app, pal, width, layout)
     } else {
         let mut list = col()
             .w(width)
@@ -106,119 +97,6 @@ pub fn view(app: &App, pal: &Pal, kit: &Kit, layout: Layout) -> El {
         .items_center()
         .child(transcript)
         .child(footer)
-}
-
-fn welcome(app: &App, pal: &Pal, width: f32, layout: Layout) -> El {
-    let ready = app.state.read().engine_ready;
-    let device = if super::MOBILE {
-        "this phone"
-    } else {
-        "this computer"
-    };
-    let line = if ready {
-        format!("Your model runs on {device}. Nothing leaves it.")
-    } else {
-        "Download a model once. After that it works offline.".to_string()
-    };
-
-    let column = width.min(540.0);
-    let mut ideas = col().w_full().gap(8.0).items_center();
-    let questions = app.suggest.questions();
-    for (index, question) in questions.iter().enumerate() {
-        let prompt = question.clone();
-        ideas = ideas.child(
-            row()
-                .key(format!("starter-{index}"))
-                .role("button")
-                .label(question.clone())
-                .focusable(true)
-                .max_w(column)
-                .min_h(38.0)
-                .px(16.0)
-                .py(9.0)
-                .radius(19.0)
-                .center_y()
-                .fill(pal.card.alpha(0.75))
-                .border(1.0, pal.border)
-                .hover(pal.raised)
-                .press_scale(0.97)
-                .transition(arrive())
-                .enter_delay(0.22 + 0.05 * index as f32)
-                .on_press(move |app: &mut App, tx: &mut Tx| app.send(prompt.clone(), tx))
-                .child(label(question.clone(), 13.0, pal.text).min_w(0.0).wrap()),
-        );
-    }
-    if !questions.is_empty() && !app.suggest.thinking() {
-        ideas = ideas.child(
-            button(pal, "starter-refresh", "New ideas", Kind::Ghost).on_press(
-                |app: &mut App, tx: &mut Tx| {
-                    let wake = app.wake();
-                    app.suggest.refresh(&app.state, wake);
-                    app.tap(tx);
-                },
-            ),
-        );
-    }
-    if app.suggest.thinking() && questions.len() < 4 {
-        ideas = ideas.child(
-            row()
-                .key("starter-thinking")
-                .h(30.0)
-                .gap(8.0)
-                .center_y()
-                .transition(arrive())
-                .child(mark(pal, "starter-mark", 16.0, !app.frozen))
-                .child(label("Thinking of ideas…", 12.0, pal.muted)),
-        );
-    }
-
-    let mut page = col()
-        .w(column)
-        .grow(1.0)
-        .gap(12.0)
-        .pt(layout.under_bar + 14.0)
-        .pb(app.footer_height + layout.over_dock + 12.0)
-        .items_center()
-        .justify_center()
-        .children(
-            (layout.height >= SHORT).then(|| match (app.chat.pending(), app.frozen) {
-                (false, false) => drawn(pal, "welcome-logo", 104.0),
-                (busy, _) => logo(pal, "welcome-busy", 104.0, busy),
-            }),
-        )
-        .child(
-            display(greeting(app.hour()), 32.0, pal.text)
-                .pt(8.0)
-                .key("welcome-greeting")
-                .transition(arrive())
-                .enter_delay(0.08),
-        )
-        .child(
-            label("Your private super AI", 15.0, pal.accent)
-                .key("welcome-tagline")
-                .transition(arrive())
-                .enter_delay(0.13),
-        )
-        .child(
-            label(line, 13.0, pal.secondary)
-                .key("welcome-line")
-                .transition(arrive())
-                .enter_delay(0.18),
-        );
-    if ready {
-        page = page.child(
-            button(pal, "welcome-talk", "Talk with Orryn", Kind::Secondary)
-                .transition(arrive())
-                .enter_delay(0.2)
-                .on_press(|app: &mut App, tx: &mut Tx| app.voice_talk(tx)),
-        );
-    } else {
-        page = page.child(
-            button(pal, "get-model", "Browse models", Kind::Primary)
-                .on_press(|app: &mut App, tx: &mut Tx| app.go(Tab::Models, tx)),
-        );
-    }
-    page.child(ideas.pt(10.0))
 }
 
 fn attachment_chip(pal: &Pal, name: &str) -> El {

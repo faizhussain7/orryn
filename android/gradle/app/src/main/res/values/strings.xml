@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Orryn</string>
+    <string name="talk">Talk with Orryn</string>
     <string name="publisher">MFH Apps</string>
     <string name="studio">MFH APP Studio</string>
     <string name="control_summary">Lets Orryn use apps for you when you ask</string>

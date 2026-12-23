@@ -9,6 +9,7 @@ use objc2::runtime::{AnyObject, Bool, ProtocolObject};
 use objc2::{
     AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, class, define_class, msg_send, sel,
 };
+use objc2_app_kit::NSRunningApplication;
 use objc2_av_foundation::{AVAuthorizationStatus, AVCaptureDevice, AVMediaTypeAudio};
 use objc2_contacts::{
     CNAuthorizationStatus, CNContact, CNContactEmailAddressesKey, CNContactFamilyNameKey,
@@ -47,7 +48,7 @@ fn status_of(raw: isize, allowed: &[isize]) -> Status {
     }
 }
 
-fn controls(ask: bool) -> bool {
+pub fn controls(ask: bool) -> bool {
     let options = NSDictionary::from_slices(
         &[ns_string!("AXTrustedCheckOptionPrompt")],
         &[&*NSNumber::new_bool(ask)],
@@ -533,6 +534,46 @@ pub fn battery() -> Option<Value> {
 
 pub fn clipboard() -> Result<String, String> {
     super::desktop::capture("/usr/bin/pbpaste", &["-Prefer", "txt"])
+}
+
+fn script(line: &str) -> bool {
+    std::process::Command::new("/usr/bin/osascript")
+        .args(["-e", line])
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+pub fn volume(action: &str, level: usize) -> bool {
+    let now = "(output volume of (get volume settings))";
+    script(&match action {
+        "up" => format!("set volume output volume ({now} + 12) without output muted"),
+        "down" => format!("set volume output volume ({now} - 12)"),
+        "mute" => "set volume with output muted".into(),
+        "unmute" => "set volume without output muted".into(),
+        "to" => format!("set volume output volume {}", level.min(100)),
+        _ => return false,
+    })
+}
+
+pub fn media(action: &str) -> bool {
+    let word = match action {
+        "play" => "play",
+        "pause" => "pause",
+        "next" => "next track",
+        "back" => "previous track",
+        _ => return false,
+    };
+    let players = [("com.spotify.client", "Spotify"), ("com.apple.Music", "Music")];
+    let open = players.iter().find(|(id, _)| {
+        !NSRunningApplication::runningApplicationsWithBundleIdentifier(&NSString::from_str(id)).is_empty()
+    });
+    if let Some((_, name)) = open
+        && script(&format!("tell application \"{name}\" to {word}"))
+    {
+        return true;
+    }
+    super::macos_screen::media_key(action)
 }
 
 pub fn open_app(name: &str) -> bool {

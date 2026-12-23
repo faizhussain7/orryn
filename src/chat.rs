@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use crate::agent::{AgentStep, Answer, Progress, Request, StepKind, StepStatus, Turn, Wake};
+use crate::agent::{AgentStep, Answer, Progress, Request, StepKind, StepStatus, Turn, Wake, Spoken};
 use crate::background;
 use crate::genui::UiBlock;
 use crate::llm::ChatMsg;
@@ -31,7 +31,6 @@ pub struct Message {
     pub guarded: bool,
     pub ask: Option<tools::Approval>,
     pub resumes: u8,
-    /// Set when a spoken answer was interrupted: the part that was really heard.
     pub heard: Option<String>,
 }
 
@@ -54,6 +53,7 @@ pub struct Chat {
     pub session_id: String,
     pub messages: Vec<Message>,
     pub attachment: Option<(String, String)>,
+    pub guest: bool,
     create: bool,
     backup: Option<(u64, String)>,
     next_id: u64,
@@ -273,7 +273,47 @@ impl Chat {
         self.persist(state);
     }
 
+    pub fn join(&mut self, state: &SharedState) {
+        if self.pending() {
+            return;
+        }
+        let latest = state.read().sessions.first().cloned();
+        match latest {
+            Some(session) if session.id != self.session_id => self.load(session),
+            _ => {
+                self.catch_up(state);
+            }
+        }
+    }
+
+    pub fn catch_up(&mut self, state: &SharedState) -> bool {
+        if self.pending() {
+            return false;
+        }
+        let newer = {
+            let state = state.read();
+            let mine = state.sessions.iter().find(|session| session.id == self.session_id);
+            mine.filter(|session| session.newest() >= self.next_id).cloned()
+        };
+        let Some(session) = newer else {
+            return false;
+        };
+        let attachment = self.attachment.take();
+        self.load(session);
+        self.attachment = attachment;
+        true
+    }
+
+    fn behind(&self, state: &SharedState) -> bool {
+        let state = state.read();
+        let mine = state.sessions.iter().find(|session| session.id == self.session_id);
+        mine.is_some_and(|session| session.newest() >= self.next_id)
+    }
+
     pub fn persist(&self, state: &SharedState) {
+        if self.behind(state) {
+            return;
+        }
         let Some(first) = self
             .messages
             .iter()
@@ -319,25 +359,28 @@ impl Chat {
         });
     }
 
+    pub fn errand(prompt: &str, state: &SharedState, wake: Wake) -> bool {
+        let mut chat = Self::default();
+        chat.clear();
+        chat.send(prompt, state, wake)
+    }
+
     pub fn send(&mut self, prompt: &str, state: &SharedState, wake: Wake) -> bool {
         self.ask(prompt, None, state, wake)
     }
 
-    /// Sends something that was said aloud, with facts that were already read for it. Returns
-    /// the reply to read out.
     pub fn send_spoken(
         &mut self,
         prompt: &str,
-        facts: Option<String>,
+        spoken: Spoken,
         state: &SharedState,
         wake: Wake,
     ) -> Option<u64> {
-        self.ask(prompt, Some(facts.unwrap_or_default()), state, wake)
+        self.ask(prompt, Some(spoken), state, wake)
             .then(|| self.turn.as_ref().map(|(id, _)| *id))
             .flatten()
     }
 
-    /// Keeps an exchange that needed no model.
     pub fn note(&mut self, prompt: &str, reply: &str, state: &SharedState) {
         if self.pending() {
             return;
@@ -366,13 +409,17 @@ impl Chat {
     fn ask(
         &mut self,
         prompt: &str,
-        spoken: Option<String>,
+        spoken: Option<Spoken>,
         state: &SharedState,
         wake: Wake,
     ) -> bool {
         let prompt = prompt.trim().to_string();
         if prompt.is_empty() || self.pending() {
             return false;
+        }
+        self.catch_up(state);
+        if self.pending() {
+            self.stop();
         }
         let time = chrono::Local::now().format("%H:%M").to_string();
         self.messages.push(Message {
@@ -385,6 +432,19 @@ impl Chat {
         let history = self.history();
         let mut request = self.request(prompt.clone(), history, state);
         self.create = false;
+        if spoken.as_ref().is_some_and(|spoken| spoken.from.is_some()) {
+            request.history = request.history.pop().into_iter().collect();
+            request.memory_context.clear();
+            request.memory_count = 0;
+            request.slash_tool = None;
+            request.web = None;
+            request.image = None;
+            request.base = None;
+            request.links.clear();
+            request.device_tools = false;
+            request.web_tools = false;
+            request.page = false;
+        }
         request.spoken = spoken;
         if request.slash_tool.is_none() {
             request.attachment = self.attachment.clone();
@@ -425,12 +485,16 @@ impl Chat {
         let (web_on, device_tools, memory_context, memory_count) = {
             let g = state.read();
             let (facts, count) = remembered(&g);
-            (g.settings.web_search, g.settings.use_tools, facts, count)
+            if self.guest {
+                (g.settings.web_search, false, String::new(), 0)
+            } else {
+                (g.settings.web_search, g.settings.use_tools, facts, count)
+            }
         };
         let ran = prompt.starts_with(tools::RAN);
         let web_on = web_on && !ran && !web::declined(&prompt);
         let local = tools::about_device(&prompt);
-        let slash_tool = tools::parse_slash_tool(&prompt);
+        let slash_tool = tools::parse_slash_tool(&prompt).filter(|_| !self.guest);
         let wants_image = web_on && slash_tool.is_none() && !local && web::wants_image(&prompt);
         let image = wants_image.then(|| self.image_subject()).flatten();
         let links = if web_on && slash_tool.is_none() {

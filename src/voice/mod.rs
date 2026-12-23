@@ -1,7 +1,3 @@
-//! Talking with Orryn. Sound, hearing and speaking run on their own threads; this part decides
-//! what happens next. Every answer has a turn number, and anything late from an older turn is
-//! dropped.
-
 #[cfg(target_os = "android")]
 mod android;
 mod audio;
@@ -9,12 +5,17 @@ mod listen;
 #[cfg(target_os = "macos")]
 mod mac;
 mod models;
+mod net;
 #[cfg(not(any(target_os = "android", target_os = "macos", target_os = "windows")))]
 mod none;
+mod orders;
+mod powers;
 mod router;
 mod speak;
+mod tongue;
 #[cfg(target_os = "windows")]
 mod windows;
+mod words;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicUsize, Ordering};
@@ -32,9 +33,14 @@ pub use listen::{Mode, SILENCE};
 #[cfg(target_os = "macos")]
 use mac::Sound;
 pub use models::{Files, Setup, total as download_size};
-pub use router::{Quick, look_up};
+pub use orders::{Media, Order, Volume};
+pub use powers::{Glance, ends_pair, glance, pair};
+pub use router::{Quick, alike, look_up};
 pub use speak::{language, twin};
 use speak::{Mouth, Say};
+pub use tongue::Heard;
+use tongue::Home;
+pub use words::{LANGUAGES, Language, name};
 
 #[cfg(not(any(target_os = "android", target_os = "macos", target_os = "windows")))]
 use none::Sound;
@@ -43,60 +49,69 @@ use windows::Sound;
 
 use crate::agent::Wake;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Stage {
     #[default]
     Idle,
     Listening,
     Thinking,
     Speaking,
-    /// Something needs a tap before it happens.
     Waiting,
 }
 
+static OWNER: AtomicU64 = AtomicU64::new(0);
+pub static ASIDE: AtomicBool = AtomicBool::new(false);
+
 pub enum Event {
     Began,
-    /// Someone spoke over Orryn. Carries the words that had been heard until then.
     Interrupted(String),
-    /// A pause. Good moment to read facts that may be needed.
+    Part(String),
     Pause(String),
-    Heard(String, Option<Quick>),
+    Heard(Heard, Option<Quick>),
     Nothing,
     Woke,
     Silence,
     Failed(String),
 }
 
-/// The answer that is being read aloud.
 #[derive(Default)]
 struct Reading {
     message: Option<u64>,
     said: Vec<String>,
-    /// Heard before the last interruption.
     heard: String,
-    /// The words of the cut sentence that were still heard.
     part: String,
     done: bool,
+    since: Option<Instant>,
+    filled: bool,
 }
 
 pub struct Voice {
     pub files: Files,
     pub levels: Levels,
-    /// The voice screen is up.
     pub open: bool,
+    pub panel: bool,
+    pub apart: bool,
+    pub floating: bool,
+    pub call: bool,
+    pub typing: bool,
+    pub rested: Option<Instant>,
+    pub reply: Option<u64>,
+    pub noted: String,
+    pub part: String,
     pub muted: bool,
     pub mode: Mode,
-    /// What the person said last.
     pub said: String,
     pub speaking_now: bool,
     pub problem: Option<String>,
     pub language: String,
-    /// Answers spoken Hindi and Urdu in Urdu.
     pub urdu: bool,
-    /// The step that was already announced as needing a tap.
     pub asked: Option<u64>,
-    /// Shows this stage in a still picture.
     pub shown: Option<Stage>,
+    pub dictating: bool,
+    pub pair: Option<(String, String)>,
+    pub looking: Option<crate::assistant::Looking>,
+    pub fills: bool,
     early: Arc<Mutex<Option<(String, Option<String>)>>>,
     mouth: Mouth,
     lines: Option<(Sender<Input>, Sender<Say>, Receiver<Event>)>,
@@ -104,6 +119,8 @@ pub struct Voice {
     paused: bool,
     soon: Arc<Mutex<(Option<(String, DateTime<Local>)>, Vec<(String, i64)>)>>,
     looked: Option<Instant>,
+    home: Arc<Mutex<Home>>,
+    token: u64,
 }
 
 impl Default for Voice {
@@ -112,6 +129,15 @@ impl Default for Voice {
             files: Files::default(),
             levels: Levels::default(),
             open: false,
+            panel: false,
+            apart: false,
+            floating: false,
+            call: false,
+            typing: false,
+            rested: None,
+            reply: None,
+            noted: String::new(),
+            part: String::new(),
             muted: false,
             mode: Mode::Off,
             said: String::new(),
@@ -121,30 +147,52 @@ impl Default for Voice {
             urdu: false,
             asked: None,
             shown: None,
+            dictating: false,
+            pair: None,
+            looking: None,
+            fills: false,
             early: Arc::default(),
-            mouth: Mouth {
-                queue: Arc::default(),
-                rate: Arc::new(AtomicI32::new(0)),
-                turn: Arc::new(AtomicU64::new(1)),
-                waiting: Arc::new(AtomicUsize::new(0)),
-                busy: Arc::new(AtomicBool::new(false)),
-                voice: Arc::new(AtomicI32::new(0)),
-                mute: Arc::default(),
-            },
+            mouth: fresh_mouth(),
             lines: None,
             reading: Reading::default(),
             paused: false,
             soon: Arc::default(),
             looked: None,
+            home: Arc::default(),
+            token: 0,
         }
     }
 }
 
+fn fresh_mouth() -> Mouth {
+    Mouth {
+        queue: Arc::default(),
+        rate: Arc::new(AtomicI32::new(0)),
+        turn: Arc::new(AtomicU64::new(1)),
+        waiting: Arc::new(AtomicUsize::new(0)),
+        busy: Arc::new(AtomicBool::new(false)),
+        voice: Arc::new(AtomicI32::new(0)),
+        mute: Arc::default(),
+    }
+}
+
+fn owned(token: u64) -> bool {
+    OWNER.load(Ordering::Acquire) == token
+}
+
 impl Voice {
     fn start(&mut self, wake: &Wake) {
-        if self.lines.is_some() {
+        if self.lines.is_some() && owned(self.token) {
             return;
         }
+        static TOKENS: AtomicU64 = AtomicU64::new(1);
+        if self.token > 0 {
+            self.lines = None;
+            self.mouth = fresh_mouth();
+        }
+        self.token = TOKENS.fetch_add(1, Ordering::AcqRel);
+        OWNER.store(self.token, Ordering::Release);
+        let token = self.token;
         let (input, inputs) = channel();
         let (say, says) = channel();
         let (tell, events) = channel();
@@ -155,7 +203,18 @@ impl Voice {
             wake: wake.clone(),
             mouth: self.mouth.clone(),
             levels: self.levels.clone(),
+            home: self.home.clone(),
+            token,
         };
+        if self.home.lock().device.is_empty() {
+            let device = crate::platform::voice::languages();
+            if let Some(first) = device.first() {
+                self.language = first.clone();
+            }
+            let mut home = self.home.lock();
+            home.now = self.language.clone();
+            home.device = device;
+        }
         let (mouth, wake) = (self.mouth.clone(), wake.clone());
         let threads = [
             std::thread::Builder::new()
@@ -163,11 +222,31 @@ impl Voice {
                 .spawn(move || listener.run()),
             std::thread::Builder::new()
                 .name("orryn-speak".into())
-                .spawn(move || speak::run(says, mouth, wake)),
+                .spawn(move || speak::run(says, mouth, wake, token)),
         ];
         if threads.iter().all(Result::is_ok) {
             self.lines = Some((input, say, events));
         }
+    }
+
+    pub fn lost(&self) -> bool {
+        self.lines.is_some() && !owned(self.token)
+    }
+
+    pub fn free(&self) -> bool {
+        owned(0) || owned(self.token)
+    }
+
+    pub fn let_go(&mut self) {
+        if self.lines.is_none() {
+            return;
+        }
+        self.hush();
+        self.lines = None;
+        self.mode = Mode::Off;
+        self.speaking_now = false;
+        self.levels.rest();
+        let _ = OWNER.compare_exchange(self.token, 0, Ordering::AcqRel, Ordering::Acquire);
     }
 
     fn tell(&self, input: Input) {
@@ -189,7 +268,6 @@ impl Voice {
         self.tell(Input::Mode(mode));
     }
 
-    /// The person is done speaking, so there is no need to wait for silence.
     pub fn finish(&mut self) {
         if matches!(self.mode, Mode::Hold | Mode::Talk) {
             self.tell(Input::Finish);
@@ -200,7 +278,6 @@ impl Voice {
         self.mouth.voice.store(i32::from(number), Ordering::Relaxed);
     }
 
-    /// Everything the threads reported since last time.
     pub fn events(&self) -> Vec<Event> {
         self.lines
             .as_ref()
@@ -213,7 +290,6 @@ impl Voice {
             && (matches!(self.mode, Mode::Hold | Mode::Talk) || self.busy() || !self.quiet())
     }
 
-    /// Nothing is being said or prepared.
     fn quiet(&self) -> bool {
         self.mouth.queue.lock().is_empty() && self.mouth.waiting.load(Ordering::Acquire) == 0
     }
@@ -236,22 +312,18 @@ impl Voice {
         }
     }
 
-    /// The sentence being said right now.
     pub fn saying(&self) -> Option<String> {
         self.mouth.queue.lock().saying().map(str::to_string)
     }
 
-    /// The answer is only shown, because no voice here speaks its language.
     pub fn mute(&self) -> bool {
         self.mouth.mute.load(Ordering::Acquire)
     }
 
-    /// Puts a sentence on the screen without any sound, for still pictures.
     pub fn pretend(&self, text: &str) {
         self.mouth.queue.lock().push(1, text.into(), vec![0.0]);
     }
 
-    /// Falls silent now. Returns what was heard of the current answer.
     pub fn hush(&mut self) -> Option<(u64, String)> {
         let turn = self.mouth.turn.fetch_add(1, Ordering::AcqRel) + 1;
         let last = {
@@ -280,20 +352,27 @@ impl Voice {
         });
     }
 
-    /// Says something that is not a chat answer.
     pub fn announce(&mut self, text: &str, wake: &Wake) {
         self.start(wake);
         self.say(text);
     }
 
-    pub fn heard(&mut self, text: &str) {
-        self.said = text.to_string();
-        let found = speak::language(text, &self.language);
-        self.language = speak::twin(&found, self.urdu).to_string();
+    pub fn choose(&self, only: &[String]) {
+        let mut home = self.home.lock();
+        if home.only != only {
+            home.only = only.to_vec();
+        }
+    }
+
+    pub fn heard(&mut self, heard: &Heard) {
+        self.said = heard.text.clone();
+        self.language = speak::twin(heard.code, self.urdu).to_string();
+        if heard.sure {
+            self.home.lock().now = heard.code.to_string();
+        }
         self.speaking_now = false;
     }
 
-    /// Facts read during the pause, if they were for this very request.
     pub fn facts(&self, text: &str) -> Option<String> {
         self.early
             .lock()
@@ -310,7 +389,6 @@ impl Voice {
         });
     }
 
-    /// Reads this message aloud while it is being written.
     pub fn follow(&mut self, message: u64) {
         self.reading = Reading {
             message: Some(message),
@@ -324,9 +402,16 @@ impl Voice {
         self.reading.message.filter(|_| !self.reading.done)
     }
 
-    pub fn read(&mut self, answer: &str, finished: bool) {
+    pub fn read(&mut self, answer: &str, finished: bool, working: bool) {
+        const PATIENCE: Duration = Duration::from_millis(1500);
         if self.paused || self.reading.done {
             return;
+        }
+        let since = *self.reading.since.get_or_insert_with(Instant::now);
+        let nothing = self.reading.said.is_empty() && answer.trim().is_empty();
+        if working && nothing && !self.reading.filled && since.elapsed() > PATIENCE {
+            self.reading.filled = true;
+            self.say(orders::moment(&self.language));
         }
         let all = speak::sentences(answer, finished);
         for sentence in all.iter().skip(self.reading.said.len()) {
@@ -347,7 +432,6 @@ impl Voice {
         self.say(router::tap(&self.language));
     }
 
-    /// Someone spoke over the answer. It waits until it is clear whether they meant it.
     pub fn interrupted(&mut self, heard: &str) {
         self.paused = true;
         let mut rest = heard;
@@ -365,7 +449,6 @@ impl Voice {
         self.reading.part = rest.trim().to_string();
     }
 
-    /// It was a cough or an echo, so the answer goes on from the sentence that was cut.
     pub fn carry_on(&mut self) {
         self.paused = false;
         self.reading.part.clear();
@@ -390,11 +473,12 @@ impl Voice {
                 }
                 router::opening(own(code), app)
             }
+            Quick::Order(code, Order::Timer { said, .. }) => orders::timer_set(own(code), said),
+            Quick::Order(code, _) => orders::done(own(code)).into(),
             Quick::Stop | Quick::Day => return None,
         })
     }
 
-    /// Looks for a calendar event that is about to start, about once a minute.
     pub fn upcoming(&mut self, wake: &Wake) -> Option<String> {
         const EVERY: Duration = Duration::from_secs(60);
         if self.looked.is_none_or(|at| at.elapsed() >= EVERY) {
@@ -416,7 +500,6 @@ impl Voice {
 }
 
 impl Reading {
-    /// How many sentences were heard whole before the last interruption.
     fn whole(&self) -> usize {
         let mut left = self.heard.as_str();
         self.said

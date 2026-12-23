@@ -628,6 +628,46 @@ fn listed(screen: &Screen) -> String {
     lines.join("\n")
 }
 
+pub fn glance() -> Result<(String, String), String> {
+    use crate::platform::permissions;
+    const MOST: usize = 12_000;
+    let refuse = |id: &str, name: &str| {
+        blocked(id, name).map(|kind| match kind {
+            "itself" => "Open the app you want to ask about first.".to_string(),
+            kind => format!("Orryn does not read {kind}."),
+        })
+    };
+    #[cfg(target_os = "android")]
+    if let Some((id, name, text)) = crate::platform::assist::seen() {
+        return match refuse(&id, &name) {
+            Some(problem) => Err(problem),
+            None => Ok((name, text.chars().take(MOST).collect())),
+        };
+    }
+    if !permissions::check("control") && !permissions::request("control") {
+        return Err("Allow Orryn to read other apps under Settings, Permissions, then ask again.".into());
+    }
+    let screen = screens::look()?;
+    if let Some(problem) = refuse(&screen.id, &screen.name) {
+        return Err(problem);
+    }
+    let mut lines: Vec<String> = Vec::new();
+    for item in &screen.items {
+        let line = match (item.label.trim(), item.value.trim()) {
+            (label, "") => label.to_string(),
+            ("", value) => value.to_string(),
+            (label, value) => format!("{label}: {value}"),
+        };
+        if !line.is_empty() && lines.last() != Some(&line) {
+            lines.push(line);
+        }
+    }
+    if lines.is_empty() {
+        return Err(format!("There is nothing I can read in {}.", screen.name));
+    }
+    Ok((screen.name, lines.join("\n").chars().take(MOST).collect()))
+}
+
 pub fn items() -> Vec<Item> {
     NOW.lock()
         .as_ref()

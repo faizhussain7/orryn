@@ -1,6 +1,3 @@
-//! A short check of how well a downloaded model uses tools. Nothing is run, only the model's choice
-//! is looked at. It steps aside as soon as the user sends a message and is tried again later.
-
 use std::sync::atomic::AtomicBool;
 
 use serde_json::Value;
@@ -8,7 +5,6 @@ use serde_json::Value;
 use crate::llm::{ChatMsg, InferenceEngine};
 use crate::reasoning;
 
-/// What to ask, and the tool that fits, if any.
 const ASKS: &[(&str, Option<&str>)] = &[
     ("What is my battery level?", Some("device_info")),
     ("Find my file called invoice", Some("find_files")),
@@ -18,7 +14,6 @@ const ASKS: &[(&str, Option<&str>)] = &[
 const ENOUGH: usize = 3;
 const LONGEST: usize = 160;
 
-/// True if the model is good with tools, or nothing if the check was cut short.
 pub fn rate(
     engine: &dyn InferenceEngine,
     tools: &[Value],

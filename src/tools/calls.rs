@@ -432,7 +432,6 @@ fn parse_xml_function_call(raw: &str, seq: usize) -> Option<Read> {
     parse_tool_value(&synth, seq)
 }
 
-/// Adds options that were written together as `key: value` lines.
 fn with_extras(args: &Value) -> Value {
     let mut args = args.clone();
     let Some(extras) = args["extras"].as_str().map(str::to_string) else {

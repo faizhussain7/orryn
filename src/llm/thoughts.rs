@@ -1,6 +1,3 @@
-//! Follows a reply as it is written and turns the model's own thought marks into `<think>` and
-//! `</think>`, which is all the rest of the app has to know.
-
 use super::template::Thoughts;
 
 const OPEN: &str = "<think>\n";
@@ -28,7 +25,6 @@ impl<'a> Follow<'a> {
         }
     }
 
-    /// The prompt already opened a thought. Gives the opening mark the app expects to see.
     pub fn begin_thinking(&mut self) -> &'static str {
         self.at = At::Thought;
         OPEN
@@ -90,7 +86,6 @@ impl<'a> Follow<'a> {
     }
 }
 
-/// How many bytes at the end of the text could be the beginning of the mark.
 fn unfinished(text: &str, mark: &str) -> usize {
     (1..mark.len())
         .rev()

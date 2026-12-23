@@ -30,7 +30,6 @@ const RUNTIME_MEMORY: u64 = if cfg!(target_os = "macos") {
 } else {
     300 * 1024 * 1024
 };
-/// The most thinking a simple message gets from a model that is left with its thinking on.
 const SETTLED_THOUGHT: usize = 64;
 const REPLY_RESERVE: usize = 1024;
 const N_BATCH: usize = 512;
@@ -845,8 +844,6 @@ impl InferenceEngine for LlamaEngine {
             _ => (messages, ""),
         };
         let vocab = model.vocab();
-        // Some templates put the thinking switch at the very start, so flipping it means reading the
-        // whole prompt again. Those keep thinking on once it is on, and only keep it short.
         let kept = self.settled && rt.thinks && rt.template.profile.switch_moves_start;
         let think = self.think || kept;
         let budget = if self.think { self.budget } else { SETTLED_THOUGHT };

@@ -1,5 +1,3 @@
-//! Sound on a Mac. Apple's voice unit removes Orryn's own voice from the microphone.
-
 use std::sync::Arc;
 use std::sync::mpsc::Sender;
 
@@ -15,9 +13,7 @@ use sherpa_onnx::LinearResampler;
 use super::audio::{Kind, Levels, Queue, RATE, play};
 use super::listen::Input;
 
-/// `kAudioOutputUnitProperty_EnableIO`
 const ENABLE_IO: u32 = 2003;
-/// `kAUVoiceIOProperty_OtherAudioDuckingConfiguration` and its lowest level, macOS 14 and later.
 const DUCKING: u32 = 2108;
 const DUCK_LEAST: u32 = 10;
 
@@ -34,7 +30,6 @@ pub struct Sound {
     devices: [Option<u32>; 2],
 }
 
-// The unit is only started here and stopped on drop; its callbacks own everything they use.
 unsafe impl Send for Sound {}
 
 impl Drop for Sound {
@@ -52,7 +47,6 @@ fn fail(what: &'static str) -> impl Fn(coreaudio::Error) -> String {
 }
 
 impl Sound {
-    /// Orryn's own voice is taken out, so it can listen while it speaks.
     pub fn clean(&self) -> bool {
         self.kind == Kind::Both
     }
@@ -61,12 +55,10 @@ impl Sound {
         self.kind
     }
 
-    /// The rate that `Queue` must be filled at, or 0 without a speaker.
     pub fn rate(&self) -> i32 {
         self.rate
     }
 
-    /// The person switched to another microphone or speaker.
     pub fn stale(&self) -> bool {
         self.devices != devices()
     }
@@ -87,7 +79,6 @@ impl Sound {
         if kind == Kind::Both {
             unit.set_property(ENABLE_IO, Scope::Input, Element::Input, Some(&1u32))
                 .map_err(fail("The microphone could not be opened"))?;
-            // Older systems do not know this one. They lower other sound a little more.
             let _ = unit.set_property(
                 DUCKING,
                 Scope::Global,

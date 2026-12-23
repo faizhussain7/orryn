@@ -3357,7 +3357,7 @@ dependencies = [
 
 [[package]]
 name = "orryn"
-version = "3.0.0"
+version = "4.0.0"
 dependencies = [
  "block2 0.6.2",
  "bzip2 0.6.1",
@@ -3390,6 +3390,7 @@ dependencies = [
  "open",
  "parking_lot 0.13.0",
  "pulldown-cmark",
+ "qrcodegen",
  "roxmltree",
  "rune",
  "rune-kit",
@@ -3847,6 +3848,12 @@ name = "pxfm"
 version = "0.1.30"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d55d956fa96f5ec02be2e13af0e20391a5aa83d6a074e3ad368959d0fab299ea"
+
+[[package]]
+name = "qrcodegen"
+version = "1.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4339fc7a1021c9c1621d87f5e3505f2805c8c105420ba2f2a4df86814590c142"
 
 [[package]]
 name = "quick-error"
