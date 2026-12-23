@@ -187,6 +187,7 @@ final class OrrynAssistSession extends VoiceInteractionSession {
 
         answer = words(17, text);
         answer.setTextIsSelectable(true);
+        answer.setDefaultFocusHighlightEnabled(false);
         answer.setPadding(0, 0, dp(8), 0);
         answerRoom = new ScrollView(context) {
             @Override
@@ -196,6 +197,7 @@ final class OrrynAssistSession extends VoiceInteractionSession {
             }
         };
         answerRoom.setVerticalFadingEdgeEnabled(true);
+        answerRoom.setDefaultFocusHighlightEnabled(false);
         answerRoom.addView(answer);
         card.addView(answerRoom, under(10));
 
@@ -203,7 +205,9 @@ final class OrrynAssistSession extends VoiceInteractionSession {
         problem.setPadding(0, 0, dp(8), 0);
         card.addView(problem, under(10));
         card.addView(approval(), under(12));
-        card.addView(typed(), under(12));
+        LinearLayout.LayoutParams writing = under(12);
+        writing.setMarginEnd(dp(8));
+        card.addView(typed(), writing);
         card.addView(footer(), under(12));
 
         FrameLayout.LayoutParams place = new FrameLayout.LayoutParams(

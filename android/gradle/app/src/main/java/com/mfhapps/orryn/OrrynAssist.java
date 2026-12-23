@@ -130,6 +130,11 @@ final class OrrynAssist {
         return true;
     }
 
+    static void refused(Context context) {
+        kept(context).edit().putBoolean(LISTENING, false).apply();
+        nativeListen(false);
+    }
+
     static JSONObject standing(Context context) throws JSONException {
         return new JSONObject()
                 .put("chosen", chosen(context))

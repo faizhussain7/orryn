@@ -27,7 +27,7 @@ public final class OrrynListenService extends Service {
         try {
             context.startForegroundService(intent);
         } catch (RuntimeException refused) {
-            OrrynAssist.nativeListen(false);
+            OrrynAssist.refused(context);
         }
     }
 
@@ -40,6 +40,7 @@ public final class OrrynListenService extends Service {
                 startForeground(ID, notice());
             }
         } catch (RuntimeException refused) {
+            OrrynAssist.refused(this);
             stopSelf();
             return START_NOT_STICKY;
         }

@@ -524,6 +524,8 @@ impl Worker {
                     kind: StepKind::File,
                     label: if part {
                         "Read the best matching parts"
+                    } else if name.starts_with("Screen of ") {
+                        "Read the screen"
                     } else {
                         "Read attached file"
                     }

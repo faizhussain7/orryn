@@ -148,6 +148,8 @@ fn voice(app: &App, pal: &Pal, kit: &Kit, settings: &AppSettings) -> Vec<El> {
         ),
     };
     let mut parts = vec![group(pal, "", "", [line(pal, title, hint, control)])];
+    #[cfg(target_os = "android")]
+    parts.push(outside(app, pal, kit, ready));
     if !ready {
         return parts;
     }
@@ -209,8 +211,6 @@ fn voice(app: &App, pal: &Pal, kit: &Kit, settings: &AppSettings) -> Vec<El> {
             keys(pal, super::super::DICTATE_KEYS),
         ));
     }
-    #[cfg(target_os = "android")]
-    parts.push(outside(app, pal, kit));
     parts.push(group(pal, "Hands-free", "", free));
     parts.push(group(
         pal,
@@ -242,15 +242,21 @@ fn voice(app: &App, pal: &Pal, kit: &Kit, settings: &AppSettings) -> Vec<El> {
 }
 
 #[cfg(target_os = "android")]
-fn outside(app: &App, pal: &Pal, kit: &Kit) -> El {
+fn outside(app: &App, pal: &Pal, kit: &Kit, ready: bool) -> El {
     use crate::platform::assist;
     let chosen = app.standing.chosen;
     let listening = app.standing.listening;
     let flip = move |app: &mut App, tx: &mut Tx| {
-        if !assist::listen(!listening) && !listening {
-            app.say("Allow the microphone first, then try again", tx);
-        }
-        app.standing = assist::standing();
+        app.background(move || {
+            use crate::platform::permissions;
+            let heard = listening || permissions::check("microphone") || permissions::request("microphone");
+            let problem = match heard {
+                false => "Orryn needs the microphone for this",
+                true if !assist::listen(!listening) && !listening => "Choose Orryn as the phone's assistant first",
+                true => "",
+            };
+            (problem.into(), None)
+        });
         app.tap(tx);
     };
     let mut lines = vec![
@@ -273,7 +279,9 @@ fn outside(app: &App, pal: &Pal, kit: &Kit) -> El {
                 app.tap(tx);
             }),
         ),
-        line(
+    ];
+    if ready {
+        lines.push(line(
             pal,
             "Hey Orryn in other apps",
             "The microphone stays on, with a notification that turns it off",
@@ -283,9 +291,9 @@ fn outside(app: &App, pal: &Pal, kit: &Kit) -> El {
                 .on_toggle_tx(flip)
                 .build(kit)
                 .key("switch-assist-listen"),
-        ),
-    ];
-    if !app.standing.tile {
+        ));
+    }
+    if app.standing.tile {
         lines.push(line(
             pal,
             "Quick settings button",

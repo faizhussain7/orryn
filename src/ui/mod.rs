@@ -906,10 +906,6 @@ impl App {
         }
         changed |= self.suggest.changed();
         changed |= self.update.changed();
-        #[cfg(target_os = "android")]
-        {
-            changed |= self.stand();
-        }
 
         self.save_frame(tx);
         if let Some(until) = self.splash {
@@ -953,12 +949,20 @@ impl App {
             if let Some(permissions) = notice.permissions {
                 self.permissions = permissions;
             }
+            #[cfg(target_os = "android")]
+            {
+                self.stood = None;
+            }
             if !notice.message.is_empty() {
                 self.say(notice.message, tx);
             }
             changed = true;
         }
 
+        #[cfg(target_os = "android")]
+        {
+            changed |= self.stand();
+        }
         if self
             .toast
             .as_ref()

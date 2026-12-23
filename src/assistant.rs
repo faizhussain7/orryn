@@ -103,7 +103,7 @@ impl<'a> Sight<'a> {
             stage = Stage::Thinking;
         }
         let title = match stage {
-            _ if self.voice.problem.is_some() => "Something is in the way",
+            _ if self.voice.problem.is_some() => "Not ready",
             Stage::Idle if self.voice.muted => "Muted",
             Stage::Idle => "Ready",
             Stage::Listening if self.voice.dictating => "Dictating",
@@ -638,7 +638,8 @@ impl Desk<'_> {
             return;
         }
         let since = *self.voice.rested.get_or_insert_with(Instant::now);
-        match REST.checked_sub(since.elapsed()) {
+        let reading = Duration::from_millis(45 * look.answer.chars().count() as u64);
+        match (REST + reading).checked_sub(since.elapsed()) {
             Some(left) => self.out.push(Effect::After(left)),
             None => self.leave(),
         }
