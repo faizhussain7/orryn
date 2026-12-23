@@ -15,6 +15,7 @@ under its own license.
 | LLVM libc++ (`libc++_shared.so` on Android) | Apache-2.0 WITH LLVM-exception | <https://libcxx.llvm.org> |
 | wry (in the built-in browser and generated pages on macOS and Windows) | MIT or Apache-2.0 | <https://github.com/tauri-apps/wry> |
 | sherpa-onnx (hearing, voice and wake word engine) | Apache-2.0 | <https://github.com/k2-fsa/sherpa-onnx> |
+| qrcodegen (the payment codes in Settings) | MIT | <https://github.com/nayuki/QR-Code-generator> |
 | ONNX Runtime | MIT | <https://github.com/microsoft/onnxruntime> |
 | Gradle Wrapper | Apache-2.0 | <https://gradle.org> |
 

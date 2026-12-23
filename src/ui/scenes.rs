@@ -1,3 +1,4 @@
+use super::settings::Page;
 use super::{App, Sheet, Tab};
 use crate::agent::{AgentStep, StepKind, StepStatus};
 use crate::chat::Message;
@@ -8,6 +9,47 @@ type Scene = (&'static str, fn(&mut App));
 
 pub const SCENES: &[Scene] = &[
     ("welcome", |_| {}),
+    ("home", home),
+    ("home-light", |app| {
+        home(app);
+        app.state.write().settings.dark_mode = false;
+    }),
+    ("home-setup", sample_model),
+    ("home-timer", |app| {
+        home(app);
+        let length = std::time::Duration::from_secs(600);
+        app.timers.start("voice-1", "Tea", length, crate::timers::now());
+    }),
+    ("translate", |app| {
+        home(app);
+        app.sheet = Some(Sheet::Translate);
+    }),
+    ("voice-pair", |app| {
+        talk(app, crate::voice::Stage::Listening);
+        app.voice.said.clear();
+        app.voice.pair = Some(("en".into(), "es".into()));
+    }),
+    ("panel-pair", |app| {
+        float(app, crate::voice::Stage::Speaking);
+        app.voice.pair = Some(("en".into(), "es".into()));
+    }),
+    ("panel-fills", |app| {
+        float(app, crate::voice::Stage::Speaking);
+        app.voice.fills = true;
+    }),
+    ("set-routines", |app| {
+        routines(app);
+        setting(app, Page::Routines);
+    }),
+    ("set-routine-new", |app| {
+        setting(app, Page::Routines);
+        app.draft = Some(super::settings::Draft::sample());
+    }),
+    ("set-activity", |app| {
+        done(app);
+        setting(app, Page::Activity);
+    }),
+    ("set-activity-none", |app| setting(app, Page::Activity)),
     ("chat", conversation),
     ("light", |app| {
         conversation(app);
@@ -37,6 +79,38 @@ pub const SCENES: &[Scene] = &[
         app.tab = Tab::Memory;
     }),
     ("settings", |app| app.tab = Tab::Settings),
+    ("set-assistant", |app| setting(app, Page::Assistant)),
+    ("set-voice", |app| setting(app, Page::Voice)),
+    ("set-replies", |app| setting(app, Page::Replies)),
+    ("set-web", |app| setting(app, Page::Web)),
+    ("set-general", |app| setting(app, Page::General)),
+    ("set-alerts", |app| setting(app, Page::Alerts)),
+    ("set-permissions", |app| setting(app, Page::Permissions)),
+    ("set-storage", |app| {
+        app.disk = (5_900_000_000, 420_000_000);
+        app.unfolded = Some("Speed limit");
+        setting(app, Page::Storage);
+    }),
+    ("set-updates", |app| setting(app, Page::Updates)),
+    ("set-help", |app| setting(app, Page::Help)),
+    ("set-support", |app| setting(app, Page::Support)),
+    ("set-about", |app| setting(app, Page::About)),
+    ("set-about-light", |app| {
+        setting(app, Page::About);
+        app.state.write().settings.dark_mode = false;
+    }),
+    ("set-support-light", |app| {
+        setting(app, Page::Support);
+        app.state.write().settings.dark_mode = false;
+    }),
+    ("set-general-light", |app| {
+        setting(app, Page::General);
+        app.state.write().settings.dark_mode = false;
+    }),
+    ("set-search", |app| {
+        app.tab = Tab::Settings;
+        app.setting_search = rune::TextEdit::new("down");
+    }),
     ("palette", |app| {
         conversation(app);
         app.sheet = Some(Sheet::Palette);
@@ -53,6 +127,41 @@ pub const SCENES: &[Scene] = &[
         app.state.write().settings.dark_mode = false;
     }),
     ("voice-setup", |app| app.voice.open = true),
+    ("panel", |app| float(app, crate::voice::Stage::Listening)),
+    ("panel-think", |app| float(app, crate::voice::Stage::Thinking)),
+    ("panel-answer", |app| float(app, crate::voice::Stage::Speaking)),
+    ("panel-light", |app| {
+        float(app, crate::voice::Stage::Speaking);
+        app.state.write().settings.dark_mode = false;
+    }),
+    ("panel-ask", |app| {
+        float(app, crate::voice::Stage::Waiting);
+        if let Some(message) = app.chat.messages.last_mut() {
+            message.streaming = true;
+            message.body.clear();
+            message.ask = Some(crate::tools::Approval {
+                id: 1,
+                title: "Press Send in Messages?",
+                text: "To Sara: I will be ten minutes late".into(),
+                note: None,
+                accept: "Send",
+                always: None,
+                rest: false,
+            });
+        }
+    }),
+    ("panel-timer", |app| {
+        float(app, crate::voice::Stage::Listening);
+        app.voice.said = "Set a timer for ten minutes".into();
+        app.voice.noted = "Timer set for ten minutes.".into();
+        let length = std::time::Duration::from_secs(600);
+        app.timers.start("voice-1", "ten minutes", length, crate::timers::now());
+    }),
+    ("panel-type", |app| {
+        float(app, crate::voice::Stage::Listening);
+        app.voice.typing = true;
+        app.voice.said.clear();
+    }),
     ("rich", rich),
     ("ui-compare", |app| showcase(app, 0)),
     ("ui-budget", |app| showcase(app, 1)),
@@ -66,6 +175,14 @@ pub const SCENES: &[Scene] = &[
     ("ui-messy", |app| showcase(app, 9)),
     ("ui-trend", |app| showcase(app, 10)),
     ("ui-long", |app| showcase(app, 11)),
+    ("ui-timer", |app| showcase(app, 12)),
+    ("ui-quiz-done", |app| {
+        showcase(app, 2);
+        for (question, picked) in [("q1", "Paris"), ("q2", "Sydney")] {
+            let key = format!("msg-{}-2-ui1/{question}", app.chat.session_id);
+            app.values.insert(key, picked.into());
+        }
+    }),
     ("ui-streaming", |app| {
         showcase(app, 10);
         if let Some(last) = app.chat.messages.last_mut() {
@@ -82,15 +199,15 @@ pub const SCENES: &[Scene] = &[
 pub const SHOWCASE: &[(&str, &str)] = &[
     (
         "Compare the Pixel 9 and iPhone 16",
-        "Here is how they compare.\n```ui\ncard \"Pixel 9 vs iPhone 16\"\n  row\n    stat \"Pixel 9\" \"$799\"\n    stat \"iPhone 16\" \"$799\"\n  table \"Specs\"\n    Spec | Pixel 9 | iPhone 16\n    Battery | 4700 mAh | 3561 mAh\n    Screen | 6.3 in | 6.1 in\n    Storage | 128 GB | 128 GB\n  callout \"Pick\" \"Choose the Pixel for battery life, the iPhone for video.\" tone=good\n```\nWant a closer look at the cameras?",
+        "Here is how they compare.\n```ui\ncard \"Pixel 9 vs iPhone 16\"\n  row\n    stat \"Pixel 9\" \"$799\"\n    stat \"iPhone 16\" \"$799\"\n  table \"Specs\"\n    Spec | Pixel 9 | iPhone 16\n    Battery | 4700 mAh* | 3561 mAh\n    Screen | 6.3 in* | 6.1 in\n    Storage | 128 GB | 128 GB\n  callout \"Pick\" \"Choose the Pixel for battery life, the iPhone for video.\" tone=good\n```\nWant a closer look at the cameras?",
     ),
     (
         "Help me see if my rent is okay",
-        "Move the sliders to try your numbers.\n```ui\ncard \"Rent check\"\n  slider income \"Monthly income\" 1000 10000 4000\n  slider rent \"Rent\" 300 5000 1200\n  stat \"Left each month\" \"{income - rent}\"\n  progress \"Share of income\" {rent / income * 100}\n  callout \"Guide\" \"Many people aim to keep rent under 30% of income.\" tone=warn\n  button \"Ask about this\" > Is {rent} rent okay for {income} income?\n```",
+        "Move the sliders to try your numbers.\n```ui\ncard \"Rent check\"\n  slider income \"Monthly income\" 1000 10000 4000 unit=\"$\"\n  slider rent \"Rent\" 300 5000 1200 unit=\"$\"\n  stat \"Left each month\" \"${income - rent}\"\n  progress \"Share of income\" {rent / income * 100}\n  callout \"Guide\" \"Many people aim to keep rent under 30% of income.\" tone=warn\n  button \"Ask about this\" > Is {rent} rent okay for {income} income?\n```",
     ),
     (
         "Quiz me on capitals",
-        "One question to start.\n```ui\ncard \"Capital quiz\"\n  text \"What is the capital of France?\"\n  choose answer \"Your answer\" \"Paris\" \"Rome\" \"Madrid\" start=none\n  stat \"Result\" \"{if(answer == '', 'Pick an answer', if(answer == 'Paris', 'Correct', 'Try again'))}\"\n  button \"Next question\" > Ask me another capital\n```",
+        "Two to start.\n```ui\ncard \"Capital quiz\"\n  choose q1 \"What is the capital of France?\" \"Rome\" \"Paris\" \"Madrid\" right=\"Paris\" why=\"It has been the capital since 987.\"\n  choose q2 \"And of Australia?\" \"Sydney\" \"Canberra\" \"Perth\" right=\"Canberra\" why=\"It was built as a compromise between Sydney and Melbourne.\"\n  stat \"Score\" \"{score} of {questions}\"\n  button \"Next question\" > Ask me another capital\n```",
     ),
     (
         "Plan a weekend in Paris",
@@ -128,7 +245,70 @@ pub const SHOWCASE: &[(&str, &str)] = &[
         "Explain my options",
         "Here is a long one.\n```ui\ncard \"A title that is quite long and has to wrap onto a second line on a narrow phone\"\n  callout \"Heads up\" \"This is a very long explanation that should wrap neatly across several lines without clipping or overflowing the card edge on a small screen.\" tone=warn\n  row\n    badge \"New\"\n    text \"A long line of text beside a badge that must wrap beside it, not under it.\"\n  button \"A button with a rather long label that wraps\" > Tell me more\n```",
     ),
+    (
+        "Help me focus for an hour",
+        "Two rounds, then a longer break.\n```ui\ncard \"Focus hour\"\n  timer \"Work\" 25m\n  timer \"Break\" 5m\n  countdown \"New year\" 2030-01-01\n  deck\n    card \"Before you start\"\n      text \"Put the phone in another room.\"\n    card \"While you work\"\n      text \"Write stray thoughts on paper and carry on.\"\n    card \"On the break\"\n      text \"Stand up and look out of a window.\"\n```",
+    ),
 ];
+
+fn home(app: &mut App) {
+    sample_model(app);
+    app.state.write().settings.set_up = true;
+}
+
+fn routines(app: &mut App) {
+    let one = |name: &str, ask: &str, at, days, on| crate::routines::Routine {
+        id: name.into(),
+        name: name.into(),
+        ask: ask.into(),
+        at,
+        days,
+        on,
+        ran: 0,
+    };
+    app.state.write().settings.routines = vec![
+        one("Good morning", "What is on my calendar today, and how much battery do I have?", Some(450), 0b001_1111, true),
+        one("Leaving home", "What is my next event, and where is it?", None, 0, true),
+    ];
+}
+
+fn done(app: &mut App) {
+    let step = |kind, label: &str, detail: &str| AgentStep {
+        kind,
+        label: label.into(),
+        detail: Some(detail.into()),
+        status: StepStatus::Done,
+        elapsed_ms: Some(420),
+        output: None,
+        call: None,
+    };
+    let message = crate::state::SavedMessage {
+        id: 2,
+        time: "09:41".into(),
+        steps: vec![
+            step(StepKind::Tool, "Read your calendar", "3 events today"),
+            step(StepKind::Web, "Searched the web", "rust release notes"),
+        ],
+        blocks: vec![UiBlock::Saved {
+            path: "~/Documents/week.md".into(),
+            written: "plan".into(),
+            before: None,
+        }],
+        ..Default::default()
+    };
+    app.state.write().sessions = vec![crate::state::ChatSession {
+        id: "one".into(),
+        title: "Plan my week".into(),
+        updated_at: chrono::Local::now().timestamp(),
+        messages: vec![message],
+        ..Default::default()
+    }];
+}
+
+fn setting(app: &mut App, page: Page) {
+    app.tab = Tab::Settings;
+    app.setting = Some(page);
+}
 
 fn talk(app: &mut App, stage: crate::voice::Stage) {
     conversation(app);
@@ -143,6 +323,30 @@ fn talk(app: &mut App, stage: crate::voice::Stage) {
             0.5 + 0.45 * ((group * 4 + i) as f32 * 1.3).sin()
         }));
     }
+}
+
+fn float(app: &mut App, stage: crate::voice::Stage) {
+    talk(app, stage);
+    app.voice.open = false;
+    app.voice.floating = true;
+    let answer = stage == crate::voice::Stage::Speaking;
+    if stage == crate::voice::Stage::Listening {
+        app.voice.said.clear();
+        return;
+    }
+    let steps = vec![AgentStep::running(StepKind::Tool, "Reading your calendar", None)];
+    app.chat.messages = vec![Message {
+        id: 2,
+        body: if answer {
+            "You have two free mornings, Tuesday and Thursday. Start with the desktop build on Tuesday.".into()
+        } else {
+            String::new()
+        },
+        streaming: !answer,
+        steps: if answer { Vec::new() } else { steps },
+        ..Message::default()
+    }];
+    app.voice.reply = Some(2);
 }
 
 fn showcase(app: &mut App, at: usize) {

@@ -7,7 +7,7 @@ use rune::{
 };
 
 use super::theme::{Pal, display, label, strong};
-use super::{App, Notice, Sheet, Tab, chat, logo};
+use super::{App, Notice, Sheet, chat, logo};
 use crate::update::Phase;
 
 const FRAME_FILE: &str = "window.json";
@@ -112,7 +112,7 @@ impl App {
             _ => {}
         }
         crate::update::answered();
-        self.go(Tab::Settings, tx);
+        self.open_setting(super::settings::Page::Updates, tx);
     }
 
     pub fn window_placed(&mut self, placement: WindowPlacement, tx: &mut Tx) {
@@ -267,7 +267,7 @@ impl App {
     }
 
     pub fn check_updates(&mut self, tx: &mut Tx) {
-        self.go(Tab::Settings, tx);
+        self.open_setting(super::settings::Page::Updates, tx);
         self.update.check(false, self.wake());
     }
 }

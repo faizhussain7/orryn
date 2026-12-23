@@ -1,38 +1,35 @@
-//! Hears speech, knows when a person has finished, and writes down what they said.
-
 use std::collections::VecDeque;
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
+use parking_lot::Mutex;
 use sherpa_onnx::{
-    KeywordSpotter, KeywordSpotterConfig, OfflineRecognizer, OfflineRecognizerConfig, OnlineStream,
-    VadModelConfig, VoiceActivityDetector,
+    KeywordSpotter, KeywordSpotterConfig, OnlineStream, VadModelConfig, VoiceActivityDetector,
 };
 
 use super::Sound;
 use super::audio::{Kind, Levels, RATE};
+use super::net::Net;
+use super::orders;
 use super::router::{self, Quick};
 use super::speak::Mouth;
+use super::tongue::{Heard, Home, Letters};
 use super::{Event, models};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
     Off,
-    /// One request, for as long as the button is held.
     Hold,
-    /// Keeps listening after each answer, and can be interrupted.
     Talk,
-    /// Waits for "Hey Orryn" and writes nothing down.
     Wake,
 }
 
 pub enum Input {
     Sound(Vec<f32>),
     Mode(Mode),
-    /// The button was let go.
     Finish,
-    /// Only the speaker is needed.
     Speaker,
 }
 
@@ -40,35 +37,31 @@ const fn span(ms: usize) -> usize {
     RATE as usize * ms / 1000
 }
 
-/// Kept from before speech was noticed, so first words are not clipped.
 const BEFORE: usize = span(400);
 const START: usize = span(90);
-/// Speaking over Orryn has to last a little longer, so a cough does not stop it.
-const START_OVER: usize = span(200);
+const START_OVER: usize = span(260);
 const EARLY: usize = span(240);
 const END_QUICK: usize = span(350);
 const END: usize = span(800);
+const END_OPEN: usize = span(1700);
+const DUCK: usize = span(60);
+const PART: usize = span(600);
+const PART_MOST: usize = span(12_000);
 const MOST: usize = span(28_000);
 const UNLOAD: Duration = Duration::from_secs(180);
-/// A conversation closes itself after this much silence.
 pub const SILENCE: Duration = Duration::from_secs(45);
 
-/// "Hey Orryn", as sounds, with the ways people say it.
 const PHRASE: &str = "HH EY1 AO1 R IH0 N @HEY_ORRYN\nHH EY1 AO1 R AH0 N @HEY_ORRYN\nHH EY1 AO1 R IH1 N @HEY_ORRYN\nHH EY1 AO0 R IH0 N @HEY_ORRYN\nHH EY1 AO0 R AH0 N @HEY_ORRYN\nHH EY1 AO0 R IH1 N @HEY_ORRYN\nHH EY1 OW1 R IH0 N @HEY_ORRYN\nHH EY1 OW1 R AH0 N @HEY_ORRYN\nHH EY1 OW1 R IH1 N @HEY_ORRYN\nHH EY1 AA1 R IH0 N @HEY_ORRYN\nHH EY1 AA1 R AH0 N @HEY_ORRYN\nHH EY1 AA1 R IH1 N @HEY_ORRYN\n";
 
 pub struct Ears {
-    words: OfflineRecognizer,
+    net: Net,
+    letters: Letters,
     speech: VoiceActivityDetector,
 }
 
 impl Ears {
     pub fn load() -> Option<Self> {
         let folder = models::hear();
-        let mut config = OfflineRecognizerConfig::default();
-        config.model_config.omnilingual.model =
-            Some(folder.join("model.int8.onnx").display().to_string());
-        config.model_config.tokens = Some(folder.join("tokens.txt").display().to_string());
-        config.model_config.num_threads = 4;
         let mut speech = VadModelConfig {
             sample_rate: RATE,
             num_threads: 1,
@@ -81,18 +74,24 @@ impl Ears {
         speech.silero_vad.window_size = 512;
         speech.silero_vad.max_speech_duration = 60.0;
         Some(Self {
-            words: OfflineRecognizer::create(&config)?,
+            net: Net::load(&folder.join("model.int8.onnx"), 4)?,
+            letters: Letters::load(&folder.join("tokens.txt"))?,
             speech: VoiceActivityDetector::create(&speech, 60.0)?,
         })
     }
 
-    pub fn write(&self, samples: &[f32]) -> String {
-        let stream = self.words.create_stream();
-        stream.accept_waveform(RATE, samples);
-        self.words.decode(&stream);
-        stream
-            .get_result()
-            .map(|found| found.text.replace("<unk>", "").trim().to_string())
+    fn write(&self, samples: &[f32], home: &Home) -> Heard {
+        const LEAST: usize = span(100);
+        if samples.len() < LEAST {
+            return Heard::default();
+        }
+        let size = samples.len() as f32;
+        let middle = samples.iter().sum::<f32>() / size;
+        let spread = samples.iter().map(|s| (s - middle).powi(2)).sum::<f32>() / size;
+        let scale = 1.0 / (spread + 1e-5).sqrt();
+        let mut even: Vec<f32> = samples.iter().map(|s| (s - middle) * scale).collect();
+        self.net
+            .run(&mut even, |scores, width| self.letters.hear(scores, width, home))
             .unwrap_or_default()
     }
 
@@ -152,7 +151,6 @@ impl Spotter {
     }
 }
 
-/// What a person is saying right now.
 #[derive(Default)]
 struct Clip {
     before: VecDeque<f32>,
@@ -160,21 +158,43 @@ struct Clip {
     speaking: bool,
     voiced: usize,
     quiet: usize,
-    /// Written down during a pause, in case that was the end.
-    early: Option<(String, Option<Quick>)>,
-    /// What Orryn was saying when this began.
+    early: Option<Early>,
     over: Option<String>,
+    read: usize,
+}
+
+struct Early {
+    heard: Heard,
+    quick: Option<Quick>,
+    end: usize,
+}
+
+impl Early {
+    fn new(heard: Heard, quick: Option<Quick>) -> Self {
+        let end = if quick.is_some() && router::brief(&heard.text) {
+            END_QUICK
+        } else if orders::unfinished(&heard.text, heard.code) {
+            END_OPEN
+        } else {
+            END
+        };
+        Self { heard, quick, end }
+    }
 }
 
 pub enum Step {
     Wait,
     Began,
-    /// A pause: worth writing down now, in case nothing follows.
     Pause,
     Ended,
 }
 
 impl Clip {
+    fn due(&self, cost: Duration) -> bool {
+        let gap = PART.max(span(cost.as_millis() as usize * 5));
+        self.samples.len() <= PART_MOST && self.samples.len() >= self.read + gap
+    }
+
     fn add(&mut self, samples: &[f32], talking: bool, over: bool, hold: bool) -> Step {
         if !self.speaking {
             self.before.extend(samples);
@@ -203,10 +223,8 @@ impl Clip {
         }
         match &self.early {
             None if self.quiet >= EARLY => Step::Pause,
-            Some((_, quick)) => {
-                let end = if quick.is_some() { END_QUICK } else { END };
-                if self.quiet >= end { Step::Ended } else { Step::Wait }
-            }
+            Some(early) if self.quiet >= early.end => Step::Ended,
+            Some(_) => Step::Wait,
             None => Step::Wait,
         }
     }
@@ -219,7 +237,11 @@ pub struct Listener {
     pub wake: crate::agent::Wake,
     pub mouth: Mouth,
     pub levels: Levels,
+    pub home: Arc<Mutex<Home>>,
+    pub token: u64,
 }
+
+static ROOM: Mutex<()> = Mutex::new(());
 
 impl Listener {
     fn say(&self, event: Event) {
@@ -258,21 +280,25 @@ impl Listener {
 
     pub fn run(self) {
         const LINGER: Duration = Duration::from_secs(2);
+        let _room = ROOM.lock();
         let mut sound: Option<Sound> = None;
         let mut ears: Option<Ears> = None;
         let mut spotter: Option<Spotter> = None;
         let mut mode = Mode::Off;
         let mut clip = Clip::default();
         let mut used = Instant::now();
-        // When the speaker was last needed.
         let mut spoke: Option<Instant> = None;
         let mut checked = Instant::now();
+        let mut costs = Duration::ZERO;
         loop {
             let input = match self.input.recv_timeout(Duration::from_millis(250)) {
                 Ok(input) => Some(input),
                 Err(RecvTimeoutError::Timeout) => None,
                 Err(RecvTimeoutError::Disconnected) => return,
             };
+            if !super::owned(self.token) {
+                return;
+            }
             let speaking = self.mouth.queue.lock().saying().is_some();
             if speaking
                 || self.mouth.busy.load(Ordering::Acquire)
@@ -369,7 +395,6 @@ impl Listener {
                         self.say(Event::Woke);
                     }
                 }
-                // Without echo removal it would hear itself, so it listens only when it is quiet.
                 (Mode::Hold | Mode::Talk, Some(_), _)
                     if speaking && !sound.as_ref().is_some_and(Sound::clean) => {}
                 (Mode::Hold | Mode::Talk, Some(ears), _) => {
@@ -381,10 +406,20 @@ impl Listener {
                         used = Instant::now();
                     }
                     match clip.add(&samples, talking, speaking, mode == Mode::Hold) {
-                        Step::Wait => {}
+                        Step::Wait => {
+                            if speaking {
+                                self.mouth.queue.lock().soften(clip.voiced >= DUCK);
+                            }
+                            if clip.speaking && talking && clip.due(costs) {
+                                let began = Instant::now();
+                                clip.read = clip.samples.len();
+                                let part = ears.write(&clip.samples, &self.home.lock().clone());
+                                costs = began.elapsed();
+                                self.say(Event::Part(part.text));
+                            }
+                        }
                         Step::Began => {
                             if speaking {
-                                // Stop first, tell the app afterwards.
                                 self.mouth.turn.fetch_add(1, Ordering::AcqRel);
                                 let mut queue = self.mouth.queue.lock();
                                 clip.over = queue.saying().map(str::to_string);
@@ -395,12 +430,12 @@ impl Listener {
                             self.say(Event::Began);
                         }
                         Step::Pause => {
-                            let text = ears.write(&clip.samples);
-                            let quick = router::quick(&text);
+                            let heard = ears.write(&clip.samples, &self.home.lock().clone());
+                            let quick = router::quick(&heard.text, heard.code);
                             if quick.is_none() {
-                                self.say(Event::Pause(text.clone()));
+                                self.say(Event::Pause(heard.text.clone()));
                             }
-                            clip.early = Some((text, quick));
+                            clip.early = Some(Early::new(heard, quick));
                         }
                         Step::Ended => self.end(Some(ears), &mut clip),
                     }
@@ -420,16 +455,19 @@ impl Listener {
             return self.say(Event::Nothing);
         };
         ears.speech.reset();
-        let (text, quick) = clip.early.unwrap_or_else(|| {
-            let text = ears.write(&clip.samples);
-            let quick = router::quick(&text);
-            (text, quick)
-        });
-        let echo = clip.over.is_some_and(|over| router::alike(&text, &over));
-        if echo || text.chars().filter(|c| c.is_alphanumeric()).count() < 2 {
+        let (heard, quick) = match clip.early {
+            Some(early) => (early.heard, early.quick),
+            None => {
+                let heard = ears.write(&clip.samples, &self.home.lock().clone());
+                let quick = router::quick(&heard.text, heard.code);
+                (heard, quick)
+            }
+        };
+        let echo = clip.over.is_some_and(|over| router::alike(&heard.text, &over));
+        if echo || heard.text.chars().filter(|c| c.is_alphanumeric()).count() < 2 {
             return self.say(Event::Nothing);
         }
-        self.say(Event::Heard(text, quick));
+        self.say(Event::Heard(heard, quick));
     }
 }
 
@@ -438,6 +476,10 @@ mod tests {
     use super::*;
 
     const FRAME: usize = span(20);
+
+    fn heard(text: &str) -> Heard {
+        Heard { text: text.into(), code: "en", sure: true }
+    }
 
     fn feed(clip: &mut Clip, ms: usize, talking: bool, over: bool) -> (usize, Option<&'static str>) {
         for at in 0..ms / 20 {
@@ -459,12 +501,12 @@ mod tests {
         assert_eq!(feed(&mut clip, 500, true, false).1, Some("began"));
         feed(&mut clip, 600, true, false);
         assert_eq!(feed(&mut clip, 400, false, false).1, Some("pause"));
-        clip.early = Some(("what is the".into(), None));
+        clip.early = Some(Early::new(heard("what is it"), None));
         assert_eq!(feed(&mut clip, 300, false, false).1, None, "still inside a normal pause");
         assert_eq!(feed(&mut clip, 200, true, false).1, None);
         assert!(clip.early.is_none(), "speech goes on, so the early text is thrown away");
         assert_eq!(feed(&mut clip, 400, false, false).1, Some("pause"));
-        clip.early = Some(("what is the capital of france".into(), None));
+        clip.early = Some(Early::new(heard("what is the capital of france"), None));
         assert_eq!(feed(&mut clip, 900, false, false).1, Some("ended"));
     }
 
@@ -474,10 +516,21 @@ mod tests {
         feed(&mut clip, 200, true, false);
         feed(&mut clip, 500, true, false);
         let (pause, _) = feed(&mut clip, 400, false, false);
-        clip.early = Some(("what time is it".into(), Some(Quick::Time("en"))));
+        clip.early = Some(Early::new(heard("what time is it"), Some(Quick::Time("en"))));
         let (rest, step) = feed(&mut clip, 900, false, false);
         assert_eq!(step, Some("ended"));
         assert!(pause + rest <= 400, "{pause} + {rest}");
+    }
+
+    #[test]
+    fn a_sentence_left_hanging_gets_more_time() {
+        let mut clip = Clip::default();
+        feed(&mut clip, 200, true, false);
+        feed(&mut clip, 500, true, false);
+        feed(&mut clip, 400, false, false);
+        clip.early = Some(Early::new(heard("tell me about the"), None));
+        assert_eq!(feed(&mut clip, 1000, false, false).1, None);
+        assert_eq!(feed(&mut clip, 900, false, false).1, Some("ended"));
     }
 
     #[test]
@@ -487,7 +540,7 @@ mod tests {
         feed(&mut clip, 60, false, true);
         let (after, step) = feed(&mut clip, 600, true, true);
         assert_eq!(step, Some("began"));
-        assert!(after <= 300, "{after}");
+        assert!(after <= 330, "{after}");
         assert!(clip.samples.len() >= START_OVER, "the first words are kept");
     }
 }

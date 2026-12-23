@@ -39,6 +39,9 @@ pub enum Kind {
     Each,
     Facts,
     Plan,
+    Deck,
+    Timer,
+    Countdown,
 }
 
 impl Kind {
@@ -77,6 +80,9 @@ impl Kind {
             "each" | "repeat" | "for" => Self::Each,
             "facts" | "details" | "keyvalue" => Self::Facts,
             "plan" | "steps" | "roadmap" => Self::Plan,
+            "deck" | "carousel" | "cards" => Self::Deck,
+            "timer" | "stopwatch" => Self::Timer,
+            "countdown" => Self::Countdown,
             _ => return None,
         })
     }
@@ -114,6 +120,9 @@ pub struct Node {
     pub tone: String,
     pub start: Option<String>,
     pub trend: Option<String>,
+    pub unit: String,
+    pub right: Option<String>,
+    pub why: String,
     pub action: Option<Action>,
     pub lines: Vec<String>,
     pub children: Vec<Node>,
@@ -127,7 +136,7 @@ impl Node {
     fn is_hollow(&self) -> bool {
         matches!(
             self.kind,
-            Kind::Card | Kind::Row | Kind::Column | Kind::Grid | Kind::Section
+            Kind::Card | Kind::Row | Kind::Column | Kind::Grid | Kind::Section | Kind::Deck
         ) && self.args.is_empty()
             && self.children.is_empty()
     }
@@ -141,6 +150,9 @@ impl Node {
             tone: String::new(),
             start: None,
             trend: None,
+            unit: String::new(),
+            right: None,
+            why: String::new(),
             action: None,
             lines: Vec::new(),
             children: Vec::new(),
@@ -504,6 +516,9 @@ fn node(line: &str) -> Option<Node> {
                     "tone" => node.tone = value,
                     "start" | "default" => node.start = Some(value),
                     "trend" | "spark" => node.trend = Some(value),
+                    "unit" => node.unit = value,
+                    "right" | "correct" => node.right = Some(value),
+                    "why" | "because" => node.why = value,
                     _ => node.args.push(value),
                 }
             }
@@ -655,6 +670,7 @@ pub fn defaults(nodes: &[Node], values: &mut HashMap<String, String>) {
             }
             Kind::Choose => Some(match node.start.as_deref() {
                 Some("none" | "") => String::new(),
+                _ if node.right.is_some() => String::new(),
                 Some(chosen) => chosen.to_string(),
                 None => node.arg(1).to_string(),
             }),
@@ -669,6 +685,56 @@ pub fn defaults(nodes: &[Node], values: &mut HashMap<String, String>) {
         }
         defaults(&node.children, values);
     }
+}
+
+pub const LIVE: [&str; 4] = ["time", "today", "score", "questions"];
+
+pub fn live(nodes: &[Node], values: &mut HashMap<String, String>) {
+    fn count(nodes: &[Node], values: &HashMap<String, String>, found: &mut (usize, usize)) {
+        for node in nodes {
+            if let Some(right) = node.right.as_deref().filter(|_| node.kind == Kind::Choose) {
+                found.1 += 1;
+                found.0 += usize::from(values.get(&node.id).is_some_and(|picked| same(picked, right)));
+            }
+            count(&node.children, values, found);
+        }
+    }
+    let mut found = (0, 0);
+    count(nodes, values, &mut found);
+    let now = chrono::Local::now();
+    for (name, value) in LIVE.into_iter().zip([
+        now.format("%H:%M").to_string(),
+        now.format("%A, %-d %B").to_string(),
+        found.0.to_string(),
+        found.1.to_string(),
+    ]) {
+        values.entry(name.to_string()).or_insert(value);
+    }
+}
+
+pub fn same(a: &str, b: &str) -> bool {
+    a.trim().eq_ignore_ascii_case(b.trim())
+}
+
+pub fn grouped(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 4);
+    let mut rest = text;
+    while let Some(start) = rest.find(|c: char| c.is_ascii_digit()) {
+        let (before, digits) = rest.split_at(start);
+        out.push_str(before);
+        let end = digits.find(|c: char| !c.is_ascii_digit()).unwrap_or(digits.len());
+        let (whole, after) = digits.split_at(end);
+        let decimal = out.ends_with('.') || out.ends_with(',');
+        for (at, digit) in whole.chars().enumerate() {
+            if at > 0 && !decimal && whole.len() > 3 && (whole.len() - at) % 3 == 0 {
+                out.push(',');
+            }
+            out.push(digit);
+        }
+        rest = after;
+    }
+    out.push_str(rest);
+    out
 }
 
 pub const MOST_REPEATS: usize = 24;
@@ -1109,6 +1175,23 @@ fn audit(nodes: &[Node], seen: &mut Audit) {
                     "slider \"{label}\" needs a minimum and a maximum number: slider id \"Label\" min max start"
                 ));
             }
+            Kind::Choose
+                if node
+                    .right
+                    .as_ref()
+                    .is_some_and(|right| !node.args.iter().skip(1).any(|option| same(option, right))) =>
+            {
+                seen.found
+                    .push(format!("the right answer of \"{label}\" is not one of its options"));
+            }
+            Kind::Timer if crate::timers::span(node.arg(1)).is_none() => {
+                seen.found
+                    .push(format!("timer \"{label}\" needs a length such as 5m after its name"));
+            }
+            Kind::Countdown if moment(node.arg(1)).is_none() => {
+                seen.found
+                    .push(format!("countdown \"{label}\" needs a date such as 2027-01-31"));
+            }
             Kind::Chart | Kind::Share | Kind::Line | Kind::Table if node.lines.is_empty() => {
                 seen.found
                     .push(format!("\"{label}\" has no rows indented under it"));
@@ -1126,6 +1209,16 @@ fn audit(nodes: &[Node], seen: &mut Audit) {
         }
         audit(&node.children, seen);
     }
+}
+
+pub fn moment(text: &str) -> Option<chrono::DateTime<chrono::Local>> {
+    use chrono::{NaiveDate, NaiveDateTime, TimeZone};
+    let text = text.trim().replace('T', " ");
+    let at = NaiveDateTime::parse_from_str(&text, "%Y-%m-%d %H:%M")
+        .or_else(|_| NaiveDateTime::parse_from_str(&text, "%Y-%m-%d %H:%M:%S"))
+        .ok()
+        .or_else(|| NaiveDate::parse_from_str(&text, "%Y-%m-%d").ok()?.and_hms_opt(0, 0, 0))?;
+    chrono::Local.from_local_datetime(&at).earliest()
 }
 
 fn holds_control(nodes: &[Node]) -> bool {
@@ -1161,7 +1254,7 @@ pub fn problems(body: &str) -> Vec<String> {
             ));
         }
         for name in &seen.used {
-            if !seen.declared.contains(name) {
+            if !seen.declared.contains(name) && !LIVE.contains(&name.as_str()) {
                 seen.found.push(format!(
                     "{{{name}}} is used but no slider, input, toggle, choose or set creates it"
                 ));

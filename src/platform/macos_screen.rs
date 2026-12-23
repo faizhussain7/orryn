@@ -3,6 +3,9 @@ use std::path::PathBuf;
 use std::ptr::{NonNull, null, null_mut};
 use std::time::{Duration, Instant};
 
+use objc2::rc::Retained;
+use objc2::runtime::AnyObject;
+use objc2::{class, msg_send};
 use objc2_app_kit::{NSApplicationActivationPolicy, NSRunningApplication, NSWorkspace};
 use objc2_core_foundation::{
     CFArray, CFBoolean, CFNumber, CFRetained, CFString, CFType, CGPoint, CGSize,
@@ -48,6 +51,46 @@ unsafe extern "C" {
     ) -> *mut CFType;
     fn CGEventSetFlags(event: *const CFType, flags: u64);
     fn CGEventPost(tap: u32, event: *const CFType);
+}
+
+pub fn media_key(action: &str) -> bool {
+    const SYSTEM: usize = 14;
+    const HELD: usize = 0xa00;
+    let key: isize = match action {
+        "play" | "pause" => 16,
+        "next" => 17,
+        "back" => 18,
+        _ => return false,
+    };
+    if !super::macos::controls(false) {
+        return false;
+    }
+    [(0xa, HELD), (0xb, 0xb00)].into_iter().all(|(state, flags)| {
+        let data = (key << 16) | (state << 8);
+        let event: Option<Retained<AnyObject>> = unsafe {
+            msg_send![
+                class!(NSEvent),
+                otherEventWithType: SYSTEM,
+                location: CGPoint { x: 0.0, y: 0.0 },
+                modifierFlags: flags,
+                timestamp: 0.0f64,
+                windowNumber: 0isize,
+                context: null::<AnyObject>(),
+                subtype: 8i16,
+                data1: data,
+                data2: -1isize
+            ]
+        };
+        let Some(event) = event else {
+            return false;
+        };
+        let raw: *const c_void = unsafe { msg_send![&*event, CGEvent] };
+        if raw.is_null() {
+            return false;
+        }
+        unsafe { CGEventPost(0, raw.cast()) };
+        true
+    })
 }
 
 #[derive(Clone)]
@@ -555,6 +598,14 @@ fn write(text: &str) {
             post(event, 0);
         }
     }
+}
+
+pub fn insert(text: &str) -> bool {
+    let allowed = super::macos::controls(true);
+    if allowed {
+        write(text);
+    }
+    allowed
 }
 
 fn click(place: Place) {

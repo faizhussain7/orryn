@@ -2,6 +2,7 @@ mod browse;
 mod cards;
 mod chat;
 mod desktop;
+mod home;
 mod icons;
 mod logo;
 mod memory;
@@ -9,6 +10,8 @@ mod models;
 mod motion;
 mod pages;
 mod palette;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub mod panel;
 mod scenes;
 mod settings;
 mod surface;
@@ -48,8 +51,8 @@ pub use voice::SUMMON;
 pub const TITLE_BAR: f32 = 40.0;
 
 const MOBILE: bool = cfg!(any(target_os = "android", target_os = "ios"));
-/// How the hold to talk keys are written on this system.
 const TALK_KEYS: &str = if cfg!(target_os = "macos") { "⌥ ⇧ Space" } else { "Alt Shift Space" };
+const DICTATE_KEYS: &str = if cfg!(target_os = "macos") { "⌥ ⇧ D" } else { "Alt Shift D" };
 const TOAST: Duration = Duration::from_millis(1900);
 const SPLASH: Duration = Duration::from_millis(1200);
 const SIDEBAR_W: f32 = 244.0;
@@ -115,6 +118,7 @@ pub enum Sheet {
     Switcher,
     Filters,
     Pages,
+    Translate,
     Model(Box<ModelInfo>),
     DeleteModel(Box<ModelInfo>),
 }
@@ -152,6 +156,8 @@ pub struct App {
     pub viewer: Option<viewer::Viewer>,
     pub pages: pages::Pages,
     pub voice: crate::voice::Voice,
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    pub panel: Mutex<Option<panel::Shown>>,
     pub browser: browse::Browser,
     pub meter: crate::meter::Meter,
     system_dark: AtomicBool,
@@ -159,6 +165,18 @@ pub struct App {
     tool_cache: Mutex<HashMap<String, bool>>,
     pub checked: HashSet<String>,
     pub picks: HashMap<String, usize>,
+    pub timers: crate::timers::Timers,
+    pub setting: Option<settings::Page>,
+    pub setting_search: TextEdit,
+    pub unfolded: Option<&'static str>,
+    pub turned: f32,
+    pub split: AtomicBool,
+    pub coffee: u32,
+    pub draft: Option<settings::Draft>,
+    #[cfg(target_os = "android")]
+    pub standing: crate::platform::assist::Standing,
+    #[cfg(target_os = "android")]
+    stood: Option<Instant>,
     pub values: HashMap<String, String>,
     pub fields: HashMap<String, TextEdit>,
     blank: TextEdit,
@@ -211,6 +229,8 @@ impl App {
             viewer: None,
             pages: pages::Pages::default(),
             voice: Default::default(),
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            panel: Mutex::default(),
             browser: browse::Browser::default(),
             meter: Default::default(),
             system_dark: AtomicBool::new(true),
@@ -218,6 +238,18 @@ impl App {
             tool_cache: Mutex::default(),
             checked: HashSet::new(),
             picks: HashMap::new(),
+            timers: crate::timers::Timers::default(),
+            setting: None,
+            setting_search: TextEdit::new(""),
+            unfolded: None,
+            turned: 0.0,
+            split: AtomicBool::new(false),
+            coffee: crate::support::AMOUNTS[1],
+            draft: None,
+            #[cfg(target_os = "android")]
+            standing: Default::default(),
+            #[cfg(target_os = "android")]
+            stood: None,
             values: HashMap::new(),
             fields: HashMap::new(),
             blank: TextEdit::new(""),
@@ -331,6 +363,10 @@ impl App {
             1.0
         };
         self.tab = tab;
+        self.setting = None;
+        self.setting_search.clear();
+        self.unfolded = None;
+        self.turned = 0.0;
         self.sheet = None;
         tx.blur();
         match tab {
@@ -353,6 +389,17 @@ impl App {
             }
             _ => {}
         }
+    }
+
+    #[cfg(target_os = "android")]
+    fn stand(&mut self) -> bool {
+        let fresh = self.stood.is_some_and(|at| at.elapsed() < Duration::from_secs(2));
+        if fresh || !home::standing(self) {
+            return false;
+        }
+        self.stood = Some(Instant::now());
+        let now = crate::platform::assist::standing();
+        std::mem::replace(&mut self.standing, now) != now
     }
 
     pub fn tools_built_in(&self) -> bool {
@@ -468,6 +515,8 @@ impl App {
     }
 
     pub fn send(&mut self, prompt: String, tx: &mut Tx) {
+        let routine = crate::routines::called(&self.state.read().settings.routines, &prompt).map(|one| one.ask.clone());
+        let prompt = routine.unwrap_or(prompt);
         if !self.state.read().settings.web_search {
             if crate::web::wants_image(&prompt) {
                 self.say("Turn on Web search in Settings to see pictures", tx);
@@ -499,6 +548,7 @@ impl App {
     pub fn new_chat(&mut self, tx: &mut Tx) {
         browse::close();
         self.follow.stop();
+        self.voice.reply = None;
         self.chat.new_session(&self.state);
         self.checked.clear();
         self.picks.clear();
@@ -742,6 +792,26 @@ impl App {
         );
     }
 
+    pub fn spoken_timers(&self) -> Vec<crate::timers::Timer> {
+        let mine = |timer: &&crate::timers::Timer| timer.id.starts_with(voice::SPOKEN);
+        self.timers.all.iter().filter(mine).cloned().collect()
+    }
+
+    fn ring_timers(&mut self, tx: &mut Tx) -> bool {
+        let now = crate::timers::now();
+        let done = self.timers.due(now);
+        for timer in &done {
+            crate::notify::alert("Time is up", &timer.name);
+            tx.haptic(Haptic::Notify(rune::HapticOutcome::Success));
+            self.say(format!("Time is up: {}", timer.name), tx);
+        }
+        let next = self.timers.wake(now);
+        if let Some(next) = next {
+            tx.wake_after(next);
+        }
+        next.is_some() || !done.is_empty()
+    }
+
     fn poll(&mut self, tx: &mut Tx) -> bool {
         if !self.settled && !self.frozen {
             self.settled = true;
@@ -770,8 +840,21 @@ impl App {
         if self.chat.pending() {
             tx.wake_after(Duration::from_millis(100));
         }
+        #[cfg(target_os = "android")]
+        if let Some(wanted) = crate::helper::wanted(|| self.wake()) {
+            self.sheet = None;
+            if !wanted.chat.is_empty() && wanted.chat != self.chat.session_id {
+                self.chat.open_session(&wanted.chat, &self.state);
+            }
+            self.go(Tab::Chat, tx);
+            tx.scroll_to_bottom("transcript");
+            if wanted.talk {
+                self.voice_talk(tx);
+            }
+        }
         let streaming = self.chat.pending();
-        let mut changed = self.chat.sync(&self.state);
+        let mut changed = self.chat.catch_up(&self.state);
+        changed |= self.chat.sync(&self.state);
         changed |= self.math.changed();
         changed |= self.drive_voice(tx);
         if streaming && !self.chat.pending() {
@@ -779,6 +862,7 @@ impl App {
             self.suggest_follow_ups();
         }
         changed |= self.follow.changed();
+        changed |= self.ring_timers(tx);
         changed |= self.sync_pages(tx);
         changed |= !self.frozen && self.browser.sync(tx);
         if !self.frozen && self.tab == Tab::Chat && self.state.read().settings.show_usage {
@@ -865,12 +949,20 @@ impl App {
             if let Some(permissions) = notice.permissions {
                 self.permissions = permissions;
             }
+            #[cfg(target_os = "android")]
+            {
+                self.stood = None;
+            }
             if !notice.message.is_empty() {
                 self.say(notice.message, tx);
             }
             changed = true;
         }
 
+        #[cfg(target_os = "android")]
+        {
+            changed |= self.stand();
+        }
         if self
             .toast
             .as_ref()
@@ -893,7 +985,7 @@ impl App {
     fn key(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
         match event.key {
             Key::Escape if self.voice.open => {
-                self.close_voice();
+                self.close_voice(tx);
                 true
             }
             Key::Escape => {
@@ -902,6 +994,8 @@ impl App {
                     || self.chat_menu.take().is_some()
                     || self.sheet.take().is_some()
                 {
+                    true
+                } else if self.tab == Tab::Settings && self.close_setting() {
                     true
                 } else if self.tab != Tab::Chat {
                     self.go(Tab::Chat, tx);
@@ -989,6 +1083,12 @@ fn view(app: &App, cx: &mut Cx<App>) -> El {
     app.sync_bars();
     let pal = app.pal();
     let kit = pal.kit();
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    if app.frozen && app.voice.floating {
+        let look = app.sight().look();
+        let card = panel::card(&look, &app.voice.levels, &app.spoken_timers(), &app.composer, app.voice.typing, &pal, &kit, true);
+        return col().w_full().h_full().fill(pal.border).items_center().pt(24.0).child(card);
+    }
     let (width, full_height) = cx.window_size();
     let chrome = cx.chrome_insets();
     let bar = chrome.height;
@@ -1615,6 +1715,9 @@ fn top_bar(app: &App, pal: &Pal) -> El {
         .gap(4.0)
         .center_y()
         .shrink();
+    if let Some(page) = settings::bar(app, pal) {
+        return bar.px(4.0).child(page);
+    }
     let chat = app.tab == Tab::Chat;
     bar = bar.child(display(
         if chat { "Orryn" } else { app.tab.title() },
@@ -1728,6 +1831,7 @@ fn sheets(
         ),
         Sheet::History => ("history", "Chats".into(), chat::history(app, pal, kit)),
         Sheet::Pages => ("pages", "Saved pages".into(), pages::library(app, pal)),
+        Sheet::Translate => ("translate", "Live translation".into(), home::translate(app, pal)),
         Sheet::Switcher => (
             "switcher",
             "Choose a model".into(),

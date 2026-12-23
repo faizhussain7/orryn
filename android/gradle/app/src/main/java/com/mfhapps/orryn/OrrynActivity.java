@@ -11,12 +11,14 @@ public final class OrrynActivity extends RuneActivity {
         OrrynBridge.setActivity(this);
         super.onCreate(savedInstanceState);
         OrrynUpdates.read(getIntent());
+        OrrynAssist.read(getIntent());
     }
 
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         OrrynUpdates.read(intent);
+        OrrynAssist.read(intent);
     }
 
     static boolean visible;

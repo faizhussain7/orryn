@@ -2,6 +2,7 @@ use rune::{El, Key, KeyEvent, Tx, col, row};
 use rune_kit::{Kit, TextInput};
 
 use super::theme::{Pal, label};
+use super::settings::Page;
 use super::{App, Sheet, Tab, downloaded};
 use crate::models::ModelId;
 
@@ -11,7 +12,9 @@ const SHOWN: usize = 8;
 enum Command {
     NewChat,
     Talk,
+    Translate,
     Go(Tab),
+    Setting(Page),
     History,
     SavedPages,
     ToggleTheme,
@@ -36,6 +39,7 @@ fn entries(app: &App) -> Vec<Entry> {
     let mut all = vec![
         entry("New chat", "Action", Command::NewChat),
         entry("Talk with Orryn", "Action", Command::Talk),
+        entry("Live translation", "Action", Command::Translate),
         entry("Chat history", "Action", Command::History),
         entry("Saved pages", "Action", Command::SavedPages),
         entry("Copy this chat as Markdown", "Action", Command::CopyChat),
@@ -50,6 +54,10 @@ fn entries(app: &App) -> Vec<Entry> {
         Tab::ALL
             .into_iter()
             .map(|tab| entry(tab.title(), "Go to", Command::Go(tab))),
+    );
+    all.extend(
+        [Page::Routines, Page::Activity, Page::Voice]
+            .map(|page| entry(page.title(), "Go to", Command::Setting(page))),
     );
     all.extend(
         downloaded(app)
@@ -84,7 +92,9 @@ fn run(app: &mut App, command: Command, tx: &mut Tx) {
     match command {
         Command::NewChat => app.new_chat(tx),
         Command::Talk => app.voice_talk(tx),
+        Command::Translate => app.sheet = Some(Sheet::Translate),
         Command::Go(tab) => app.go(tab, tx),
+        Command::Setting(page) => app.open_setting(page, tx),
         Command::History => app.sheet = Some(Sheet::History),
         Command::SavedPages => app.sheet = Some(Sheet::Pages),
         Command::CopyChat => {

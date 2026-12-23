@@ -129,6 +129,43 @@ pub fn clipboard() -> Result<String, String> {
         .map_err(|e| e.to_string())
 }
 
+pub fn volume(action: &str, level: usize) -> bool {
+    use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
+    use windows::Win32::Media::Audio::{IMMDeviceEnumerator, MMDeviceEnumerator, eConsole, eRender};
+    use windows::Win32::System::Com::{
+        CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
+    };
+    let change = || -> Outcome<()> {
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            let all: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+            let device = all.GetDefaultAudioEndpoint(eRender, eConsole)?;
+            let sound: IAudioEndpointVolume = device.Activate(CLSCTX_ALL, None)?;
+            let none = std::ptr::null();
+            let now = sound.GetMasterVolumeLevelScalar()?;
+            match action {
+                "mute" => return sound.SetMute(true, none),
+                "unmute" => return sound.SetMute(false, none),
+                _ => {}
+            }
+            let next = match action {
+                "up" => now + 0.12,
+                "down" => now - 0.12,
+                _ => level as f32 / 100.0,
+            };
+            if action != "down" {
+                sound.SetMute(false, none)?;
+            }
+            sound.SetMasterVolumeLevelScalar(next.clamp(0.0, 1.0), none)
+        }
+    };
+    change().is_ok()
+}
+
+pub fn media(action: &str) -> bool {
+    super::windows_screen::media_key(action)
+}
+
 pub fn open_app(name: &str) -> bool {
     const FIND: &str = r#"$n=[WildcardPattern]::Escape($env:ORRYN_APP)
 $a=Get-StartApps | Where-Object { $_.Name -like "*$n*" -and $_.Name -notlike "*uninstall*" } | Sort-Object { $_.Name.Length } | Select-Object -First 1

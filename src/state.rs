@@ -58,20 +58,22 @@ pub struct AppSettings {
     pub slim_sidebar: bool,
     #[serde(default)]
     pub keep_logins: bool,
-    /// Which downloaded models passed the short tool check.
     #[serde(default)]
     pub tool_ratings: HashMap<ModelId, bool>,
-    /// Listens for "Hey Orryn" while the app is open.
     #[serde(default)]
     pub hey_orryn: bool,
-    /// Says calendar events aloud shortly before they start.
     #[serde(default)]
     pub voice_reminders: bool,
     #[serde(default)]
     pub voice_number: u8,
-    /// Spoken Hindi and Urdu sound alike, so the person says which one Orryn answers in.
     #[serde(default)]
     pub speak_urdu: bool,
+    #[serde(default)]
+    pub languages: Vec<String>,
+    #[serde(default)]
+    pub routines: Vec<crate::routines::Routine>,
+    #[serde(default)]
+    pub set_up: bool,
 }
 
 fn two() -> usize {
@@ -117,6 +119,9 @@ impl Default for AppSettings {
             voice_reminders: false,
             voice_number: 0,
             speak_urdu: false,
+            languages: Vec::new(),
+            routines: Vec::new(),
+            set_up: false,
         }
     }
 }
@@ -154,7 +159,7 @@ pub struct MemoryItem {
     pub created_at: i64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SavedMessage {
     pub id: u64,
     pub user: bool,
@@ -178,7 +183,7 @@ pub struct SavedMessage {
     pub heard: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ChatSession {
     pub id: String,
     pub title: String,
@@ -189,6 +194,12 @@ pub struct ChatSession {
     pub updated_at: i64,
     #[serde(default)]
     pub messages: Vec<SavedMessage>,
+}
+
+impl ChatSession {
+    pub fn newest(&self) -> u64 {
+        self.messages.iter().map(|message| message.id).max().unwrap_or(0)
+    }
 }
 
 pub struct OrrynState {

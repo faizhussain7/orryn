@@ -452,6 +452,19 @@ fn key(code: VIRTUAL_KEY) {
     ]);
 }
 
+pub fn media_key(action: &str) -> bool {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        VK_MEDIA_NEXT_TRACK, VK_MEDIA_PLAY_PAUSE, VK_MEDIA_PREV_TRACK,
+    };
+    key(match action {
+        "play" | "pause" => VK_MEDIA_PLAY_PAUSE,
+        "next" => VK_MEDIA_NEXT_TRACK,
+        "back" => VK_MEDIA_PREV_TRACK,
+        _ => return false,
+    });
+    true
+}
+
 fn write(text: &str) {
     for unit in text.encode_utf16() {
         send(&[
@@ -459,6 +472,11 @@ fn write(text: &str) {
             stroke(VIRTUAL_KEY(0), unit, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP),
         ]);
     }
+}
+
+pub fn insert(text: &str) -> bool {
+    write(text);
+    true
 }
 
 fn click(place: RECT) {

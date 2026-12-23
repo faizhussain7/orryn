@@ -32,10 +32,18 @@ impl Run {
         self.finish()
     }
 
-    /// Something said aloud, with the facts that were read during the pause.
     pub fn hear(&mut self, prompt: &str, facts: Option<&str>) -> &str {
-        let facts = facts.map(str::to_string);
-        assert!(self.chat.send_spoken(prompt, facts, &self.state, Arc::new(|| {})).is_some());
+        self.hear_in(prompt, facts, "en", false)
+    }
+
+    pub fn hear_in(&mut self, prompt: &str, facts: Option<&str>, language: &str, unsure: bool) -> &str {
+        let spoken = crate::agent::Spoken {
+            facts: facts.unwrap_or_default().to_string(),
+            language: language.to_string(),
+            unsure,
+            ..Default::default()
+        };
+        assert!(self.chat.send_spoken(prompt, spoken, &self.state, Arc::new(|| {})).is_some());
         self.finish()
     }
 

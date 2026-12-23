@@ -95,6 +95,54 @@ pub mod designs {
     }
 }
 
+#[cfg(target_os = "android")]
+pub mod assist {
+    use super::*;
+
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize)]
+    pub struct Standing {
+        pub chosen: bool,
+        pub listening: bool,
+        pub tile: bool,
+    }
+
+    pub fn seen() -> Option<(String, String, String)> {
+        call::<Option<(String, String, String)>>("assistSeen", json!({})).ok().flatten()
+    }
+
+    pub fn show(look: Value) {
+        let _ = call::<bool>("assistShow", look);
+    }
+
+    pub fn hide() {
+        let _ = call::<bool>("assistHide", json!({}));
+    }
+
+    pub fn open_app(chat: &str, talk: bool) {
+        let _ = call::<bool>("assistApp", json!({ "chat": chat, "talk": talk }));
+    }
+
+    pub fn standing() -> Standing {
+        call("assistStanding", json!({})).unwrap_or_default()
+    }
+
+    pub fn choose() -> bool {
+        call("assistChoose", json!({})).unwrap_or(false)
+    }
+
+    pub fn tile() -> bool {
+        call("assistTile", json!({})).unwrap_or(false)
+    }
+
+    pub fn listen(on: bool) -> bool {
+        call("assistListen", json!({ "on": on })).unwrap_or(false)
+    }
+
+    pub fn dictated(id: u64, kind: &str, text: &str) {
+        let _ = call::<bool>("dictated", json!({ "id": id, "kind": kind, "text": text }));
+    }
+}
+
 pub mod screens {
     use super::*;
     use crate::screen::{App, Screen};
@@ -218,6 +266,23 @@ pub mod intents {
 
     pub fn share_text(text: &str, subject: Option<&str>) -> Result<(), String> {
         call::<bool>("shareText", json!({ "text": text, "subject": subject })).map(|_| ())
+    }
+
+    pub fn media(action: &str) -> bool {
+        call("media", json!({ "action": action })).unwrap_or(false)
+    }
+
+    pub fn volume(action: &str, level: u8) -> bool {
+        call("volume", json!({ "action": action, "level": level })).unwrap_or(false)
+    }
+
+    pub fn insert(text: &str) -> bool {
+        call("insert", json!({ "text": text })).unwrap_or(false)
+    }
+
+    #[cfg(target_os = "android")]
+    pub fn timer(seconds: u64, name: &str) -> bool {
+        call("timer", json!({ "seconds": seconds, "name": name })).unwrap_or(false)
     }
 
     pub fn open_app(name: &str) -> bool {

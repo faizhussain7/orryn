@@ -1,5 +1,6 @@
 pub mod access;
 pub mod agent;
+pub mod assistant;
 pub mod background;
 mod browse;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -10,6 +11,8 @@ pub mod device;
 mod documents;
 pub mod files;
 pub mod genui;
+#[cfg(target_os = "android")]
+pub mod helper;
 pub mod legacy;
 pub mod library;
 pub mod llm;
@@ -23,8 +26,10 @@ pub mod pagelib;
 pub mod paths;
 pub mod picture;
 pub mod platform;
+pub mod qr;
 pub mod reader;
 pub mod reasoning;
+pub mod routines;
 pub mod screen;
 pub mod state;
 pub mod storage;
@@ -34,6 +39,7 @@ pub mod surface;
 #[cfg(test)]
 mod testutil;
 pub mod thinking;
+pub mod timers;
 pub mod tools;
 pub mod ui;
 pub mod update;

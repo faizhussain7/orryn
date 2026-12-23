@@ -1,6 +1,3 @@
-//! The voice files. They are only downloaded after the user turns voice on, and every file is
-//! checked against a known fingerprint before it is unpacked.
-
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -92,7 +89,6 @@ pub fn ready() -> bool {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Setup {
     Missing,
-    /// How much is here, from 0 to 1.
     Getting(f32),
     Ready,
     Failed(String),

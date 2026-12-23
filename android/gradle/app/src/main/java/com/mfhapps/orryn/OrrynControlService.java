@@ -144,6 +144,18 @@ public final class OrrynControlService extends AccessibilityService {
         return service.read();
     }
 
+    static synchronized boolean insert(String text) {
+        AccessibilityNodeInfo node = get().findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
+        if (node == null || !node.isEditable() || node.isPassword()) {
+            return false;
+        }
+        CharSequence before = node.isShowingHintText() ? null : node.getText();
+        String start = before == null || before.length() == 0 ? "" : before + " ";
+        Bundle value = new Bundle();
+        value.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, start + text);
+        return node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, value);
+    }
+
     static synchronized JSONObject press(String app, String key) throws JSONException {
         OrrynControlService service = get();
         service.ensure(app);

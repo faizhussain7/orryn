@@ -1,4 +1,4 @@
-use rune::{AnimPlayback, El, Icon, Transition, el, icon};
+use rune::{AnimPlayback, Color, El, Icon, Transition, el, icon};
 
 use super::theme::Pal;
 
@@ -96,4 +96,31 @@ pub fn drawn(pal: &Pal, key: &str, size: f32) -> El {
             .icon_playback(AnimPlayback::play().once().snap_on_reduced_motion(true))
             .color(pal.accent),
     )
+}
+
+const RUNE: [(f32, [&str; 11]); 4] = [
+    (0.0, ["###....", "####...", "##.##..", "##..##.", "##..##.", "##.##..", "####...", "##.##..", "##..##.", "##...##", "##...##"]),
+    (8.0, ["##...##", "##...##", "##...##", "##...##", "##...##", "##...##", "##...##", "##...##", "##...##", "#######", ".#####."]),
+    (16.0, ["###...##", "####..##", "####..##", "####..##", "##.##.##", "##.##.##", "##.##.##", "##..####", "##..####", "##..####", "##...###"]),
+    (25.0, ["######", "######", "##....", "##....", "#####.", "#####.", "##....", "##....", "##....", "######", "######"]),
+];
+
+pub fn rune_word(cell: f32, first: Color, rest: Color) -> El {
+    let mut word = el().role("img").label("Rune").size(31.0 * cell, 11.0 * cell).shrink();
+    for (letter, (left, rows)) in RUNE.iter().enumerate() {
+        let color = if letter == 0 { first } else { rest };
+        for (y, cells) in rows.iter().enumerate() {
+            let mut x = 0;
+            while let Some(start) = cells[x..].find('#').map(|at| at + x) {
+                let end = cells[start..].find('.').map_or(cells.len(), |at| at + start);
+                word = word.child(
+                    el().absolute((left + start as f32) * cell, y as f32 * cell)
+                        .size((end - start) as f32 * cell, cell)
+                        .fill(color),
+                );
+                x = end;
+            }
+        }
+    }
+    word
 }

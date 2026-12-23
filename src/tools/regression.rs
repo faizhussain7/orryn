@@ -162,7 +162,6 @@ fn the_opening_prompt_stays_small() {
         .iter()
         .map(|tool| tool["function"].to_string().len())
         .sum();
-    // About four letters a token, so this keeps a whole opening near 2,000 tokens.
     assert!(guide.len() + tools < 9_000, "guide {} and tools {tools} letters", guide.len());
 }
 

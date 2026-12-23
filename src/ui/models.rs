@@ -373,7 +373,6 @@ fn card(app: &App, pal: &Pal, model: &ModelInfo, width: f32) -> El {
     let foot = if status == ModelStatus::Downloading {
         action
     } else if popularity.is_empty() {
-        // One row is enough when there is nothing else to say.
         return card.child(
             row()
                 .w_full()

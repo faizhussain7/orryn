@@ -19,7 +19,7 @@
 
 <p align="center">
   <a href="https://github.com/faizhussain7/orryn/releases/latest"><b>Download</b></a> &nbsp;|&nbsp;
-  <a href="#new-in-150">What's new</a> &nbsp;|&nbsp;
+  <a href="#new-in-400">What's new</a> &nbsp;|&nbsp;
   <a href="#private-by-design">Privacy</a> &nbsp;|&nbsp;
   <a href="#how-it-compares">Compare</a> &nbsp;|&nbsp;
   <a href="#get-started">Build it</a>
@@ -46,11 +46,31 @@
   Same film, other soundtracks: <a href="docs/media/orryn-launch-close-up.mp4">Close Up</a> or <a href="docs/media/orryn-launch-skyline.mp4">Skyline</a>
 </p>
 
-## New in 3.0.0
+## New in 4.0.0
 
-**Talk with Orryn.** Tap the microphone, speak in your own language and hear the answer. Hearing and speaking happen on your device, after one download of about 433 MB. You can talk over it, and actions still wait for your tap. Voice is an early version and has not been tested on real phones or Windows PCs yet.
+**Orryn is now an assistant you can call from anywhere, not only an app you open.**
 
-**Tools that fit the model.** Orryn reads how each model you download expects to call tools, and checks how well it does. [Full release notes](docs/releases/3.0.0.md)
+<table>
+  <tr>
+    <td width="50%" valign="top"><img src="docs/media/panel.png" alt="The floating Orryn panel on a computer, with an answer and buttons to insert, open or copy it"></td>
+    <td width="50%" valign="top"><img src="docs/media/assistant.png" alt="The Orryn panel at the bottom of an Android phone, over another app"></td>
+  </tr>
+  <tr>
+    <td valign="top"><b>Over any window on Mac and Windows.</b> Hold <kbd>Option</kbd>/<kbd>Alt</kbd> <kbd>Shift</kbd> <kbd>Space</kbd>, speak and let go. A small panel shows what Orryn heard and answers without bringing the app forward.</td>
+    <td valign="top"><b>Your phone's assistant on Android.</b> Choose Orryn once, then hold the power button or swipe from a corner. There is a quick settings button too, and "Hey Orryn" can listen outside the app if you turn it on.</td>
+  </tr>
+</table>
+
+- **It works out which language you speak.** Speak any of 36 languages and Orryn answers in the same one. You can also name the languages you use, which makes it more exact.
+- **Ask about what is on your screen.** "What is on this screen?" or "Reply that I will be late". Orryn reads the text of the app in front, and **Insert** puts the reply into the box you were typing in.
+- **Dictate into any app.** Hold <kbd>Option</kbd>/<kbd>Alt</kbd> <kbd>Shift</kbd> <kbd>D</kbd> on a computer. On Android, Orryn can also be the voice input for apps that ask for one.
+- **Live translation.** Pick two languages and talk. Each side is said in the other language by the model you downloaded.
+- **Routines.** Give a request a short name such as "Good morning", then say it, type it, or let it start at a set time while Orryn is running.
+- **Quick commands without the model**: timers, volume, music, time, battery and opening apps.
+- **Replies you can use**: quizzes that keep score, timers that ring, cards to flip through, charts and sliders.
+- **A new Home, an Activity page** that lists what Orryn did and can undo saved files, and **Settings** sorted into short pages with a search.
+
+Voice needs one download of about 433 MB, and hearing, speaking and translating happen on your device. From a locked phone Orryn does not use your memories or device tools. [Full release notes](docs/releases/4.0.0.md)
 
 ## New in 1.5.0
 
@@ -183,6 +203,8 @@ One interface adapts to portrait, landscape and desktop windows, in dark or ligh
 
 | Shortcut | |
 |---|---|
+| <kbd>Option/Alt</kbd> <kbd>Shift</kbd> <kbd>Space</kbd> | Hold to talk from any app |
+| <kbd>Option/Alt</kbd> <kbd>Shift</kbd> <kbd>D</kbd> | Hold to dictate into any app |
 | <kbd>Cmd/Ctrl</kbd> <kbd>Shift</kbd> <kbd>Space</kbd> | Bring Orryn forward |
 | <kbd>Cmd/Ctrl</kbd> <kbd>K</kbd> | Command palette |
 | <kbd>Cmd/Ctrl</kbd> <kbd>B</kbd> | Fold the sidebar |
@@ -193,6 +215,7 @@ One interface adapts to portrait, landscape and desktop windows, in dark or ligh
 <summary><b>Chat and models</b></summary>
 
 - **Offline chat** through llama.cpp once a model is downloaded.
+- **Tools that fit the model.** Orryn reads how each model you download expects to call tools, and checks how well it does.
 - **Context that follows the model**, growing with the chat up to what the model supports and the device's memory can hold.
 - **Thinking on Auto**, so reasoning models think about hard questions and answer simple ones straight away. It can also be always on, off or limited in length.
 - **Live usage in the message box**: how full the context is, with CPU and, where the system reports it, GPU.
@@ -210,6 +233,17 @@ One interface adapts to portrait, landscape and desktop windows, in dark or ligh
 - **The terminal**: for anything else, the model can use zsh on macOS, PowerShell on Windows or the Android shell, step by step. It reads each result, corrects its mistakes and carries on until the task is done.
 - **Plans and undo**: for bigger tasks the model can show its plan as a live checklist. Files it saves have an **Undo** button, which puts the old version back unless the file was changed since.
 - **You set the pace**: the mode button in the message box switches between **Ask first**, **Auto edits** (saves new files by itself) and **Auto run** (runs commands and uses apps by itself). Commands that only look always run. Auto run still asks before commands known to delete, stop or send things, before buttons that look like they send, buy or delete, and before running scripts once the reply has read a file or a web page. **Full auto**, chosen in Settings, does not ask, except before wiping a disk or a main folder. A web page could then trick the model into doing something you did not want, so use it only for work you trust. **Allow all in this reply** gives the same freedom to one reply.
+</details>
+
+<details>
+<summary><b>Talking</b></summary>
+
+- **Talk over it.** Start speaking while Orryn answers and it stops and listens. A short "yes" or a cough only makes it quieter for a moment.
+- **Your words appear as you speak**, and the answer starts from the first finished sentence.
+- **Its own voice for 31 languages**, with your device's voices for others. If there is none, the answer is shown on the screen.
+- **"Hey Orryn"** and spoken calendar reminders are off until you turn them on. On Android a notification shows while Orryn listens outside the app and can turn it off.
+- **Approvals still wait for a tap.** Speaking never approves anything.
+- **Screens stay private.** Orryn looks at the app in front only when you ask about it, skips password fields, and refuses password, banking and payment apps it knows.
 </details>
 
 <details>
@@ -299,25 +333,32 @@ cargo test --no-default-features
 - Reply speed and quality depend on the model you pick and the device it runs on.
 - Android needs version 12 or later, and running a model needs a processor with dot-product instructions.
 - In the macOS browser, pages cannot show their own pop-up messages.
-- The Windows build compiles but has not been tried on a Windows PC yet.
+- Voice is an early version. It was tested with generated speech and added noise, not with many real people, rooms or microphones. It needs about 630 MB of free memory while listening.
+- Routines with a set time start only while Orryn is running, and on Android only while it is open.
+- The Windows build is opened on a build server before each release, but has not been tried on an everyday Windows PC yet.
 
 ## Bugs and issues
 
-In the app, open **Settings > Bugs and issues**. It starts a GitHub report with your version and device filled in, or an email to the developer. You can also [open an issue here](https://github.com/faizhussain7/orryn/issues/new/choose) or write to [mfaizhussain7@gmail.com](mailto:mfaizhussain7@gmail.com).
+In the app, open **Settings > Help**. It starts a GitHub report with your version and device filled in, or an email to the developer. You can also [open an issue here](https://github.com/faizhussain7/orryn/issues/new/choose) or write to [mfaizhussain7@gmail.com](mailto:mfaizhussain7@gmail.com).
 
 Issues are public, so leave out private chats and personal details. Report security problems as described in [SECURITY.md](SECURITY.md).
 
 ## Buy me a coffee
 
-Orryn is free. If it helps you, you can support it:
+Orryn is free. If it helps you, you can support it. Scan a card with your phone, or use the details under it.
 
-| | |
-|---|---|
-| **UPI ID** | `faizhussain7@sbi` |
-| **UPI number** | `8688848217` |
-| **PayPal** | [paypal.com/qrcodes/p2pqrc/CR7X8Q3Z78SU6](https://www.paypal.com/qrcodes/p2pqrc/CR7X8Q3Z78SU6) |
+<table>
+  <tr>
+    <td width="50%" align="center" valign="top"><img src="docs/media/pay-upi.png" alt="QR code for paying with any UPI app, to faizhussain7@sbi" width="300"></td>
+    <td width="50%" align="center" valign="top"><a href="https://www.paypal.com/qrcodes/p2pqrc/CR7X8Q3Z78SU6"><img src="docs/media/pay-paypal.png" alt="QR code for paying with PayPal" width="300"></a></td>
+  </tr>
+  <tr>
+    <td align="center"><b>UPI ID</b> <code>faizhussain7@sbi</code><br><b>UPI number</b> <code>8688848217</code></td>
+    <td align="center"><a href="https://www.paypal.com/qrcodes/p2pqrc/CR7X8Q3Z78SU6"><b>Open PayPal</b></a></td>
+  </tr>
+</table>
 
-The same details are in the app under **Settings > Buy me a coffee**.
+The same cards are in the app under **Settings > Buy me a coffee**.
 
 ## Contributing and license
 

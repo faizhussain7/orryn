@@ -7,6 +7,7 @@ use rune::{AppHandle, MenuItem, Shortcut, Tray, TrayEvent, TrayIcon, TrayItem, T
 const APP_ID: &str = "com.mfhapps.orryn";
 const SUMMON: &str = "mod+shift+space";
 const TALK: &str = "alt+shift+space";
+const DICTATE: &str = "alt+shift+d";
 
 static HANDLE: OnceLock<AppHandle<App>> = OnceLock::new();
 
@@ -55,8 +56,7 @@ fn tray(handle: AppHandle<App>) -> Option<Tray> {
                 summon();
             }
             "talk" => {
-                handle.update(|app, tx| app.voice_talk(tx));
-                summon();
+                handle.update(|app, tx| app.voice_call(tx));
             }
             "quit" => handle.quit(),
             _ => {}
@@ -154,6 +154,9 @@ pub fn run() {
         .global_shortcut_hold(TALK, |app, event, tx| {
             app.voice_hold(event.phase == rune::ShortcutPhase::Pressed, tx);
         })
+        .global_shortcut_hold(DICTATE, |app, event, tx| {
+            app.voice_dictate(event.phase == rune::ShortcutPhase::Pressed, tx);
+        })
         .on_open_files(|app, paths, tx| app.attach_files(paths, tx))
         .on_open_args(|app: &mut App, launch, tx| {
             summon();
@@ -171,6 +174,12 @@ pub fn run() {
         None => app,
     };
 
+    let mut app = app;
+    if !rune::is_headless() {
+        let _ = ui::panel::PANEL.set(app.overlay(ui::panel::spec(), ui::panel::Panel::default()));
+        let _ = ui::panel::APP.set(app.handle());
+        app.handle().update(|app, _| app.voice.panel = true);
+    }
     let _ = HANDLE.set(app.handle());
     let _ = ui::SUMMON.set(summon);
     let _tray = (!rune::is_headless()).then(|| tray(app.handle())).flatten();

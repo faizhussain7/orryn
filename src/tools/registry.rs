@@ -113,8 +113,6 @@ const DEVICE: &str = if cfg!(target_os = "android") {
 
 const PAGE_GUIDE: &str = "Browser actions for this page: extract with text links, table, list, headings, text or section:Name; wait with text; wait_idle; wait_url with text; select with item and text; check with item, text off to untick; hover with item; drag with item and to; tab_open with text; tab_switch and tab_close with item; tab_list; download with item; upload with item and a file path in text; run_script with code in text that returns its result; screenshot; console; network; storage. To read further down, use press_key with scroll_down.";
 
-/// How to use the browser tool in full. It comes with the first page that opens, because most chats
-/// never need it and the opening prompt has to stay short.
 pub fn page_guide(told: impl Fn(&str) -> bool) -> Option<&'static str> {
     (offered_here("browser") && !told(PAGE_GUIDE)).then_some(PAGE_GUIDE)
 }
@@ -131,8 +129,12 @@ card "Title"
     Name: 40
   line "Over time" "First" "Second"
     Jan: 10 | 20
+  table "Title"
+    Name | A | B
+    Price | $5* | $9
   callout "Key point" "One sentence" tone=good
-  choose answer "Pick one" "A" "B" start=none
+  choose answer "Question?" "A" "B" right="A" why="Reason"
+  slider rent "Rent" 0 5000 1200 unit="$"
   step "Title" "Detail"
   facts "Title"
     Label: Value
@@ -140,17 +142,19 @@ card "Title"
     Book flights
   button "Label" > message to send next
 ```
-progress and rating work like ring, and share like chart. There are also check "Task" and link "Name" https://address. Write numbers and names exactly as given. For something interactive or a picture of your own, write one complete ```html page with its CSS, SVG and JavaScript inside and nothing loaded from the internet."#;
+progress and rating work like ring, and share like chart. There are also check "Task", timer "Tea" 5m, countdown "Trip" 2027-01-31, link "Name" https://address and deck, which holds cards to swipe. A * after a table value marks the best one. Write numbers and names exactly as given. For something interactive or a picture of your own, write one complete ```html page with its CSS, SVG and JavaScript inside and nothing loaded from the internet."#;
 
 pub fn example(prompt: &str) -> Option<&'static str> {
     let lower = prompt.to_lowercase();
     let has = |words: &[&str]| words.iter().any(|w| lower.contains(w));
     if has(&["quiz", "test me", "flashcard"]) {
-        Some("\n\nFor a quiz, ask one question per card:\n```ui\ncard \"Quiz\"\n  text \"What is the capital of France?\"\n  choose answer \"Your answer\" \"Paris\" \"Rome\" \"Madrid\" start=none\n  stat \"You chose\" \"{answer}\"\n```")
+        Some("\n\nFor a quiz, use one choose per question with right and why, then the score:\n```ui\ncard \"Quiz\"\n  choose q1 \"What is the capital of France?\" \"Rome\" \"Paris\" \"Madrid\" right=\"Paris\" why=\"It has been since 987\"\n  stat \"Score\" \"{score} of {questions}\"\n```")
     } else if has(&[" vs ", "versus", "compare", "difference between"]) {
-        Some("\n\nFor a comparison, use stats side by side, then a table, then a verdict:\n```ui\ncard \"A vs B\"\n  row\n    stat \"A\" \"Value\"\n    stat \"B\" \"Value\"\n  table \"Specs\"\n    Spec | A | B\n    Name | x | y\n  callout \"Pick\" \"One sentence verdict\" tone=good\n```")
+        Some("\n\nFor a comparison, use stats side by side, then a table, then a verdict:\n```ui\ncard \"A vs B\"\n  row\n    stat \"A\" \"Value\"\n    stat \"B\" \"Value\"\n  table \"Specs\"\n    Spec | A | B\n    Name | x* | y\n  callout \"Pick\" \"One sentence verdict\" tone=good\n```")
     } else if has(&["budget", "calculator", "calculate", "loan", "savings"]) {
-        Some("\n\nFor a calculation, use sliders and show the result with stat and progress:\n```ui\ncard \"Budget\"\n  slider income \"Income\" 1000 10000 4000\n  slider rent \"Rent\" 300 5000 1200\n  stat \"Left\" \"{income - rent}\"\n  progress \"Rent share\" {rent / income * 100}\n```")
+        Some("\n\nFor a calculation, use sliders and show the result with stat and progress:\n```ui\ncard \"Budget\"\n  slider income \"Income\" 1000 10000 4000 unit=\"$\"\n  slider rent \"Rent\" 300 5000 1200 unit=\"$\"\n  stat \"Left\" \"${income - rent}\"\n  progress \"Rent share\" {rent / income * 100}\n```")
+    } else if has(&["timer", "stopwatch", "pomodoro"]) {
+        Some("\n\nFor a timer, give a name and a length:\n```ui\ncard \"Focus\"\n  timer \"Work\" 25m\n  timer \"Break\" 5m\n```")
     } else if has(&["plan my", "schedule", "itinerary", "routine", "checklist"]) {
         Some("\n\nFor a plan, use steps or a plan list, one line each:\n```ui\ncard \"Plan\"\n  plan 1\n    First thing\n    Second thing\n  facts \"Details\"\n    When: Monday\n```")
     } else {

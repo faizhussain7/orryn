@@ -1,5 +1,3 @@
-//! Sound on Windows, opened as a voice call so Windows can remove Orryn's own voice.
-
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Sender, channel};
@@ -28,9 +26,7 @@ use super::listen::Input;
 
 const SPEAKER: i32 = 48_000;
 const FLOAT: u16 = 3;
-/// 100 ms, in the 100 ns steps that Windows counts in.
 const BUFFER: i64 = 1_000_000;
-/// `AUDIO_EFFECT_TYPE_ACOUSTIC_ECHO_CANCELLATION`
 const ECHO: GUID = GUID::from_u128(0x6f64adbe_8211_11e2_8c70_2c27d7f001fa);
 
 pub struct Sound {
@@ -66,7 +62,6 @@ impl Drop for Com {
     }
 }
 
-/// The device people use for calls right now, and its name to notice a change.
 fn device(flow: EDataFlow, call: bool) -> windows::core::Result<(IMMDevice, String)> {
     unsafe {
         let all: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
@@ -119,7 +114,6 @@ fn line(flow: EDataFlow, call: bool) -> windows::core::Result<Line> {
     }
 }
 
-/// Whether Windows says it is removing the echo. Older versions cannot tell, so that is a no.
 fn removes_echo(client: &IAudioClient2) -> bool {
     unsafe {
         let Ok(effects) = client.GetService::<IAudioEffectsManager>() else {
@@ -162,7 +156,6 @@ fn open(kind: Kind) -> windows::core::Result<Lines> {
 }
 
 impl Lines {
-    /// Moves sound both ways once.
     fn turn(
         &self,
         lower: &LinearResampler,
@@ -189,7 +182,6 @@ impl Lines {
                 let _ = heard.send(Input::Sound(lower.resample(&samples, false)));
             }
             if let Some((speaker, render, size)) = &self.speaker {
-                // Only a little is queued ahead, so an interruption is heard at once.
                 let ahead = (SPEAKER as u32 / 25).min(*size);
                 let free = ahead.saturating_sub(speaker.client.GetCurrentPadding()?);
                 if free > 0 {

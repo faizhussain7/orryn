@@ -57,15 +57,11 @@ jobs:
           NOTES
           cat >install.md <<'NOTES'
 
-          ## Download
-
           | Platform | File | Needs |
           |---|---|---|
           | Android | `Orryn-@VERSION@-android-arm64.apk` | Android 12 or later, 64-bit ARM |
           | macOS | `Orryn-@VERSION@-macos-arm64.dmg` | Apple silicon, macOS 13 or later |
           | Windows | `Orryn-@VERSION@-windows-x64.zip` | 64-bit Windows and the [Microsoft Visual C++ runtime](https://aka.ms/vs/17/release/vc_redist.x64.exe) |
-
-          ## Installing
 
           **Android.** Open the APK and allow your browser or file manager to install apps when asked.
 

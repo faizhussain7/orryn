@@ -62,7 +62,6 @@ pub fn status(key: &str) -> Status {
     match key {
         "files" => files(),
         "notifications" => notices(false),
-        // Windows has one switch for all desktop apps and no question to ask.
         #[cfg(target_os = "windows")]
         "microphone" => Status::Allowed,
         _ => system::status(key),
@@ -161,7 +160,10 @@ pub fn call(method: &str, args: &str) -> Result<String, String> {
         "screenTap" => screen::tap(text("id"), number("item"), text("label"))?,
         "screenType" => screen::type_text(text("id"), number("item"), text("text"))?,
         "screenPress" => screen::press(text("id"), text("key"))?,
+        "insert" => json!(screen::insert(text("text"))),
         "openApp" => json!(system::open_app(text("name"))),
+        "media" => json!(system::media(text("action"))),
+        "volume" => json!(system::volume(text("action"), number("level"))),
         #[cfg(target_os = "macos")]
         "listPhotos" => json!(system::photos(limit)),
         #[cfg(target_os = "windows")]

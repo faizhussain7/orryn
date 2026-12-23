@@ -27,6 +27,7 @@ import android.os.CancellationSignal;
 import android.os.Environment;
 import android.os.Looper;
 import android.os.PowerManager;
+import android.provider.AlarmClock;
 import android.provider.CalendarContract;
 import android.provider.ContactsContract;
 import android.provider.Settings;
@@ -132,7 +133,8 @@ public final class OrrynBridge {
                 return true;
             case "replyStop":
                 OrrynReplyService.end();
-                if (!args.getString("title").isEmpty() && !OrrynActivity.visible) {
+                if (!args.getString("title").isEmpty() && !OrrynActivity.visible
+                        && !OrrynAssist.visible()) {
                     OrrynNotices.post(app, args.put("id", "orryn-reply"));
                 }
                 return true;
@@ -171,11 +173,26 @@ public final class OrrynBridge {
             case "systemBars": return OrrynBars.set(activity.get(), args.getBoolean("dark"));
             case "openFile": return openFile(args.getString("path"));
             case "appNames": return OrrynVoice.appNames(app);
+            case "languages": return OrrynVoice.languages();
             case "removesEcho": return OrrynVoice.removesEcho();
             case "speakToFile":
                 return OrrynVoice.speakToFile(app, args.getString("language"), args.getString("text"),
                         args.getString("path"));
+            case "assistSeen": return OrrynAssist.seen;
+            case "assistShow": return OrrynAssist.show(args);
+            case "assistHide": return OrrynAssist.hide();
+            case "assistApp": return OrrynAssist.app(app, args);
+            case "assistStanding": return OrrynAssist.standing(app);
+            case "assistChoose": return OrrynAssist.choose();
+            case "assistTile": return OrrynAssist.tile(app);
+            case "assistListen": return OrrynAssist.listen(app, args.getBoolean("on"));
+            case "dictated":
+                return OrrynDictation.heard(args.getLong("id"), args.getString("kind"), args.getString("text"));
+            case "insert": return OrrynControlService.insert(args.getString("text"));
             case "openApp": return openApp(args.getString("name"));
+            case "media": return OrrynSound.media(app, args.getString("action"));
+            case "volume": return OrrynSound.volume(app, args.getString("action"), args.optInt("level"));
+            case "timer": return timer(args.getInt("seconds"), args.optString("name", ""));
             case "openMaps":
                 return start(new Intent(Intent.ACTION_VIEW,
                         Uri.parse("geo:0,0?q=" + Uri.encode(args.getString("query")))));
@@ -402,6 +419,19 @@ public final class OrrynBridge {
             }
         }
         return best == null ? null : new ComponentName(best.packageName, best.name);
+    }
+
+    private static boolean timer(int seconds, String name) {
+        if (seconds == 0) {
+            return start(new Intent(AlarmClock.ACTION_SHOW_TIMERS));
+        }
+        Intent intent = new Intent(AlarmClock.ACTION_SET_TIMER)
+                .putExtra(AlarmClock.EXTRA_LENGTH, seconds)
+                .putExtra(AlarmClock.EXTRA_SKIP_UI, true);
+        if (!name.isEmpty()) {
+            intent.putExtra(AlarmClock.EXTRA_MESSAGE, name);
+        }
+        return start(intent);
     }
 
     private static boolean openApp(String name) {

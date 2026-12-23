@@ -1,5 +1,3 @@
-//! Turns an answer into sentences worth hearing, picks the language, and makes the voice.
-
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::Receiver;
@@ -12,17 +10,14 @@ use super::audio::{Queue, RATE};
 use super::models;
 
 const IDLE: Duration = Duration::from_secs(180);
-/// Shorter pieces are joined to the next one, so the voice does not stutter.
 const SHORT: usize = 12;
 const LONG: usize = 220;
 
-/// The languages Supertonic speaks. The computer's own voices cover the others.
 const SPOKEN: [&str; 31] = [
     "en", "ko", "ja", "ar", "bg", "cs", "da", "de", "el", "es", "et", "fi", "fr", "hi", "hr", "hu",
     "id", "it", "lt", "lv", "nl", "pl", "pt", "ro", "ru", "sk", "sl", "sv", "tr", "uk", "vi",
 ];
 
-/// Hindi and Urdu sound alike and are often written down as the other one.
 pub fn twin(code: &str, urdu: bool) -> &str {
     match code {
         "hi" | "ur" if urdu => "ur",
@@ -31,12 +26,9 @@ pub fn twin(code: &str, urdu: bool) -> &str {
     }
 }
 
-pub fn language(text: &str, usual: &str) -> String {
+pub fn code(lang: whatlang::Lang) -> Option<&'static str> {
     use whatlang::Lang;
-    let Some(found) = whatlang::detect(text) else {
-        return usual.to_string();
-    };
-    let code = match found.lang() {
+    Some(match lang {
         Lang::Eng => "en",
         Lang::Kor => "ko",
         Lang::Jpn => "ja",
@@ -80,11 +72,18 @@ pub fn language(text: &str, usual: &str) -> String {
         Lang::Guj => "gu",
         Lang::Pan => "pa",
         Lang::Mal => "ml",
-        _ => usual,
+        Lang::Pes => "fa",
+        _ => return None,
+    })
+}
+
+pub fn language(text: &str, usual: &str) -> String {
+    let Some(found) = whatlang::detect(text) else {
+        return usual.to_string();
     };
+    let code = code(found.lang()).unwrap_or(usual);
     let latin = found.script() == whatlang::Script::Latin;
     let same = script_of(usual) == found.script();
-    // Short Latin text is easily mistaken for a neighbour, so the usual language wins there.
     if code != usual && same && (latin || usual != code) && !found.is_reliable() {
         usual.to_string()
     } else {
@@ -139,8 +138,6 @@ fn plain(line: &str) -> String {
     out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// The sentences to say. While the answer is still being written only finished sentences come
-/// back, and a sentence that was given once never changes.
 pub fn sentences(answer: &str, done: bool) -> Vec<String> {
     let mut out = Vec::new();
     let mut fenced = false;
@@ -195,22 +192,17 @@ fn split(line: &str, whole: bool, out: &mut Vec<String>) {
 pub struct Say {
     pub turn: u64,
     pub text: String,
-    /// The language the user spoke, for text too short to tell.
     pub usual: String,
 }
 
 #[derive(Clone)]
 pub struct Mouth {
     pub queue: Arc<Mutex<Queue>>,
-    /// The speaker's rate, or 0 while it is closed.
     pub rate: Arc<AtomicI32>,
     pub turn: Arc<AtomicU64>,
-    /// Sentences asked for that are not in the queue yet.
     pub waiting: Arc<AtomicUsize>,
-    /// An answer is still being written.
     pub busy: Arc<AtomicBool>,
     pub voice: Arc<AtomicI32>,
-    /// There is no voice here for the language of the answer, so it is only shown.
     pub mute: Arc<AtomicBool>,
 }
 
@@ -232,7 +224,6 @@ fn load() -> Option<OfflineTts> {
     OfflineTts::create(&config)
 }
 
-/// The device's own voice, for languages that Supertonic does not speak.
 fn system_voice(code: &str, text: &str) -> Option<(Vec<f32>, i32)> {
     let to = std::env::temp_dir().join(format!("orryn-{}.wav", uuid::Uuid::new_v4()));
     let made = crate::platform::voice::speak(code, text, &to);
@@ -241,13 +232,19 @@ fn system_voice(code: &str, text: &str) -> Option<(Vec<f32>, i32)> {
     wave.map(|wave| (wave.samples().to_vec(), wave.sample_rate()))
 }
 
-pub fn run(jobs: Receiver<Say>, mouth: Mouth, wake: crate::agent::Wake) {
+pub fn run(jobs: Receiver<Say>, mouth: Mouth, wake: crate::agent::Wake, token: u64) {
     let mut tts = None;
+    let mut used = Instant::now();
     loop {
-        let job = match jobs.recv_timeout(IDLE) {
+        let job = match jobs.recv_timeout(Duration::from_secs(1)) {
             Ok(job) => job,
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                tts = None;
+                if !super::owned(token) {
+                    return;
+                }
+                if used.elapsed() > IDLE {
+                    tts = None;
+                }
                 continue;
             }
             Err(_) => return,
@@ -281,12 +278,12 @@ pub fn run(jobs: Receiver<Say>, mouth: Mouth, wake: crate::agent::Wake) {
                 mouth.queue.lock().push(job.turn, job.text, samples);
             }
         }
+        used = Instant::now();
         mouth.waiting.fetch_sub(1, Ordering::AcqRel);
         wake();
     }
 }
 
-/// Silence for as long as it takes to read `text`.
 fn reading_time(text: &str) -> Vec<f32> {
     let ms = (text.chars().count() * 60).max(1500);
     vec![0.0; ms * RATE as usize / 1000]
