@@ -71,7 +71,7 @@ jobs:
 
           **macOS.** Open the DMG and drag `Orryn` onto `Applications`. The app is not notarized by Apple, so the first launch says Apple cannot verify it. Choose **Done**, then open **System Settings**, **Privacy & Security**, and choose **Open Anyway**.
 
-          **Windows.** Unzip into a folder you own and run `orryn.exe`. Keep `orryn-browser.exe` beside it. SmartScreen may warn you because the app is not code signed: choose **More info**, then **Run anyway**.
+          **Windows.** Unzip into a folder you own and run `orryn.exe`. Keep all the unzipped files together. SmartScreen may warn you because the app is not code signed: choose **More info**, then **Run anyway**.
 
           Later versions install from **Settings** inside the app, on every platform. Checksums are in `SHA256SUMS.txt`.
           NOTES

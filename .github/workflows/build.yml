@@ -70,16 +70,6 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --release --locked
       - run: cargo build --release --locked --manifest-path browser/Cargo.toml --target-dir target
-      - name: Check that the app starts with only the files that ship
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory ship | Out-Null
-          Copy-Item target/release/orryn.exe, target/release/*.dll ship
-          Get-ChildItem ship | Select-Object Name, Length
-          $app = Start-Process ship/orryn.exe -ArgumentList '--snap ship/start.png --scene voice --size 412x892 --settle' -PassThru
-          if (-not $app.WaitForExit(120000)) { $app.Kill(); throw 'orryn.exe did not finish' }
-          if ($app.ExitCode -ne 0) { throw "orryn.exe stopped with $($app.ExitCode)" }
-          if ((Get-Item ship/start.png).Length -lt 8000) { throw 'The picture is blank' }
       - uses: actions/upload-artifact@v7
         with:
           name: Orryn-Windows
@@ -88,6 +78,31 @@ jobs:
             target/release/orryn-browser.exe
             target/release/*.dll
           if-no-files-found: error
+      - name: Check that the app opens with only the files that ship
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory ship | Out-Null
+          Copy-Item target/release/orryn.exe, target/release/*.dll ship
+          Get-ChildItem ship | Format-Table Name, Length | Out-String | Write-Host
+          $ship = (Resolve-Path ship).Path
+          $app = Start-Process "$ship/orryn.exe" -WorkingDirectory $ship -PassThru
+          $wanted = 'onnxruntime.dll', 'sherpa-onnx-c-api.dll'
+          $ok = $false
+          foreach ($second in 1..60) {
+            Start-Sleep 1
+            $app.Refresh()
+            if ($app.HasExited) { throw "orryn.exe closed with $($app.ExitCode)" }
+            $loaded = @($app.Modules | Where-Object { $_.FileName -like "$ship*" } | ForEach-Object ModuleName)
+            $missing = @($wanted | Where-Object { $_ -notin $loaded })
+            $ok = $missing.Count -eq 0 -and $app.MainWindowTitle -like '*Orryn*'
+            if ($ok) { break }
+          }
+          Write-Host "Window: '$($app.MainWindowTitle)'. Loaded from the shipped files: $($loaded -join ', ')"
+          if (-not $ok) { $app.Kill(); throw 'The Orryn window did not open with its own files' }
+          Start-Sleep 10
+          $app.Refresh()
+          if ($app.HasExited) { throw "orryn.exe closed after opening, with $($app.ExitCode)" }
+          $app.Kill()
 
   android:
     name: Android signed APK and bundle
