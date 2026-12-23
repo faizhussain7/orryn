@@ -371,6 +371,7 @@ impl Library {
                 .model_status
                 .insert(other.clone(), ModelStatus::Available);
             guard.downloads.remove(other);
+            guard.settings.tool_ratings.remove(other);
             if guard.settings.active_model.as_ref() == Some(other) {
                 guard.settings.active_model = None;
             }

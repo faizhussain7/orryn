@@ -46,6 +46,12 @@
   Same film, other soundtracks: <a href="docs/media/orryn-launch-close-up.mp4">Close Up</a> or <a href="docs/media/orryn-launch-skyline.mp4">Skyline</a>
 </p>
 
+## New in 3.0.0
+
+**Talk with Orryn.** Tap the microphone, speak in your own language and hear the answer. Hearing and speaking happen on your device, after one download of about 433 MB. You can talk over it, and actions still wait for your tap. Voice is an early version and has not been tested on real phones or Windows PCs yet.
+
+**Tools that fit the model.** Orryn reads how each model you download expects to call tools, and checks how well it does. [Full release notes](docs/releases/3.0.0.md)
+
 ## New in 1.5.0
 
 <table>
@@ -80,7 +86,7 @@ Attachments grew too: documents up to 60 MB, plus older Office files, RTF, EPUB,
 | **What the model is told** | A short note about its tools and layouts, [public in the code](src/tools/registry.rs). With device tools, Web and Rich replies all off, there is no built-in system prompt. Saved memories and anything you attach or search for are added only when you use them |
 | **Limits** | No message cap and no plan. Your model and hardware set the pace, and one reply can take up to 24 steps |
 | **Downloaded models** | Checked against their published SHA-256 |
-| **When it goes online** | Listing and downloading models from Hugging Face, the web features you turn on, pages you open in the browser and an update check on GitHub at launch, and about twice a day on Android, that you can turn off |
+| **When it goes online** | Listing and downloading models from Hugging Face, the voice files from GitHub if you turn voice on, the web features you turn on, pages you open in the browser and an update check on GitHub at launch, and about twice a day on Android, that you can turn off |
 
 Encryption covers chats and memories. Settings, downloaded models and browsing data are stored as ordinary files. Details and limits are in [SECURITY.md](SECURITY.md).
 

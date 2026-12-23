@@ -205,7 +205,14 @@ fn welcome(app: &App, pal: &Pal, width: f32, layout: Layout) -> El {
                 .transition(arrive())
                 .enter_delay(0.18),
         );
-    if !ready {
+    if ready {
+        page = page.child(
+            button(pal, "welcome-talk", "Talk with Orryn", Kind::Secondary)
+                .transition(arrive())
+                .enter_delay(0.2)
+                .on_press(|app: &mut App, tx: &mut Tx| app.voice_talk(tx)),
+        );
+    } else {
         page = page.child(
             button(pal, "get-model", "Browse models", Kind::Primary)
                 .on_press(|app: &mut App, tx: &mut Tx| app.go(Tab::Models, tx)),
@@ -524,7 +531,7 @@ fn bubble(app: &App, pal: &Pal, kit: &Kit, message: &Message, width: f32, last: 
     reply
 }
 
-fn approval(pal: &Pal, ask: &Approval, key: &str) -> El {
+pub(super) fn approval(pal: &Pal, ask: &Approval, key: &str) -> El {
     let id = ask.id;
     let choice = |name: &str, title: String, look: Kind, answer: Answer, set: Option<Access>| {
         button(pal, format!("{key}-{name}{id}"), title, look).on_press(
@@ -1023,6 +1030,9 @@ fn composer(app: &App, pal: &Pal, kit: &Kit, width: f32) -> El {
     .help("Thinking. Auto thinks when a request needs more than a quick answer")
     .on_press(|app: &mut App, tx: &mut Tx| app.flip(|s| s.thinking = s.thinking.next(), tx));
 
+    let talk = icon_button(pal, "talk", &icons::MIC, "Talk with Orryn")
+        .on_press(|app: &mut App, tx: &mut Tx| app.voice_talk(tx));
+
     let tools = row()
         .w_full()
         .gap(4.0)
@@ -1032,6 +1042,7 @@ fn composer(app: &App, pal: &Pal, kit: &Kit, width: f32) -> El {
         .child(think)
         .child(el().grow(1.0))
         .children(usage(app, pal, kit, width))
+        .child(talk)
         .child(send);
 
     col()

@@ -5,7 +5,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
-use hf_chat_template::{ChatTemplate, Content, Message, RenderInput};
 use llama_cpp_2::context::LlamaContext;
 use llama_cpp_2::context::params::{KvCacheType, LlamaContextParams};
 use llama_cpp_2::context::session::{LlamaStateSeqFlags, SeqState};
@@ -14,8 +13,10 @@ use llama_cpp_2::llama_batch::LlamaBatch;
 use llama_cpp_2::model::{LlamaChatMessage, LlamaModel};
 use llama_cpp_2::sampling::LlamaSampler;
 use llama_cpp_2::token::LlamaToken;
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 
+use super::template::Template;
+use super::thoughts::Follow;
 use super::{ChatMsg, GenerationStats, InferenceEngine};
 
 const START_CTX: u32 = if cfg!(target_os = "android") {
@@ -29,6 +30,8 @@ const RUNTIME_MEMORY: u64 = if cfg!(target_os = "macos") {
 } else {
     300 * 1024 * 1024
 };
+/// The most thinking a simple message gets from a model that is left with its thinking on.
+const SETTLED_THOUGHT: usize = 64;
 const REPLY_RESERVE: usize = 1024;
 const N_BATCH: usize = 512;
 const WARM_STEP: usize = 64;
@@ -53,15 +56,6 @@ const CALL_TOKENS: &[&str] = &[
     "<|\"|>",
     "<escape>",
 ];
-const THOUGHT_TOKENS: [&str; 6] = [
-    "<think>",
-    "</think>",
-    "<|channel>",
-    "<channel|>",
-    "<|channel|>",
-    "<|message|>",
-];
-
 struct Mark {
     at: usize,
     state: SeqState,
@@ -76,11 +70,8 @@ struct CachedRuntime {
     cached_tokens: Vec<LlamaToken>,
     marks: Vec<Mark>,
     rewinds: bool,
-    jinja_tmpl: Option<ChatTemplate>,
-    tmpl_supports_tools: bool,
-    json_calls: bool,
-    bos_str: String,
-    eos_str: String,
+    template: Template,
+    thinks: bool,
 }
 
 unsafe impl Send for CachedRuntime {}
@@ -336,19 +327,12 @@ fn ensure_runtime<'a>(
             .ok()
             .and_then(|t| t.to_string().ok())
             .filter(|s| !s.trim().is_empty());
-        let tmpl_supports_tools = raw_tmpl
-            .as_deref()
-            .map(|s| s.contains("tools"))
-            .unwrap_or(false);
-        let json_calls = raw_tmpl
-            .as_deref()
-            .is_some_and(|s| s.contains("<tool_call>") && !s.contains("<function="));
-        let jinja_tmpl = raw_tmpl
-            .as_deref()
-            .and_then(|s| ChatTemplate::from_str(s).ok());
         let vocab = model_ref.vocab();
-        let bos_str = special_token_text(model_ref, vocab.bos());
-        let eos_str = special_token_text(model_ref, vocab.eos());
+        let template = Template::new(
+            raw_tmpl.as_deref(),
+            special_token_text(model_ref, vocab.bos()),
+            special_token_text(model_ref, vocab.eos()),
+        );
 
         *guard = Some(CachedRuntime {
             path: path.to_path_buf(),
@@ -359,11 +343,8 @@ fn ensure_runtime<'a>(
             cached_tokens: Vec::new(),
             marks: Vec::new(),
             rewinds: !model_ref.is_hybrid() && !model_ref.is_recurrent(),
-            jinja_tmpl,
-            tmpl_supports_tools,
-            json_calls,
-            bos_str,
-            eos_str,
+            template,
+            thinks: false,
         });
     }
     guard
@@ -433,6 +414,7 @@ pub struct LlamaEngine {
     page: bool,
     steady: bool,
     budget: usize,
+    settled: bool,
 }
 
 impl LlamaEngine {
@@ -442,6 +424,7 @@ impl LlamaEngine {
         think: Option<usize>,
         page: bool,
         steady: bool,
+        settled: bool,
     ) -> Result<Self, String> {
         if !path.exists() {
             return Err(format!("Missing model file: {}", path.display()));
@@ -458,100 +441,8 @@ impl LlamaEngine {
             page,
             steady,
             budget: think.unwrap_or(0),
+            settled,
         })
-    }
-
-    fn render_template(
-        rt: &CachedRuntime,
-        messages: &[ChatMsg],
-        tools: &[Value],
-        system_text: &str,
-        think: bool,
-    ) -> Option<(String, bool)> {
-        if let Some(ref tmpl) = rt.jinja_tmpl {
-            let mut hf_msgs: Vec<Message> = Vec::with_capacity(messages.len() + 1);
-            if !system_text.is_empty() {
-                hf_msgs.push(Message::system(system_text.to_string()));
-            }
-            for m in messages {
-                match m {
-                    ChatMsg::User(text) => hf_msgs.push(Message::user(text.clone())),
-                    ChatMsg::Assistant {
-                        thought,
-                        content,
-                        tool_calls,
-                    } => {
-                        let mut extra = Map::new();
-                        if !thought.is_empty() {
-                            extra.insert(
-                                "reasoning_content".to_string(),
-                                Value::String(thought.clone()),
-                            );
-                        }
-                        let tc_vals: Vec<Value> = tool_calls
-                            .iter()
-                            .map(|tc| {
-                                json!({
-                                    "id": tc.id,
-                                    "type": "function",
-                                    "function": {
-                                        "name": tc.name,
-                                        "arguments": tc.arguments,
-                                    }
-                                })
-                            })
-                            .collect();
-                        hf_msgs.push(Message {
-                            role: "assistant".to_string(),
-                            content: if content.is_empty() && !tc_vals.is_empty() {
-                                None
-                            } else {
-                                Some(Content::Text(content.clone()))
-                            },
-                            tool_calls: tc_vals,
-                            extra,
-                        });
-                    }
-                    ChatMsg::Tool {
-                        call_id,
-                        name,
-                        content,
-                    } => {
-                        let mut extra = Map::new();
-                        extra.insert("name".to_string(), Value::String(name.clone()));
-                        extra.insert("tool_call_id".to_string(), Value::String(call_id.clone()));
-                        hf_msgs.push(Message {
-                            role: "tool".to_string(),
-                            content: Some(Content::Text(content.clone())),
-                            tool_calls: Vec::new(),
-                            extra,
-                        });
-                    }
-                }
-            }
-            let mut extra = Map::new();
-            extra.insert("enable_thinking".to_string(), Value::Bool(think));
-            if !rt.bos_str.is_empty() {
-                extra.insert("bos_token".to_string(), Value::String(rt.bos_str.clone()));
-            }
-            if !rt.eos_str.is_empty() {
-                extra.insert("eos_token".to_string(), Value::String(rt.eos_str.clone()));
-            }
-            let input = RenderInput {
-                messages: hf_msgs,
-                tools: tools.to_vec(),
-                documents: Vec::new(),
-                add_generation_prompt: true,
-                extra,
-            };
-            if let Ok(rendered) = tmpl.render(&input) {
-                if !rendered.trim().is_empty() {
-                    let has_bos = !rt.bos_str.is_empty() && rendered.starts_with(&rt.bos_str);
-                    return Some((rendered, !has_bos));
-                }
-            }
-        }
-        None
     }
 
     fn render_prompt(
@@ -564,9 +455,14 @@ impl LlamaEngine {
     ) -> (String, bool) {
         let mut system_text = memory_context.trim().to_string();
         let used = !tools.is_empty() || messages.iter().any(|m| matches!(m, ChatMsg::Tool { .. }));
-        if rt.tmpl_supports_tools || !used {
-            if let Some(done) = Self::render_template(rt, messages, tools, &system_text, think) {
-                return done;
+        let template = &rt.template;
+        let whole = |prompt: String| {
+            let add_bos = !template.starts_with_bos(&prompt);
+            (prompt, add_bos)
+        };
+        if template.profile.tools || !used {
+            if let Some(prompt) = template.render(messages, tools, &system_text, think) {
+                return whole(prompt);
             }
         }
         let plain = plain_messages(messages);
@@ -578,8 +474,8 @@ impl LlamaEngine {
             system_text.push_str(&tool_guide(tools));
         }
         if used {
-            if let Some(done) = Self::render_template(rt, messages, &[], &system_text, think) {
-                return done;
+            if let Some(prompt) = template.render(messages, &[], &system_text, think) {
+                return whole(prompt);
             }
         }
 
@@ -949,6 +845,12 @@ impl InferenceEngine for LlamaEngine {
             _ => (messages, ""),
         };
         let vocab = model.vocab();
+        // Some templates put the thinking switch at the very start, so flipping it means reading the
+        // whole prompt again. Those keep thinking on once it is on, and only keep it short.
+        let kept = self.settled && rt.thinks && rt.template.profile.switch_moves_start;
+        let think = self.think || kept;
+        let budget = if self.think { self.budget } else { SETTLED_THOUGHT };
+        rt.thinks = think;
         let reserve = REPLY_RESERVE.min(rt.ctx_limit as usize / 4);
         let mut first = 0;
         let (tokens, thought_opened) = loop {
@@ -958,9 +860,9 @@ impl InferenceEngine for LlamaEngine {
                 &messages[first..],
                 tools,
                 memory_context,
-                self.think,
+                think,
             );
-            let opened = prompt.trim_end().ends_with("<think>");
+            let opened = rt.template.begin_reply(&mut prompt, think);
             match opening.strip_prefix("<think>") {
                 Some(rest) if opened => prompt.push_str(rest.trim_start_matches('\n')),
                 _ => prompt.push_str(opening),
@@ -1005,33 +907,43 @@ impl InferenceEngine for LlamaEngine {
             .map(|d| d.subsec_nanos())
             .unwrap_or(42);
 
-        let calls = (rt.json_calls && !tools.is_empty() && !self.page)
-            .then(|| super::grammar::tool_calls(tools))
-            .flatten()
-            .and_then(|text| {
-                LlamaSampler::grammar_lazy_patterns(
-                    model,
-                    &text,
-                    "root",
-                    &[super::grammar::TRIGGER.to_string()],
-                    &[],
-                )
-                .ok()
+        let profile = &rt.template.profile;
+        let grammar = profile
+            .calls
+            .as_ref()
+            .filter(|_| profile.tools && !tools.is_empty() && !self.page)
+            .and_then(|calls| {
+                let &[open] = &vocab.tokenize(calls.open.as_bytes(), false, true)[..] else {
+                    return None;
+                };
+                let text = super::grammar::tool_calls(calls, tools)?;
+                LlamaSampler::grammar_lazy_patterns(model, &text, "root", &[], &[open]).ok()
             });
-        let mut sampler = sampler(model, seed, self.page, self.steady, calls);
+        let mut musing = sampler(model, seed, self.page, self.steady, None);
+        let mut answering = sampler(model, seed, self.page, self.steady, grammar);
+        let marks = profile.thoughts.clone();
+        let leave: VecDeque<LlamaToken> =
+            vocab.tokenize(marks.leave.as_bytes(), false, true).into();
+        let shown: Vec<String> = [&marks.open, &marks.leave]
+            .into_iter()
+            .chain(profile.calls.iter().flat_map(|c| [&c.open, &c.close, &c.between, &c.quote]))
+            .cloned()
+            .collect();
 
         let mut generated = 0usize;
         let mut pending_bytes: Vec<u8> = Vec::new();
         let mut emitted_any = false;
         let mut finished = false;
         let mut wanted = true;
-        if thought_opened && opening.is_empty() {
-            on_chunk("<think>\n");
+        let mut follow = Follow::new(&marks);
+        if thought_opened && !opening.contains("</think>") {
+            let mark = follow.begin_thinking();
+            if opening.is_empty() {
+                on_chunk(mark);
+            }
             emitted_any = true;
         }
-        let mut thinking = thought_opened && !opening.contains("</think>");
         let mut thought = 0usize;
-        let mut thought_tail = String::new();
         let mut thought_log = String::new();
         let mut stuck = false;
         let mut closing: VecDeque<LlamaToken> = VecDeque::new();
@@ -1047,7 +959,8 @@ impl InferenceEngine for LlamaEngine {
             let ctx = rt.ctx.as_mut().ok_or("Inference context missing")?;
             let token = match closing.pop_front() {
                 Some(token) => token,
-                None => sampler.sample(ctx, last_idx),
+                None if follow.thinking() => musing.sample(ctx, last_idx),
+                None => answering.sample(ctx, last_idx),
             };
 
             if vocab.is_eog(token) {
@@ -1059,17 +972,15 @@ impl InferenceEngine for LlamaEngine {
             if piece.is_empty() {
                 let marker = vocab.token_to_piece(token, true, None);
                 let calling = CALL_TOKENS.iter().filter(|_| !tools.is_empty());
-                if THOUGHT_TOKENS
-                    .iter()
-                    .chain(calling)
-                    .any(|m| m.as_bytes() == &marker[..])
-                {
+                let known = std::str::from_utf8(&marker).is_ok_and(|marker| {
+                    !marker.is_empty() && shown.iter().any(|mark| mark.contains(marker))
+                });
+                if known || calling.into_iter().any(|m| m.as_bytes() == &marker[..]) {
                     piece = marker;
                 }
             }
-            if thinking {
+            if follow.thinking() {
                 thought += 1;
-                thought_tail.push_str(&String::from_utf8_lossy(&piece));
                 thought_log.push_str(&String::from_utf8_lossy(&piece));
                 if thought_log.len() > 6000 {
                     let cut = (thought_log.len() - 4000..thought_log.len())
@@ -1077,55 +988,24 @@ impl InferenceEngine for LlamaEngine {
                         .unwrap_or(0);
                     thought_log.drain(..cut);
                 }
-                if thought_tail.contains("</think>") {
-                    thinking = false;
-                } else if self.budget > 0 && thought == self.budget {
-                    closing = vocab.tokenize(b"\n</think>\n\n", false, true).into();
-                } else if !stuck && thought % 32 == 0 && repeating(&thought_log) {
+                let spent = budget > 0 && thought == budget;
+                if spent || !stuck && thought % 32 == 0 && repeating(&thought_log) {
                     stuck = true;
-                    closing = vocab.tokenize(b"\n</think>\n\n", false, true).into();
+                    closing = leave.clone();
                 }
-                let keep = thought_tail.len().saturating_sub(16);
-                if let Some(cut) =
-                    (keep..thought_tail.len()).find(|at| thought_tail.is_char_boundary(*at))
-                {
-                    thought_tail.drain(..cut);
-                }
-            } else if thought == 0 && piece == b"<think>" {
-                thinking = true;
             }
             pending_bytes.extend_from_slice(&piece);
 
-            match std::str::from_utf8(&pending_bytes) {
-                Ok(valid) => {
-                    let s = if !emitted_any {
-                        valid.trim_start()
-                    } else {
-                        valid
-                    };
-                    if !s.is_empty() {
-                        emitted_any = true;
-                        wanted &= on_chunk(s);
-                    }
-                    pending_bytes.clear();
-                }
-                Err(err) => {
-                    let valid_up_to = err.valid_up_to();
-                    if valid_up_to > 0 {
-                        if let Ok(valid) = std::str::from_utf8(&pending_bytes[..valid_up_to]) {
-                            let s = if !emitted_any {
-                                valid.trim_start()
-                            } else {
-                                valid
-                            };
-                            if !s.is_empty() {
-                                emitted_any = true;
-                                wanted &= on_chunk(s);
-                            }
-                        }
-                        pending_bytes.drain(..valid_up_to);
-                    }
-                }
+            let whole = match std::str::from_utf8(&pending_bytes) {
+                Ok(text) => text.len(),
+                Err(err) => err.valid_up_to(),
+            };
+            let ready: Vec<u8> = pending_bytes.drain(..whole).collect();
+            let text = follow.push(&String::from_utf8_lossy(&ready));
+            let text = if emitted_any { &text[..] } else { text.trim_start() };
+            if !text.is_empty() {
+                emitted_any = true;
+                wanted &= on_chunk(text);
             }
 
             generated += 1;
@@ -1147,11 +1027,10 @@ impl InferenceEngine for LlamaEngine {
             pos += 1;
         }
 
-        if !pending_bytes.is_empty() {
-            let tail = String::from_utf8_lossy(&pending_bytes);
-            if !tail.is_empty() {
-                on_chunk(&tail);
-            }
+        let mut tail = follow.push(&String::from_utf8_lossy(&pending_bytes));
+        tail.push_str(&follow.finish());
+        if !tail.is_empty() {
+            on_chunk(&tail);
         }
 
         let elapsed = started.elapsed().as_secs_f32().max(0.01);

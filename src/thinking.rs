@@ -87,6 +87,13 @@ const BRIEF: usize = if cfg!(target_os = "android") {
     600
 };
 
+/// The most a hard question gets when the user set no limit of their own.
+const DEEP: usize = if cfg!(target_os = "android") {
+    1024
+} else {
+    4096
+};
+
 impl Thinking {
     pub fn next(self) -> Self {
         match self {
@@ -112,7 +119,10 @@ impl Thinking {
                 0 => PAGE_THOUGHT,
                 limit => limit.min(PAGE_THOUGHT),
             }),
-            Self::Auto if attachment || hard(prompt) => Some(limit),
+            Self::Auto if attachment || hard(prompt) => Some(match limit {
+                0 => DEEP,
+                limit => limit,
+            }),
             Self::Auto if worth(prompt) => Some(match limit {
                 0 => BRIEF,
                 limit => limit.min(BRIEF),
@@ -169,8 +179,8 @@ mod tests {
         let auto = |prompt| Thinking::Auto.effort(prompt, false, false, 0);
         assert_eq!(auto("HI"), None);
         assert_eq!(auto("what is the capital of France"), None);
-        assert_eq!(auto("what is 17 * 23"), Some(0));
-        assert_eq!(auto("why does this loop never end"), Some(0));
+        assert_eq!(auto("what is 17 * 23"), Some(DEEP));
+        assert_eq!(auto("why does this loop never end"), Some(DEEP));
         assert_eq!(
             auto("tell me what files are in my downloads folder"),
             Some(BRIEF)

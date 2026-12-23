@@ -93,6 +93,7 @@ pub fn blocked(app: &App) -> bool {
         || app.chat_menu.is_some()
         || app.sheet.is_some()
         || app.viewer.is_some()
+        || app.voice.open
         || app.dropping
         || app.splash.is_some()
 }

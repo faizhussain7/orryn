@@ -1,0 +1,133 @@
+//! What talking needs from each system: installed app names and the built-in voices.
+
+use std::path::Path;
+
+#[cfg(target_os = "android")]
+pub fn removes_echo() -> bool {
+    super::call("removesEcho", serde_json::json!({})).unwrap_or(false)
+}
+
+#[cfg(target_os = "android")]
+pub fn apps() -> Vec<String> {
+    super::call("appNames", serde_json::json!({})).unwrap_or_default()
+}
+
+#[cfg(target_os = "android")]
+pub fn speak(code: &str, text: &str, to: &Path) -> bool {
+    let args = serde_json::json!({ "language": code, "text": text, "path": to.display().to_string() });
+    super::call("speakToFile", args).unwrap_or(false)
+}
+
+/// Names of the files with this ending, up to `depth` folders down.
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+fn names(folder: &Path, ending: &str, depth: usize, out: &mut Vec<String>) {
+    for item in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+        let path = item.path();
+        if path.extension().is_some_and(|end| end.eq_ignore_ascii_case(ending)) {
+            out.extend(path.file_stem().map(|name| name.to_string_lossy().into_owned()));
+        } else if depth > 0 && path.is_dir() {
+            names(&path, ending, depth - 1, out);
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub fn apps() -> Vec<String> {
+    let mut out = Vec::new();
+    let mine = dirs::home_dir().map(|home| home.join("Applications"));
+    let places = [
+        "/Applications",
+        "/System/Applications",
+        "/System/Applications/Utilities",
+        "/System/Library/CoreServices",
+    ];
+    for place in places.iter().map(|place| Path::new(place).to_path_buf()).chain(mine) {
+        names(&place, "app", 0, &mut out);
+    }
+    out
+}
+
+#[cfg(target_os = "windows")]
+pub fn apps() -> Vec<String> {
+    let mut out = Vec::new();
+    for root in ["ProgramData", "APPDATA"].iter().filter_map(std::env::var_os) {
+        let menu = Path::new(&root).join("Microsoft\\Windows\\Start Menu\\Programs");
+        names(&menu, "lnk", 3, &mut out);
+    }
+    out
+}
+
+#[cfg(target_os = "macos")]
+pub fn speak(code: &str, text: &str, to: &Path) -> bool {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    let Ok(list) = Command::new("/usr/bin/say").args(["-v", "?"]).output() else {
+        return false;
+    };
+    let list = String::from_utf8_lossy(&list.stdout).into_owned();
+    // Names with brackets are the older robotic voices, so a plain name is preferred.
+    let Some(name) = list
+        .lines()
+        .filter_map(|line| line.split_once('#')?.0.trim().rsplit_once(' '))
+        .filter(|(_, place)| place.split('_').next() == Some(code))
+        .map(|(name, _)| name.trim())
+        .min_by_key(|name| name.contains('('))
+    else {
+        return false;
+    };
+    let made = Command::new("/usr/bin/say")
+        .args(["-v", name, "--file-format=WAVE", "--data-format=LEI16@22050", "-f", "-", "-o"])
+        .arg(to)
+        .stdin(Stdio::piped())
+        .spawn();
+    let Ok(mut child) = made else {
+        return false;
+    };
+    if let Some(mut input) = child.stdin.take() {
+        let _ = input.write_all(text.as_bytes());
+    }
+    child.wait().is_ok_and(|status| status.success())
+}
+
+#[cfg(target_os = "windows")]
+pub fn speak(code: &str, text: &str, to: &Path) -> bool {
+    use windows::Media::SpeechSynthesis::SpeechSynthesizer;
+    use windows::Storage::Streams::DataReader;
+    use windows::core::HSTRING;
+
+    let made = || -> windows::core::Result<Option<Vec<u8>>> {
+        let start = format!("{code}-");
+        let voice = SpeechSynthesizer::AllVoices()?
+            .into_iter()
+            .find(|voice| voice.Language().is_ok_and(|l| l.to_string().starts_with(&start)));
+        let Some(voice) = voice else {
+            return Ok(None);
+        };
+        let speaker = SpeechSynthesizer::new()?;
+        speaker.SetVoice(&voice)?;
+        let stream = speaker
+            .SynthesizeTextToStreamAsync(&HSTRING::from(text))?
+            .join()?;
+        let size = stream.Size()? as u32;
+        let reader = DataReader::CreateDataReader(&stream.GetInputStreamAt(0)?)?;
+        reader.LoadAsync(size)?.join()?;
+        let mut bytes = vec![0; size as usize];
+        reader.ReadBytes(&mut bytes)?;
+        Ok(Some(bytes))
+    };
+    match made() {
+        Ok(Some(bytes)) => std::fs::write(to, bytes).is_ok(),
+        _ => false,
+    }
+}
+
+#[cfg(not(any(target_os = "android", target_os = "macos", target_os = "windows")))]
+pub fn apps() -> Vec<String> {
+    Vec::new()
+}
+
+#[cfg(not(any(target_os = "android", target_os = "macos", target_os = "windows")))]
+pub fn speak(_: &str, _: &str, _: &Path) -> bool {
+    false
+}

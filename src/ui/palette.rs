@@ -10,6 +10,7 @@ const SHOWN: usize = 8;
 #[derive(Clone)]
 enum Command {
     NewChat,
+    Talk,
     Go(Tab),
     History,
     SavedPages,
@@ -34,6 +35,7 @@ fn entries(app: &App) -> Vec<Entry> {
     };
     let mut all = vec![
         entry("New chat", "Action", Command::NewChat),
+        entry("Talk with Orryn", "Action", Command::Talk),
         entry("Chat history", "Action", Command::History),
         entry("Saved pages", "Action", Command::SavedPages),
         entry("Copy this chat as Markdown", "Action", Command::CopyChat),
@@ -81,6 +83,7 @@ fn run(app: &mut App, command: Command, tx: &mut Tx) {
     app.tap(tx);
     match command {
         Command::NewChat => app.new_chat(tx),
+        Command::Talk => app.voice_talk(tx),
         Command::Go(tab) => app.go(tab, tx),
         Command::History => app.sheet = Some(Sheet::History),
         Command::SavedPages => app.sheet = Some(Sheet::Pages),

@@ -12,6 +12,10 @@ mod llama;
 mod load;
 #[cfg(feature = "llm")]
 mod opening;
+#[cfg(feature = "llm")]
+mod template;
+#[cfg(feature = "llm")]
+mod thoughts;
 mod warm;
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -56,23 +60,26 @@ pub struct GenerationStats {
 static ASKING: AtomicU32 = AtomicU32::new(0);
 
 /// Held while a real message is waiting for or using the model, so background warm-up steps aside.
-pub struct Demand;
+pub struct Demand(&'static AtomicU32);
 
 impl Demand {
     pub fn new() -> Self {
-        ASKING.fetch_add(1, Ordering::SeqCst);
-        Self
+        Self::on(&ASKING)
+    }
+
+    fn on(count: &'static AtomicU32) -> Self {
+        count.fetch_add(1, Ordering::SeqCst);
+        Self(count)
     }
 }
 
 impl Drop for Demand {
     fn drop(&mut self) {
-        ASKING.fetch_sub(1, Ordering::SeqCst);
+        self.0.fetch_sub(1, Ordering::SeqCst);
     }
 }
 
-#[cfg_attr(not(feature = "llm"), allow(dead_code))]
-fn asked() -> bool {
+pub fn asked() -> bool {
     ASKING.load(Ordering::SeqCst) > 0
 }
 
@@ -153,6 +160,7 @@ fn engine(
         return engine;
     }
     let guard = state.read();
+    let settled = guard.settings.thinking == crate::thinking::Thinking::Auto;
     let active = guard.settings.active_model.clone();
     let info = active.as_ref().and_then(|id| guard.find_model(id));
     let ready = active
@@ -185,7 +193,7 @@ fn engine(
 
     #[cfg(feature = "llm")]
     {
-        match llama::LlamaEngine::load(&path, &info.name, think, page, steady) {
+        match llama::LlamaEngine::load(&path, &info.name, think, page, steady, settled) {
             Ok(engine) => return Box::new(engine),
             Err(err) => {
                 return Box::new(EchoEngine::download_only(&info.name, &err));
@@ -195,7 +203,7 @@ fn engine(
 
     #[cfg(not(feature = "llm"))]
     {
-        let _ = (path, think, page, steady);
+        let _ = (path, think, page, steady, settled);
         Box::new(EchoEngine::download_only(
             &info.name,
             "Model file is on disk, but this build was compiled without the `llm` feature.",
@@ -205,14 +213,18 @@ fn engine(
 
 #[cfg(test)]
 mod demand_tests {
-    use super::{Demand, asked};
+    use super::Demand;
+    use std::sync::atomic::{AtomicU32, Ordering};
 
     #[test]
     fn warm_up_steps_aside_while_a_message_is_waiting() {
-        assert!(!asked());
-        let turn = Demand::new();
-        assert!(asked());
-        drop(turn);
-        assert!(!asked());
+        // Its own counter, because other tests run whole turns at the same time.
+        static COUNT: AtomicU32 = AtomicU32::new(0);
+        let turns = (Demand::on(&COUNT), Demand::on(&COUNT));
+        assert_eq!(COUNT.load(Ordering::SeqCst), 2);
+        drop(turns.0);
+        assert_eq!(COUNT.load(Ordering::SeqCst), 1);
+        drop(turns.1);
+        assert_eq!(COUNT.load(Ordering::SeqCst), 0);
     }
 }

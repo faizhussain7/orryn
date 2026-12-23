@@ -21,11 +21,7 @@ const fn tool(
 }
 
 pub(super) const TOOLS: &[ToolSpec] = &[
-    tool(
-        "device_info",
-        None,
-        "Read live facts about the user's device. Use it whenever the user asks about one of these",
-    ),
+    tool("device_info", None, "Read live facts about the user's device"),
     tool(
         "find_contacts",
         Some(DevicePerm::Contacts),
@@ -34,7 +30,7 @@ pub(super) const TOOLS: &[ToolSpec] = &[
     tool(
         "list_events",
         Some(DevicePerm::Calendar),
-        "Read the user's upcoming calendar events and schedule",
+        "Read the user's upcoming calendar events",
     ),
     tool(
         "add_event",
@@ -44,71 +40,63 @@ pub(super) const TOOLS: &[ToolSpec] = &[
     tool(
         "show_notification",
         Some(DevicePerm::Notifications),
-        "Show a notification on the device right now. You design it: use every option that suits what the user asked for, and leave out the rest. Pictures are found for you from a few words",
+        "Show a notification now, with the options that suit it",
     ),
     tool(
         "find_files",
         Some(DevicePerm::Files),
-        "Find the user's own files and folders by name",
+        "Find the user's files and folders by name",
     ),
-    tool(
-        "list_folder",
-        Some(DevicePerm::Files),
-        "List what is inside one of the user's folders",
-    ),
+    tool("list_folder", Some(DevicePerm::Files), "List what is in a folder"),
     tool(
         "read_file",
         Some(DevicePerm::Files),
-        "Read what is inside a text, PDF, Word, Excel or PowerPoint file, to explain, summarise or answer questions about it",
+        "Read a text, PDF, Word, Excel or PowerPoint file",
     ),
     tool(
         "open_file",
         Some(DevicePerm::Files),
-        "Open a document, picture, song, video or folder on the screen",
+        "Open a file or folder on the screen for the user",
     ),
     tool(
         "write_file",
         Some(DevicePerm::Files),
-        "Create a text file or replace its text. When the user names an app to put it in, such as a notes app, use use_app instead",
+        "Create or replace a text file. To put text in an app, use use_app",
     ),
     tool(
         "use_app",
         None,
-        "Open any installed app. Give the task to also use the app for the user, such as sending a message or playing something. It then returns what the screen shows as a numbered list",
+        "Open an app. Give a task to also do it there, such as messaging someone by name or playing a song, then go on with tap, type_text and press_key",
     ),
-    tool(
-        "tap",
-        Some(DevicePerm::Control),
-        "Tap a numbered item on the newest screen. Returns the new screen",
-    ),
-    tool(
-        "type_text",
-        Some(DevicePerm::Control),
-        "Put text into a numbered field on the newest screen, replacing what is in it. Set enter to also press Enter, which sends a message or starts a search in most apps. Returns the new screen",
-    ),
-    tool(
-        "press_key",
-        Some(DevicePerm::Control),
-        "Go back, press Enter or scroll in the app. Returns the new screen",
-    ),
-    tool("open_maps", None, "Show a place or address in Maps"),
+    tool("open_maps", None, "Show a place in Maps"),
     tool("run_command", None, COMMANDS),
     tool(
         "plan",
         None,
-        "Show the user your plan as a live checklist. Use it only for tasks with three or more steps",
+        "Show a live checklist, only for tasks with three or more steps",
     ),
     tool("save_memory", None, "Remember a fact about the user"),
     tool(
-        "browser",
-        None,
-        "More controls for the page open in Orryn's browser, after browse. wait for text or an element to appear, extract exact parts of the page (links with addresses, a table, a list, headings, one section or an element by selector), select a choice, check or uncheck a box, hover, drag, work with tabs (tab_open, tab_switch, tab_close, tab_list), read the page's console messages and network requests, read cookie and storage names (never their values) with storage, take a screenshot that is shown to the user, wait_idle until the page stops loading, wait_url until the address changes, download a file by its item number into Downloads/Orryn, run a short script, or upload a file the user names. If the page shows a human check such as a CAPTCHA, the user has to complete it in the browser. Never try to get past it",
-    ),
-    tool(
         "browse",
         None,
-        "Orryn's own browser, shown to the user. Give words to search the web in it, or a site or link to open. The page comes back as text and a numbered list that tap, type_text and press_key work on, so you can search inside a site, follow links, fill fields and scroll. Set pictures to show that many pictures of the target in the chat instead, whenever seeing it would help the user. Not for the user's own files, apps or device",
+        "Open a site or link, or search the web with a few words, in Orryn's browser. Set pictures to show pictures in the chat instead",
     ),
+    tool(
+        "tap",
+        Some(DevicePerm::Control),
+        "Tap a numbered item on the open screen or page. Returns the new screen",
+    ),
+    tool(
+        "type_text",
+        Some(DevicePerm::Control),
+        "Put text in a numbered field. It is only sent or searched when enter is set",
+    ),
+    tool(
+        "press_key",
+        Some(DevicePerm::Control),
+        "Scroll to see more, go back or press Enter",
+    ),
+    tool("browser", None, "More for a page that browse opened, such as extract to get its exact links or tables"),
 ];
 
 pub(super) const ONLINE: &[&str] = &["browse", "browser"];
@@ -123,37 +111,36 @@ const DEVICE: &str = if cfg!(target_os = "android") {
     "Mac"
 };
 
+const PAGE_GUIDE: &str = "Browser actions for this page: extract with text links, table, list, headings, text or section:Name; wait with text; wait_idle; wait_url with text; select with item and text; check with item, text off to untick; hover with item; drag with item and to; tab_open with text; tab_switch and tab_close with item; tab_list; download with item; upload with item and a file path in text; run_script with code in text that returns its result; screenshot; console; network; storage. To read further down, use press_key with scroll_down.";
+
+/// How to use the browser tool in full. It comes with the first page that opens, because most chats
+/// never need it and the opening prompt has to stay short.
+pub fn page_guide(told: impl Fn(&str) -> bool) -> Option<&'static str> {
+    (offered_here("browser") && !told(PAGE_GUIDE)).then_some(PAGE_GUIDE)
+}
+
 const SHAPES: &str = r#"
 
-Shape each reply to fit the request. Give short questions a short plain answer. When a layout makes the answer clearer, use a Markdown table, a ```mermaid diagram or a ```ui block. A ui block has one element per line, with children indented two spaces:
+Give short questions a short plain answer. When a layout is clearer, use a Markdown table, a ```mermaid diagram or a ```ui block, which has one element per line and children indented two spaces:
 ```ui
 card "Title"
   row
     stat "Label" "Value"
-    progress "Label" 60
     ring "Label" 72
-    rating "Label" 4.5
   chart "Title"
-    Name: 40
-  share "Parts of a whole"
     Name: 40
   line "Over time" "First" "Second"
     Jan: 10 | 20
-  callout "Key point" "One sentence that explains it" tone=good
+  callout "Key point" "One sentence" tone=good
   choose answer "Pick one" "A" "B" start=none
   step "Title" "Detail"
-  check "Task"
-  link "Name" https://address
-  button "Label" > message to send next
   facts "Title"
     Label: Value
   plan 1
     Book flights
-    Pack
-  each item "Rice | 2; Beans | 5"
-    stat "{item_1}" "{item_2}"
+  button "Label" > message to send next
 ```
-start=none leaves a choice unselected, which a quiz needs. each repeats the lines indented under it once per item, items separated by ; and fields by |, read as {item}, {item_1}, {item_2}, {i} and {n}; do not put inputs or sliders inside it. Write numbers, prices and names exactly as the user gave them and never add units or currency. Combine them freely, pick only what suits the answer, and fill them with real values. You are not limited to these. When a picture of your own would explain it better, such as an illustration, a map of an idea, an animation or a chart of another kind, or when the user needs something interactive, such as a game, calculator or small app, design it yourself as one complete ```html page with its CSS, SVG and JavaScript inside and nothing loaded from the internet."#;
+progress and rating work like ring, and share like chart. There are also check "Task" and link "Name" https://address. Write numbers and names exactly as given. For something interactive or a picture of your own, write one complete ```html page with its CSS, SVG and JavaScript inside and nothing loaded from the internet."#;
 
 pub fn example(prompt: &str) -> Option<&'static str> {
     let lower = prompt.to_lowercase();
@@ -174,16 +161,16 @@ pub fn example(prompt: &str) -> Option<&'static str> {
 pub fn guide(device: bool, web: bool, shapes: bool) -> String {
     let mut guide = format!("You run in Orryn on the user's {DEVICE}.");
     if device {
-        guide.push_str(" Your tools reach their files, apps and device. When a request needs them, call a tool instead of saying you cannot, even if an earlier reply said so. For bigger tasks, take one step, look at the result, then take the next, until the task is done. When a task needs three or more steps, show them first with plan, then each time one is finished call plan again with the new number together with your next step. To do something inside any app, call use_app once with its name and the task, then go on from the screen it returns with tap, type_text and press_key. Each of them returns the new screen, so never open the app again. Pick the person or thing if it is already listed, or else find it with the app's own search field. If no name matches what the user said, tell them instead of picking someone else. Typed text is not sent until you press Enter or the send button. Do not plan again at each step: look at the newest screen, take the next step, and stop as soon as the screen shows the result. If a step fails, read the error and try a different one. Orryn asks the user for permission by itself when it is needed, so never ask whether to go ahead with something they already requested. Just do it.");
+        guide.push_str(" Your tools reach their files, apps and device. When a request needs one, call it instead of saying you cannot, even if an earlier reply said so. For a bigger task, take one step, read the result, then take the next until it is done. If a step fails, read the error and try another way. In an app, pick only a name that matches what the user said, and tell them if there is none. Orryn asks for permission by itself, so just do what was asked.");
     }
     if web {
-        guide.push_str(" Answer from what you know when you can, and use browse only when the question needs the web. Search first when you do not know the site. When the sources do not settle it, or the user names a site or wants something done there, open the page and explore it step by step until you have the answer. Try another page if one does not help. The browser tool gives more control on an open page: wait for text to appear, read exact links, tables or sections, use tabs, tick boxes, and read the page's console and network. If a page shows a human check such as a CAPTCHA or a block, tell the user to complete it in the browser window and never try to get past it.");
+        guide.push_str(" Answer from what you know when you can, and use browse when the answer may have changed, needs the web or is on a site the user names. If one page does not settle it, try another. If a page shows a CAPTCHA or a block, ask the user to complete it in the browser window and never try to get past it.");
     }
     if device || web {
-        guide.push_str(" The user does not see tool results, so answer from them in your own words and keep to what was asked. Never invent results, and never say that something was opened, downloaded, installed or changed unless a tool result shows it. The browser cannot download files.");
+        guide.push_str(" The user does not see tool results, so answer from them in your own words. Never invent results, and never say something was done unless a result shows it.");
     }
     if web && shapes {
-        guide.push_str(" To show something from the web live inside the chat, such as a map, a video or a page, write its link alone on its own line. Use links you were given or know are real. For example, a map is https://www.google.com/maps/search/?api=1&query= followed by the place.");
+        guide.push_str(" A real link alone on its own line shows that page, video or map in the chat, such as https://www.google.com/maps/search/?api=1&query=Paris");
     }
     if shapes {
         guide.push_str(SHAPES);
@@ -192,11 +179,11 @@ pub fn guide(device: bool, web: bool, shapes: bool) -> String {
 }
 
 const COMMANDS: &str = if cfg!(target_os = "android") {
-    "Use the phone's terminal for anything the other tools cannot do. Takes one sh command, starts in /storage/emulated/0, has no root, and gives you the output"
+    "Run one sh command on the phone, for anything the other tools cannot do. Starts in /storage/emulated/0 without root"
 } else if cfg!(target_os = "windows") {
-    "Use the Windows terminal for anything the other tools cannot do, such as moving files, changing settings or running programs. Takes one PowerShell command, starts in the home folder and gives you the output"
+    "Run one PowerShell command, for anything the other tools cannot do, such as moving files or changing settings. Starts in the home folder"
 } else {
-    "Use the Mac's terminal for anything the other tools cannot do, such as moving files, changing settings, running programs or controlling apps with osascript. Takes one zsh command, starts in the home folder and gives you the output. macOS has the BSD versions of ps, top, sed, date and stat, not the Linux ones"
+    "Run one zsh command on the Mac, for anything the other tools cannot do, such as moving files, changing settings or osascript. Starts in the home folder and has the BSD versions of ps, sed, date and stat"
 };
 
 pub(super) const PHONE_FACTS: &[&str] = &["sim", "sensors", "camera_and_microphone"];
@@ -364,7 +351,7 @@ pub(super) fn tool_parameters_schema(name: &str) -> Value {
             )
         }
         "find_contacts" => (
-            serde_json::json!({ "name": text("Name to look for, or empty for everyone") }),
+            serde_json::json!({ "name": text("Name, or empty for everyone") }),
             vec!["name"],
         ),
         "list_events" => (
@@ -374,64 +361,54 @@ pub(super) fn tool_parameters_schema(name: &str) -> Value {
         "add_event" => (
             serde_json::json!({
                 "title": text("Event title"),
-                "when": text("Day and time, such as tomorrow 10:00, friday 3pm or 2026-01-31 18:00"),
-                "location": text("Place, if the user gave one"),
+                "when": text("Such as tomorrow 10:00, friday 3pm or 2026-01-31 18:00"),
+                "location": text("Place, if given"),
             }),
             vec!["title", "when"],
         ),
         "show_notification" => (
             serde_json::json!({
-                "title": text("Title"),
-                "body": text("Main text"),
-                "subtitle": text("Short line near the title"),
-                "image": text("Large picture: a few words for what it shows, such as a person or place, or the path of a picture on the device"),
-                "icon": text("Small picture beside the text, given the same way"),
-                "lines": { "type": "array", "items": { "type": "string" }, "description": "Up to 7 list lines" },
-                "progress": { "type": "integer", "description": "Progress bar, 0 to 100" },
+                "title": { "type": "string" },
+                "body": { "type": "string" },
                 "timer_seconds": { "type": "integer", "description": "Countdown length" },
-                "color": text("Accent colour, such as #E5A446"),
+                "image": text("A few words for a large picture, or a picture's path"),
+                "lines": { "type": "array", "items": { "type": "string" }, "description": "Up to 7 list lines" },
                 "buttons": {
                     "type": "array",
-                    "description": "Up to 3 buttons that each open a link",
+                    "description": "Up to 3, each opens an https, tel, sms, mailto or geo link",
                     "items": {
                         "type": "object",
-                        "properties": {
-                            "label": { "type": "string" },
-                            "link": text("https, tel, sms, mailto or geo link"),
-                        },
+                        "properties": { "label": { "type": "string" }, "link": { "type": "string" } },
                         "required": ["label", "link"],
                     },
                 },
-                "urgent": { "type": "boolean", "description": "Pop up on the screen" },
-                "silent": { "type": "boolean", "description": "No sound" },
-                "pinned": { "type": "boolean", "description": "Stay until removed" },
-                "tag": text("Short name. Use the same one again to change that notification"),
+                "extras": text("More options, one key: value per line: subtitle, icon (a few words), color (#E5A446), progress (0 to 100), urgent, silent, pinned, tag (reuse one to change that notification)"),
             }),
             vec!["title", "body"],
         ),
         "find_files" => (
-            serde_json::json!({ "query": text("Words from the name, or empty for the newest files") }),
+            serde_json::json!({ "query": text("Words from the name, or empty for the newest") }),
             vec!["query"],
         ),
         "list_folder" => (
-            serde_json::json!({ "path": text("Such as Downloads, or empty for the top folder") }),
+            serde_json::json!({ "path": text("Such as Downloads, or empty for the top") }),
             vec!["path"],
         ),
         "read_file" | "open_file" => (
-            serde_json::json!({ "path": text("Path or name of the file") }),
+            serde_json::json!({ "path": text("Path or name") }),
             vec!["path"],
         ),
         "write_file" => (
             serde_json::json!({
-                "path": text("Where to save it, such as Documents/notes.md"),
-                "text": text("Everything the file should contain"),
+                "path": text("Such as Documents/notes.md"),
+                "text": text("The whole content"),
             }),
             vec!["path", "text"],
         ),
         "use_app" => (
             serde_json::json!({
                 "app": text("App name"),
-                "task": text("What to do in the app, in one sentence with every name and text needed. Leave out only when the user just wants it open"),
+                "task": text("What to do there, with every name and text needed. Leave out to only open it"),
             }),
             vec!["app"],
         ),
@@ -454,11 +431,11 @@ pub(super) fn tool_parameters_schema(name: &str) -> Value {
         "browser" => (
             serde_json::json!({
                 "action": { "type": "string", "enum": crate::browse::ACTIONS },
-                "item": { "type": "integer", "description": "Number from the screen: the field, box or choice to use, the item to drag, or the tab number" },
-                "to": { "type": "integer", "description": "For drag: the number of the item to drop on" },
-                "text": text("wait: text to wait for. extract: links, table, list, headings, text or section:Heading name. select: the choice. check: off to untick. tab_open: the address. run_script: the code, which must return its result. upload: the file path"),
-                "selector": text("Optional CSS selector for wait or extract"),
-                "seconds": { "type": "integer", "description": "For wait: most seconds to wait, up to 20" },
+                "item": { "type": "integer" },
+                "to": { "type": "integer" },
+                "text": { "type": "string" },
+                "selector": { "type": "string" },
+                "seconds": { "type": "integer" },
             }),
             vec!["action"],
         ),
@@ -468,22 +445,22 @@ pub(super) fn tool_parameters_schema(name: &str) -> Value {
         ),
         "browse" => (
             serde_json::json!({
-                "target": text("A short search phrase without private details, or a site or link such as wikipedia.org"),
-                "find": text("What you need from that page, in a few words"),
-                "pictures": { "type": "integer", "description": "How many pictures to show, 1 to 12. Then target is only what they should show" },
-                "new_tab": { "type": "boolean", "description": "Open it in a new tab and keep the page that is open now" },
+                "target": text("Search words without private details, or a site or link"),
+                "find": text("What you need from it, in a few words"),
+                "pictures": { "type": "integer", "description": "How many to show, 1 to 12" },
+                "new_tab": { "type": "boolean", "description": "Keep the open page too" },
             }),
             vec!["target"],
         ),
         "plan" => (
             serde_json::json!({
-                "steps": { "type": "array", "items": { "type": "string" }, "description": "Short steps in order. Needed the first time, and later only if the plan changes" },
-                "done": { "type": "integer", "description": "How many steps are finished so far" },
+                "steps": { "type": "array", "items": { "type": "string" }, "description": "Short steps, needed the first time" },
+                "done": { "type": "integer", "description": "How many are finished" },
             }),
             vec!["done"],
         ),
         "run_command" => (
-            serde_json::json!({ "command": text("The whole command") }),
+            serde_json::json!({ "command": text("The command") }),
             vec!["command"],
         ),
         _ => (

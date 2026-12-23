@@ -27,6 +27,11 @@ mkdir -p "$OUT_JNI"
 cp "${CARGO_TARGET_DIR:-$ROOT/target}/$TARGET/release/liborryn.so" "$OUT_JNI/"
 CXX_SHARED="$(ls "$ANDROID_NDK_HOME"/toolchains/llvm/prebuilt/*/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so | head -n 1)"
 cp "$CXX_SHARED" "$OUT_JNI/"
+for LIB in libsherpa-onnx-c-api.so libonnxruntime.so; do
+  FOUND="$(find "${CARGO_TARGET_DIR:-$ROOT/target}/$TARGET/release" -name "$LIB" | head -n 1)"
+  [[ -n "$FOUND" ]] || { echo "error: $LIB is missing from the build" >&2; exit 1; }
+  cp "$FOUND" "$OUT_JNI/"
+done
 
 echo "==> copying the Rune Android host"
 RUNE_MANIFEST="$(cargo metadata --format-version 1 --filter-platform "$TARGET" |

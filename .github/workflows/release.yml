@@ -42,6 +42,8 @@ jobs:
           if [ "${{ inputs.macos }}" = true ]; then find artifacts/Orryn-macOS -name '*.dmg' -exec cp {} release/ \;; fi
           cp "$(find artifacts/Orryn-Android-release -name app-release.apk)" "release/Orryn-$VERSION-android-arm64.apk"
           cp "$(find artifacts/Orryn-Windows -name orryn.exe)" "$(find artifacts/Orryn-Windows -name orryn-browser.exe)" windows/
+          find artifacts/Orryn-Windows -name '*.dll' -exec cp {} windows/ \;
+          test -f windows/onnxruntime.dll
           cp LICENSE NOTICE THIRD_PARTY_NOTICES.md windows/
           (cd windows && zip -q -9 "../release/Orryn-$VERSION-windows-x64.zip" ./*)
           if [ "${{ inputs.macos }}" = true ]; then test -f "release/Orryn-$VERSION-macos-arm64.dmg"; fi

@@ -58,6 +58,20 @@ pub struct AppSettings {
     pub slim_sidebar: bool,
     #[serde(default)]
     pub keep_logins: bool,
+    /// Which downloaded models passed the short tool check.
+    #[serde(default)]
+    pub tool_ratings: HashMap<ModelId, bool>,
+    /// Listens for "Hey Orryn" while the app is open.
+    #[serde(default)]
+    pub hey_orryn: bool,
+    /// Says calendar events aloud shortly before they start.
+    #[serde(default)]
+    pub voice_reminders: bool,
+    #[serde(default)]
+    pub voice_number: u8,
+    /// Spoken Hindi and Urdu sound alike, so the person says which one Orryn answers in.
+    #[serde(default)]
+    pub speak_urdu: bool,
 }
 
 fn two() -> usize {
@@ -98,6 +112,11 @@ impl Default for AppSettings {
             download_resume: false,
             slim_sidebar: false,
             keep_logins: false,
+            tool_ratings: HashMap::new(),
+            hey_orryn: false,
+            voice_reminders: false,
+            voice_number: 0,
+            speak_urdu: false,
         }
     }
 }
@@ -155,6 +174,8 @@ pub struct SavedMessage {
     pub unfinished: Option<u8>,
     #[serde(default)]
     pub guarded: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub heard: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

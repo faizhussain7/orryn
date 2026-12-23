@@ -14,6 +14,7 @@ mod settings;
 mod surface;
 mod theme;
 mod viewer;
+mod voice;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -42,10 +43,13 @@ use theme::{Kind, Pal, button, display, label, strong};
 
 pub use desktop::saved_frame;
 pub use scenes::{SCENES, SHOWCASE};
+pub use voice::SUMMON;
 
 pub const TITLE_BAR: f32 = 40.0;
 
 const MOBILE: bool = cfg!(any(target_os = "android", target_os = "ios"));
+/// How the hold to talk keys are written on this system.
+const TALK_KEYS: &str = if cfg!(target_os = "macos") { "⌥ ⇧ Space" } else { "Alt Shift Space" };
 const TOAST: Duration = Duration::from_millis(1900);
 const SPLASH: Duration = Duration::from_millis(1200);
 const SIDEBAR_W: f32 = 244.0;
@@ -147,6 +151,7 @@ pub struct App {
     pub follow: FollowUps,
     pub viewer: Option<viewer::Viewer>,
     pub pages: pages::Pages,
+    pub voice: crate::voice::Voice,
     pub browser: browse::Browser,
     pub meter: crate::meter::Meter,
     system_dark: AtomicBool,
@@ -205,6 +210,7 @@ impl App {
             follow: FollowUps::default(),
             viewer: None,
             pages: pages::Pages::default(),
+            voice: Default::default(),
             browser: browse::Browser::default(),
             meter: Default::default(),
             system_dark: AtomicBool::new(true),
@@ -767,6 +773,7 @@ impl App {
         let streaming = self.chat.pending();
         let mut changed = self.chat.sync(&self.state);
         changed |= self.math.changed();
+        changed |= self.drive_voice(tx);
         if streaming && !self.chat.pending() {
             tx.haptic(Haptic::Notify(rune::HapticOutcome::Success));
             self.suggest_follow_ups();
@@ -885,6 +892,10 @@ impl App {
 
     fn key(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
         match event.key {
+            Key::Escape if self.voice.open => {
+                self.close_voice();
+                true
+            }
             Key::Escape => {
                 if self.viewer.take().is_some()
                     || self.menu.take().is_some()
@@ -1238,6 +1249,12 @@ fn view(app: &App, cx: &mut Cx<App>) -> El {
     let shell = chat::session_menu(app, &kit, shell, &mut layer);
     sheets(app, &pal, &kit, cx, layout, &mut layer);
     layer.extend(pages::fullscreen(
+        app,
+        &pal,
+        [width, full_height],
+        [top.max(bar), right, bottom, left],
+    ));
+    layer.extend(voice::view(
         app,
         &pal,
         [width, full_height],

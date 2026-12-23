@@ -13,6 +13,9 @@ Run `scripts/regress.sh` before every release (add `--android` to build the phon
 | Reading | `src/regression/reading.rs` | Long files keep their start and the part you asked about, headings and table rows are found, short files are given whole. |
 | Page messages | `src/ui/pages.rs` tests | Every message a page can send is understood, and broken or oversized ones are ignored. |
 | Thinking loops | `src/llm/llama.rs` tests | A repeating thought is caught. |
+| Model formats | `src/llm/template.rs`, `src/llm/thoughts.rs`, `src/llm/grammar.rs` tests | Thought marks and tool-call formats are learned from sample templates, marks never leak into an answer, and every tool gets a whole grammar in every format. |
+| Talking | `src/voice/*.rs` tests | A pause is not the end, only heard words are kept after an interruption, sentences that were said never change, quick commands in 20 languages, the language of the voice, Hindi or Urdu. |
+| Opening prompt | `src/tools/regression.rs`, `src/regression/turns.rs` | It stays small, is the same for every question, and never says the opposite of what the tools do. |
 | Java | `scripts/regress.sh` | Every Java file compiles except the three that need the Rune library. This is the check that would have caught the 2.1.0 build failure. |
 | Generated cards, real pixels | `scripts/regress.sh` | Renders every card scene, dark and light, narrow and wide, with the real app and fails on a crash or blank picture. |
 | Both builds | `scripts/regress.sh` | Desktop and Android Rust builds. |
@@ -29,4 +32,5 @@ These need a real model or a phone, so they stay manual: [test-prompts.md](test-
 - Tool-call grammar with a real Qwen-style model.
 - Full screen, Improve drag selection and the saved pages sheet on a screen.
 - Android edge-to-edge and the keyboard.
+- Talking for real: the microphone, echo removal, "Hey Orryn", and each system's own voices.
 - Real websites, human checks and downloads.

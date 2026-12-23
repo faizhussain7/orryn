@@ -6,6 +6,7 @@ use rune::{AppHandle, MenuItem, Shortcut, Tray, TrayEvent, TrayIcon, TrayItem, T
 
 const APP_ID: &str = "com.mfhapps.orryn";
 const SUMMON: &str = "mod+shift+space";
+const TALK: &str = "alt+shift+space";
 
 static HANDLE: OnceLock<AppHandle<App>> = OnceLock::new();
 
@@ -41,6 +42,7 @@ fn tray(handle: AppHandle<App>) -> Option<Tray> {
         .menu(vec![
             TrayItem::action("open", "Open Orryn"),
             TrayItem::action("new", "New chat"),
+            TrayItem::action("talk", "Talk with Orryn"),
             TrayItem::Separator,
             TrayItem::action("quit", "Quit Orryn"),
         ]);
@@ -50,6 +52,10 @@ fn tray(handle: AppHandle<App>) -> Option<Tray> {
             "open" => summon(),
             "new" => {
                 handle.update(|app, tx| app.new_chat(tx));
+                summon();
+            }
+            "talk" => {
+                handle.update(|app, tx| app.voice_talk(tx));
                 summon();
             }
             "quit" => handle.quit(),
@@ -145,6 +151,9 @@ pub fn run() {
             app.go(Tab::Chat, tx);
             tx.focus("composer", false);
         })
+        .global_shortcut_hold(TALK, |app, event, tx| {
+            app.voice_hold(event.phase == rune::ShortcutPhase::Pressed, tx);
+        })
         .on_open_files(|app, paths, tx| app.attach_files(paths, tx))
         .on_open_args(|app: &mut App, launch, tx| {
             summon();
@@ -163,6 +172,7 @@ pub fn run() {
     };
 
     let _ = HANDLE.set(app.handle());
+    let _ = ui::SUMMON.set(summon);
     let _tray = (!rune::is_headless()).then(|| tray(app.handle())).flatten();
     let opened = files_in(std::env::args_os().skip(1), None);
     if cfg!(target_os = "windows") && !rune::is_headless() && !opened.is_empty() {

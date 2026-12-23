@@ -62,6 +62,9 @@ pub fn status(key: &str) -> Status {
     match key {
         "files" => files(),
         "notifications" => notices(false),
+        // Windows has one switch for all desktop apps and no question to ask.
+        #[cfg(target_os = "windows")]
+        "microphone" => Status::Allowed,
         _ => system::status(key),
     }
 }

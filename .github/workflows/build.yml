@@ -70,12 +70,23 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --release --locked
       - run: cargo build --release --locked --manifest-path browser/Cargo.toml --target-dir target
+      - name: Check that the app starts with only the files that ship
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory ship | Out-Null
+          Copy-Item target/release/orryn.exe, target/release/*.dll ship
+          Get-ChildItem ship | Select-Object Name, Length
+          $app = Start-Process ship/orryn.exe -ArgumentList '--snap ship/start.png --scene voice --size 412x892 --settle' -PassThru
+          if (-not $app.WaitForExit(120000)) { $app.Kill(); throw 'orryn.exe did not finish' }
+          if ($app.ExitCode -ne 0) { throw "orryn.exe stopped with $($app.ExitCode)" }
+          if ((Get-Item ship/start.png).Length -lt 8000) { throw 'The picture is blank' }
       - uses: actions/upload-artifact@v7
         with:
           name: Orryn-Windows
           path: |
             target/release/orryn.exe
             target/release/orryn-browser.exe
+            target/release/*.dll
           if-no-files-found: error
 
   android:

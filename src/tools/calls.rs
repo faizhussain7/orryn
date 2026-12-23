@@ -138,38 +138,55 @@ fn scalar(raw: &str) -> Value {
     }
 }
 
+const QUOTES: [&str; 3] = ["<|\"|>", "<escape>", "\""];
+
 fn braced_call(text: &str) -> Option<Value> {
-    let (name, mut rest) = text.trim().strip_prefix("call:")?.split_once('{')?;
-    let mut args = serde_json::Map::new();
+    let (name, rest) = text.trim().strip_prefix("call:")?.split_once('{')?;
+    let (args, _) = braced_fields(rest);
+    Some(serde_json::json!({ "name": name.trim(), "arguments": args }))
+}
+
+fn braced_fields(mut rest: &str) -> (Value, &str) {
+    let mut fields = serde_json::Map::new();
     loop {
         rest = rest.trim_start_matches(|c: char| c == ',' || c.is_whitespace());
-        if rest.is_empty() || rest.starts_with('}') {
-            break;
+        if let Some(after) = rest.strip_prefix('}') {
+            return (Value::Object(fields), after);
         }
         let Some((key, value)) = rest.split_once(':') else {
-            break;
+            return (Value::Object(fields), "");
         };
-        let key = key.replace("<|\"|>", "").replace("<escape>", "");
-        let value = value.trim_start();
-        let quote = ["<|\"|>", "<escape>", "\""]
-            .into_iter()
-            .find(|quote| value.starts_with(quote));
-        let found = match quote {
-            Some(quote) => {
-                let inner = &value[quote.len()..];
-                let end = inner.find(quote).unwrap_or(inner.len());
-                rest = inner[end..].strip_prefix(quote).unwrap_or_default();
-                Value::String(inner[..end].to_string())
-            }
-            None => {
-                let end = value.find([',', '}']).unwrap_or(value.len());
-                rest = &value[end..];
-                scalar(&value[..end])
-            }
-        };
-        args.insert(key.trim_matches(['"', ' ', '\n']).to_string(), found);
+        let key = QUOTES.iter().fold(key.to_string(), |key, quote| key.replace(quote, ""));
+        let (found, after) = braced_value(value.trim_start());
+        fields.insert(key.trim().to_string(), found);
+        rest = after;
     }
-    Some(serde_json::json!({ "name": name.trim(), "arguments": args }))
+}
+
+fn braced_value(text: &str) -> (Value, &str) {
+    if let Some(quote) = QUOTES.into_iter().find(|quote| text.starts_with(quote)) {
+        let inner = &text[quote.len()..];
+        let end = inner.find(quote).unwrap_or(inner.len());
+        let after = inner[end..].strip_prefix(quote).unwrap_or_default();
+        return (Value::String(inner[..end].to_string()), after);
+    }
+    if let Some(inner) = text.strip_prefix('{') {
+        return braced_fields(inner);
+    }
+    if let Some(mut rest) = text.strip_prefix('[') {
+        let mut items = Vec::new();
+        loop {
+            rest = rest.trim_start_matches(|c: char| c == ',' || c.is_whitespace());
+            if rest.is_empty() || rest.starts_with([']', '}']) {
+                return (Value::Array(items), rest.strip_prefix(']').unwrap_or(rest));
+            }
+            let (item, after) = braced_value(rest);
+            items.push(item);
+            rest = after;
+        }
+    }
+    let end = text.find([',', '}', ']']).unwrap_or(text.len());
+    (scalar(&text[..end]), &text[end..])
 }
 
 fn python_calls(text: &str) -> Vec<Value> {
@@ -415,7 +432,24 @@ fn parse_xml_function_call(raw: &str, seq: usize) -> Option<Read> {
     parse_tool_value(&synth, seq)
 }
 
+/// Adds options that were written together as `key: value` lines.
+fn with_extras(args: &Value) -> Value {
+    let mut args = args.clone();
+    let Some(extras) = args["extras"].as_str().map(str::to_string) else {
+        return args;
+    };
+    for part in extras.split(['\n', ';']) {
+        let (key, value) = part.split_once(':').unwrap_or((part, "true"));
+        let key = key.trim().trim_start_matches("- ").to_lowercase();
+        if !key.is_empty() && args[&key].is_null() {
+            args[&key] = value.trim().into();
+        }
+    }
+    args
+}
+
 fn design(args: &Value) -> Design {
+    let args = &with_extras(args);
     let text = |value: &Value, key: &str| match &value[key] {
         Value::String(text) => text.trim().to_string(),
         Value::Number(number) => number.to_string(),
@@ -429,7 +463,10 @@ fn design(args: &Value) -> Design {
             .ok()
             .filter(|number| *number >= 0.0)
     };
-    let yes = |key: &str| args[key] == true || args[key] == "true";
+    let yes = |key: &str| {
+        args[key] == true
+            || args[key].as_str().is_some_and(|v| ["true", "yes"].contains(&v.to_lowercase().as_str()))
+    };
     let items = |key: &str| match &args[key] {
         Value::Array(items) => items.clone(),
         Value::String(text) => {
@@ -1031,6 +1068,29 @@ mod tests {
             &extract_llm_tool_calls(lines)[..],
             [(_, Ok(ToolCall::WriteFile { text, .. }))] if text == "one\ntwo \\d"
         ));
+    }
+
+    #[test]
+    fn lists_and_groups_are_read_in_the_braced_format() {
+        let text = "<|tool_call>call:show_notification{body:<|\"|>a, b}<|\"|>,buttons:[{label:<|\"|>Call<|\"|>,link:<|\"|>tel:123<|\"|>}],lines:[<|\"|>one<|\"|>,<|\"|>two<|\"|>],timer_seconds:60,title:<|\"|>Tea<|\"|>}<tool_call|>";
+        let Ok(ToolCall::SendReminder { design }) = extract_llm_tool_calls(text).remove(0).1 else {
+            panic!("not read");
+        };
+        assert_eq!(design.body, "a, b}");
+        assert_eq!(design.lines, ["one", "two"]);
+        assert_eq!(design.buttons[0].link, "tel:123");
+        assert_eq!((design.timer, design.title.as_str()), (60, "Tea"));
+    }
+
+    #[test]
+    fn notification_extras_are_read_from_lines() {
+        let text = r##"<tool_call>{"name":"show_notification","arguments":{"title":"Tea","body":"Ready","extras":"color: #E5A446\npinned: true; urgent\nprogress: 40%"}}</tool_call>"##;
+        let Ok(ToolCall::SendReminder { design }) = extract_llm_tool_calls(text).remove(0).1 else {
+            panic!("not read");
+        };
+        assert_eq!(design.color, "#E5A446");
+        assert!(design.pinned && design.urgent && !design.silent);
+        assert_eq!(design.percent, Some(40));
     }
 
     #[test]

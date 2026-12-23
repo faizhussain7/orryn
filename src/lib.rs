@@ -37,6 +37,7 @@ pub mod thinking;
 pub mod tools;
 pub mod ui;
 pub mod update;
+pub mod voice;
 pub mod web;
 
 #[cfg(target_os = "android")]

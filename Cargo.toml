@@ -1,6 +1,6 @@
 [package]
 name = "orryn"
-version = "2.2.1"
+version = "3.0.0"
 edition = "2024"
 rust-version = "1.99"
 authors = ["MFH Apps", "MFH APP Studio"]
@@ -33,7 +33,7 @@ sha2 = "0.10"
 chacha20poly1305 = "0.10"
 zeroize = { version = "1", features = ["derive"] }
 uuid = { version = "1", features = ["v4", "serde"] }
-chrono = { version = "0.4", features = ["serde", "clock"] }
+chrono = { version = "0.4", features = ["serde", "clock", "unstable-locales"] }
 hf-chat-template = "1.0.0"
 llama-cpp-sys-2 = { version = "0.1.161", optional = true, default-features = false }
 calamine = "0.40"
@@ -41,12 +41,19 @@ cfb = "0.17"
 lopdf = { version = "0.48", default-features = false }
 roxmltree = "0.21"
 pulldown-cmark = { version = "0.13", default-features = false }
+whatlang = "0.18"
+tar = { version = "0.4", default-features = false }
+bzip2 = "0.6"
 zip = { version = "9", default-features = false, features = ["deflate-flate2", "deflate-flate2-zlib-rs"] }
 
 [target.'cfg(any(target_os = "android", target_os = "linux"))'.dependencies]
 libc = "0.2"
 
+[target.'cfg(not(target_os = "windows"))'.dependencies]
+sherpa-onnx = "2.0.4"
+
 [target.'cfg(target_os = "android")'.dependencies]
+ndk = { version = "0.9", default-features = false, features = ["audio", "api-level-30"] }
 jni = "0.21"
 sha2 = { version = "0.10", features = ["asm"] }
 llama-cpp-2 = { version = "0.1.161", optional = true, default-features = false, features = ["android-shared-stdcxx"] }
@@ -66,6 +73,7 @@ objc2 = "0.6"
 block2 = "0.6"
 objc2-foundation = "0.3"
 objc2-app-kit = { version = "0.3", features = ["NSImage", "NSImageRep", "NSBitmapImageRep"] }
+objc2-av-foundation = { version = "0.3", default-features = false, features = ["std", "AVCaptureDevice", "AVMediaFormat", "block2"] }
 objc2-web-kit = { version = "0.3", features = ["WKWebView", "WKSnapshotConfiguration", "block2"] }
 objc2-core-foundation = "0.3"
 objc2-contacts = "0.3"
@@ -75,9 +83,11 @@ objc2-photos = "0.3"
 sha2 = { version = "0.10", features = ["asm"] }
 keyring = { version = "3", features = ["apple-native"] }
 llama-cpp-2 = { version = "0.1.161", optional = true, default-features = false, features = ["metal"] }
+coreaudio-rs = "0.14.2"
 
 [target.'cfg(target_os = "windows")'.dependencies]
-windows = { version = "0.62", features = ["Data_Xml_Dom", "Devices_Bluetooth", "Devices_Enumeration", "Devices_Geolocation", "Devices_Radios", "Foundation_Collections", "Security_Authorization_AppCapabilityAccess", "UI_Notifications", "Win32_Foundation", "Win32_System_Com", "Win32_System_Ole", "Win32_System_Threading", "Win32_System_Variant", "Win32_UI_Accessibility", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
+sherpa-onnx = { version = "2.0.4", default-features = false, features = ["shared"] }
+windows = { version = "0.62", features = ["Data_Xml_Dom", "Devices_Bluetooth", "Devices_Enumeration", "Devices_Geolocation", "Devices_Radios", "Foundation", "Foundation_Collections", "Media_Core", "Media_SpeechSynthesis", "Storage_Streams", "Security_Authorization_AppCapabilityAccess", "UI_Notifications", "Win32_Foundation", "Win32_Media_Audio", "Win32_Security", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Ole", "Win32_System_Threading", "Win32_System_Variant", "Win32_UI_Accessibility", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
 windows-sys = { version = "0.61", features = ["Win32_System_Performance", "Win32_System_Power"] }
 keyring = { version = "3", features = ["windows-native"] }
 
