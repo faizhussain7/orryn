@@ -282,6 +282,7 @@ pub struct OrrynState {
     memories_locked: bool,
     sessions_locked: bool,
     pub storage_warning: Option<String>,
+    pub graphics_failed: bool,
     ephemeral: bool,
 }
 
@@ -289,8 +290,11 @@ impl OrrynState {
     pub fn load() -> Self {
         let _ = crate::models::cleanup_orphan_partials();
         let device = DeviceProfile::detect();
-        let settings: AppSettings = load_json("settings.json").unwrap_or_default();
+        let mut settings: AppSettings = load_json("settings.json").unwrap_or_default();
         settings.apply_downloads();
+        let graphics_failed = settings.graphics && crate::llm::graphics::stopped_working();
+        settings.graphics &= !graphics_failed;
+        crate::llm::graphics::allow(settings.graphics);
         let mut cached: Vec<ModelInfo> =
             load_json("catalog_cache.json").unwrap_or_else(|| fallback_catalog(&device));
         for m in &mut cached {
@@ -328,6 +332,7 @@ impl OrrynState {
             starters: starters.items,
             settings,
             storage_warning: memories.warning.or(sessions.warning),
+            graphics_failed,
             memories_locked: memories.locked,
             sessions_locked: sessions.locked,
             memories: memories.items,
@@ -370,6 +375,7 @@ impl OrrynState {
             memories_locked: false,
             sessions_locked: false,
             storage_warning: None,
+            graphics_failed: false,
             ephemeral: true,
         }
     }

@@ -156,6 +156,8 @@ const FIND: &[(&str, Page, &str)] = &[
     ("Theme", Page::General, "dark light system colour color appearance"),
     ("Text size", Page::General, "font bigger larger smaller zoom scale"),
     ("Heat and battery", Page::General, "hot warm slow power saver performance care"),
+    #[cfg(target_os = "windows")]
+    ("Graphics card", Page::General, "gpu nvidia amd radeon geforce arc vulkan faster speed"),
     ("Haptics", Page::General, "vibration touch"),
     ("Open at login", Page::General, "start startup"),
     ("Keyboard shortcuts", Page::General, "keys"),

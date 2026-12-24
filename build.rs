@@ -4,9 +4,17 @@ fn main() {
         embed_resource::compile("packaging/windows/orryn.rc", embed_resource::NONE)
             .manifest_optional()
             .expect("embed Windows resources");
+        #[cfg(feature = "llm")]
+        graphics();
     }
     #[cfg(feature = "llm")]
     ear();
+}
+
+#[cfg(feature = "llm")]
+fn graphics() {
+    println!("cargo:rustc-link-arg=/DELAYLOAD:vulkan-1.dll");
+    println!("cargo:rustc-link-lib=delayimp");
 }
 
 #[cfg(feature = "llm")]

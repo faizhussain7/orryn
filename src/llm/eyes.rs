@@ -10,6 +10,7 @@ use llama_cpp_2::mtmd::{
 use llama_cpp_2::token::LlamaToken;
 
 use super::Photo;
+use super::graphics::Place;
 
 pub const SIGHT: u32 = if cfg!(target_os = "android") { 512 } else { 1024 };
 const BROKEN: &str =
@@ -43,9 +44,10 @@ fn mark(id: &str) -> LlamaToken {
 }
 
 impl Eyes {
-    pub fn open(path: &Path, model: &LlamaModel, threads: i32) -> Result<Self, String> {
+    pub fn open(path: &Path, model: &LlamaModel, threads: i32, place: Place) -> Result<Self, String> {
+        let size = std::fs::metadata(path).map_or(0, |file| file.len());
         let params = MtmdContextParams {
-            use_gpu: cfg!(target_os = "macos"),
+            use_gpu: place.takes(size),
             print_timings: false,
             n_threads: threads,
             media_marker: CString::new(marker()).map_err(|e| e.to_string())?,

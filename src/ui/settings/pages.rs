@@ -9,6 +9,7 @@ use super::rows::{choice, fact, fold, group, leads, line, pressable, switch, sys
 use super::{Page, about, activity, backup, mobile, routines};
 use crate::access::Access;
 use crate::device::human_bytes;
+use crate::llm::graphics;
 use crate::state::AppSettings;
 use crate::thinking::Thinking;
 use crate::tools;
@@ -624,6 +625,18 @@ fn keys(pal: &Pal, shown: &str) -> El {
     caps
 }
 
+fn graphics(pal: &Pal, kit: &Kit, settings: &AppSettings) -> El {
+    let hint = match graphics::card() {
+        _ if settings.graphics && graphics::needs_restart() => "Starts after you open Orryn again".into(),
+        Some(card) if settings.graphics => format!("{card} answers when the model fits in its memory"),
+        _ => "Answers come faster on a separate graphics card, if this computer has one".into(),
+    };
+    group(pal, "Graphics card", "", [switch(pal, kit, "Use the graphics card", &hint, settings.graphics, |s| {
+        s.graphics = !s.graphics;
+        graphics::allow(s.graphics);
+    })])
+}
+
 fn general(app: &App, pal: &Pal, kit: &Kit, settings: &AppSettings, width: f32) -> Vec<El> {
     let mut parts = vec![
         group(pal, "Theme", "", [themes(pal, settings, width)]),
@@ -637,6 +650,9 @@ fn general(app: &App, pal: &Pal, kit: &Kit, settings: &AppSettings, width: f32) 
             |s| s.go_easy = !s.go_easy,
         )]),
     ];
+    if cfg!(target_os = "windows") {
+        parts.push(graphics(pal, kit, settings));
+    }
     if MOBILE {
         parts.push(group(
             pal,

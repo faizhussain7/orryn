@@ -4,9 +4,10 @@ use std::path::Path;
 use llama_cpp_2::context::LlamaContext;
 use llama_cpp_2::context::params::LlamaContextParams;
 use llama_cpp_2::llama_batch::LlamaBatch;
-use llama_cpp_2::model::params::LlamaModelParams;
 use llama_cpp_2::model::LlamaModel;
 use llama_cpp_2::token::LlamaToken;
+
+use super::graphics::Place;
 
 const LONGEST: usize = 512;
 const TOGETHER: usize = 8;
@@ -20,7 +21,7 @@ pub struct Sense<'m> {
 pub fn with<R>(path: &Path, work: impl FnOnce(&mut Sense) -> R) -> Result<R, String> {
     let backend = super::llama::backend()?;
     let threads = if cfg!(target_os = "android") { 2 } else { 4 };
-    let model = LlamaModel::load_from_file(backend, path, &LlamaModelParams::default())
+    let model = LlamaModel::load_from_file(backend, path, &Place::helper().params())
         .map_err(|e| format!("The search helper could not be opened: {e}"))?;
     let settings = LlamaContextParams::default()
         .with_n_ctx(NonZeroU32::new(ROOM as u32))

@@ -2,9 +2,11 @@ use std::fs::File;
 use std::io::{BufReader, Read};
 use std::path::Path;
 
+const COUNT: u32 = 4;
 const STRING: u32 = 8;
 const ARRAY: u32 = 9;
-const TEMPLATE_KEY: &[u8] = b"tokenizer.chat_template";
+const TEMPLATE_KEY: &str = "tokenizer.chat_template";
+const LAYERS_KEY: &str = ".block_count";
 const MAX_STRING: u64 = 1 << 20;
 const MAX_ENTRIES: u64 = 10_000;
 const MAX_ITEMS: u64 = 10_000_000;
@@ -18,6 +20,20 @@ pub fn supports_tools(path: &Path) -> bool {
 }
 
 fn chat_template(path: &Path) -> Option<String> {
+    find(path, |key, kind, file| match kind {
+        STRING if key == TEMPLATE_KEY => read_string(file).map(|text| String::from_utf8_lossy(&text).into_owned()),
+        _ => None,
+    })
+}
+
+pub fn layers(path: &Path) -> Option<u32> {
+    find(path, |key, kind, file| match kind {
+        COUNT if key.ends_with(LAYERS_KEY) => read_u32(file),
+        _ => None,
+    })
+}
+
+fn find<T>(path: &Path, wanted: impl Fn(&str, u32, &mut BufReader<File>) -> Option<T>) -> Option<T> {
     let mut file = BufReader::new(File::open(path).ok()?);
     let mut magic = [0u8; 4];
     file.read_exact(&mut magic).ok()?;
@@ -29,8 +45,8 @@ fn chat_template(path: &Path) -> Option<String> {
     for _ in 0..entries.min(MAX_ENTRIES) {
         let key = read_string(&mut file)?;
         let kind = read_u32(&mut file)?;
-        if key == TEMPLATE_KEY && kind == STRING {
-            return String::from_utf8(read_string(&mut file)?).ok();
+        if let Some(found) = wanted(&String::from_utf8_lossy(&key), kind, &mut file) {
+            return Some(found);
         }
         skip(&mut file, kind, 0)?;
     }

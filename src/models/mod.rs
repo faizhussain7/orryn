@@ -1,7 +1,7 @@
 mod catalog;
 mod download;
 mod fit;
-mod gguf;
+pub(crate) mod gguf;
 mod hub;
 pub mod parts;
 pub mod sight;

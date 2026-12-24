@@ -468,6 +468,14 @@ impl App {
         supported
     }
 
+    fn graphics_gave_up(&mut self, tx: &mut Tx) {
+        if !std::mem::take(&mut self.state.write().graphics_failed) {
+            return;
+        }
+        self.state.read().save_settings();
+        self.say("Orryn closed while using the graphics card, so the processor answers now. You can change this in Settings", tx);
+    }
+
     pub fn flip(&mut self, change: fn(&mut crate::state::AppSettings), tx: &mut Tx) {
         {
             let mut state = self.state.write();
@@ -911,6 +919,7 @@ impl App {
             }
             crate::update::ready(self.wake());
             self.learn_chats();
+            self.graphics_gave_up(tx);
         }
         if !self.frozen && crate::update::wanted() {
             self.update_wanted(tx);

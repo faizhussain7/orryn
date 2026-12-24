@@ -166,6 +166,7 @@ pub fn run() {
                 app.attach_files(&paths, tx);
             }
         })
+        .on_quit(|_, _| orryn::llm::graphics::settled())
         .on_placement(|app, placement, tx| {
             app.window_placed(placement, tx);
             false

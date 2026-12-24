@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 use crate::care::Pace;
 
 use super::eyes::{self, Eyes, Look, SIGHT};
+use super::graphics::{self, Place};
 use super::template::Template;
 use super::thoughts::Follow;
 use super::loops;
@@ -128,6 +129,8 @@ struct CachedRuntime {
     eyes: Option<Eyes>,
     wide: bool,
     model: *mut LlamaModel,
+    place: Place,
+    changes: u32,
     n_ctx: u32,
     ctx_limit: u32,
     cached_tokens: Vec<LlamaToken>,
@@ -161,6 +164,7 @@ pub(super) fn backend() -> Result<&'static LlamaBackend, String> {
     BACKEND
         .get_or_init(|| {
             check_cpu()?;
+            graphics::prepare();
             LlamaBackend::init().map_err(|e| format!("llama backend init: {e}"))
         })
         .as_ref()
@@ -236,7 +240,7 @@ fn attention_window(model: &LlamaModel) -> Option<usize> {
         .ok()
 }
 
-fn context_limit(model: &LlamaModel) -> u32 {
+fn context_limit(model: &LlamaModel, place: Place) -> u32 {
     let trained = match model.n_ctx_train() {
         0 => START_CTX,
         n => n,
@@ -260,8 +264,9 @@ fn context_limit(model: &LlamaModel) -> u32 {
         u64::from(model.n_layer()) * kv_heads * (width("key_length") + width("value_length"));
     let per_token = cells * 17 / 16 + 1024;
     let weights = model.size();
-    let spare =
-        crate::device::model_memory().saturating_sub(weights + weights / 10 + RUNTIME_MEMORY);
+    let spare = crate::device::model_memory()
+        .saturating_sub(weights + weights / 10 + RUNTIME_MEMORY)
+        .min(place.chat_room(weights).unwrap_or(u64::MAX));
     let fits = u32::try_from(spare / per_token).unwrap_or(u32::MAX) / 256 * 256;
     trained.min(fits.max(START_CTX))
 }
@@ -386,7 +391,7 @@ fn open_eyes(rt: &mut CachedRuntime, path: &Path) -> Result<(), String> {
             return Err("There isn't enough free memory to look at photos. Close other apps or choose a smaller model.".into());
         }
     }
-    rt.eyes = Some(Eyes::open(path, model, threads())?);
+    rt.eyes = Some(Eyes::open(path, model, threads(), rt.place)?);
     Ok(())
 }
 
@@ -425,13 +430,41 @@ fn measure(
     Ok(prompt)
 }
 
+struct Opened {
+    model: Box<LlamaModel>,
+    ctx: LlamaContext<'static>,
+    ctx_limit: u32,
+}
+
+fn open_on(path: &Path, place: Place) -> Result<Opened, String> {
+    let _busy = place.busy();
+    let model = Box::new(super::load::open(backend()?, path, place)?);
+    let lasting: &'static LlamaModel = unsafe { &*std::ptr::from_ref(model.as_ref()) };
+    let mut ctx_limit = context_limit(lasting, place);
+    let mut size = START_CTX.min(ctx_limit);
+    let (ctx, compact) = loop {
+        match open_context(lasting, size, false) {
+            Ok(opened) => break opened,
+            Err(_) if size / 2 >= SMALLEST_CTX => {
+                size /= 2;
+                ctx_limit = size;
+            }
+            Err(e) => return Err(e),
+        }
+    };
+    if !compact {
+        ctx_limit = (ctx_limit / 2).max(size);
+    }
+    Ok(Opened { model, ctx, ctx_limit })
+}
+
 fn ensure_runtime<'a>(
     guard: &'a mut Option<CachedRuntime>,
     path: &Path,
 ) -> Result<&'a mut CachedRuntime, String> {
     settle();
     let need_load = match guard.as_ref() {
-        Some(rt) => rt.path != path || rt.ctx.is_none(),
+        Some(rt) => rt.path != path || rt.ctx.is_none() || rt.changes != graphics::changes(),
         None => true,
     };
     if !need_load {
@@ -439,31 +472,20 @@ fn ensure_runtime<'a>(
     }
     if need_load {
         *guard = None;
-        let be = backend()?;
+        backend()?;
+        let changes = graphics::changes();
+        let mut place = Place::choose(path);
         super::warm::read_through(path);
-        let boxed = Box::new(super::load::open(be, path)?);
-        let model_ptr = Box::into_raw(boxed);
-        let model_ref: &'static LlamaModel = unsafe { &*model_ptr };
-        let mut ctx_limit = context_limit(model_ref);
-        let mut size = START_CTX.min(ctx_limit);
-        let (ctx, compact) = loop {
-            match open_context(model_ref, size, false) {
-                Ok(opened) => break opened,
-                Err(_) if size / 2 >= SMALLEST_CTX => {
-                    size /= 2;
-                    ctx_limit = size;
-                }
-                Err(e) => {
-                    unsafe {
-                        drop(Box::from_raw(model_ptr));
-                    }
-                    return Err(e);
-                }
+        let opened = open_on(path, place).or_else(|error| {
+            if !place.on_card() {
+                return Err(error);
             }
-        };
-        if !compact {
-            ctx_limit = (ctx_limit / 2).max(size);
-        }
+            place = Place::Processor;
+            open_on(path, place)
+        })?;
+        let Opened { model, ctx, ctx_limit } = opened;
+        let model_ptr = Box::into_raw(model);
+        let model_ref: &'static LlamaModel = unsafe { &*model_ptr };
 
         let raw_tmpl = model_ref
             .chat_template(None)
@@ -485,6 +507,8 @@ fn ensure_runtime<'a>(
             eyes: None,
             wide: false,
             model: model_ptr,
+            place,
+            changes,
             cached_tokens: Vec::new(),
             marks: Vec::new(),
             rewinds: !model_ref.is_hybrid() && !model_ref.is_recurrent(),
@@ -988,6 +1012,7 @@ impl InferenceEngine for LlamaEngine {
             guard
         });
         let rt = ensure_runtime(&mut guard, &self.path)?;
+        let _busy = rt.place.busy();
         let model: &LlamaModel = unsafe { &*rt.model };
 
         let mut unseen = Vec::new();
@@ -1309,6 +1334,26 @@ mod memory_tests {
                 assert!(far < FAR, "restored {restore}, off by {far}\nfresh {wanted:?}\nkept {got:?}");
             }
         }
+    }
+
+    #[test]
+    #[ignore = "needs a PC with a graphics card and ORRYN_MODEL, the path of a model file"]
+    fn the_graphics_card_answers_like_the_processor() {
+        let path = PathBuf::from(std::env::var("ORRYN_MODEL").expect("ORRYN_MODEL"));
+        let mut slot = None;
+        let mut answer = |on: bool| {
+            graphics::allow(on);
+            let rt = ensure_runtime(&mut slot, &path).unwrap();
+            let model: &LlamaModel = unsafe { &*rt.model };
+            let words = model.vocab().tokenize(b"Once upon a time, there was a little", true, true);
+            (rt.place, best(&next(rt, &words)))
+        };
+        let (card, first) = answer(true);
+        let (processor, second) = answer(false);
+        let (again, third) = answer(true);
+        assert!(card.on_card() && again.on_card(), "{card:?} {:?}", graphics::card());
+        assert_eq!(processor, Place::Processor);
+        assert_eq!((first, first), (second, third));
     }
 
     fn sample(path: &str) -> Photo {

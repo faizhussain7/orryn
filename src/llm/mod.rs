@@ -5,6 +5,22 @@ mod echo;
 mod eyes;
 #[cfg(feature = "llm")]
 mod grammar;
+#[cfg(feature = "llm")]
+pub mod graphics;
+#[cfg(not(feature = "llm"))]
+pub mod graphics {
+    pub fn allow(_: bool) {}
+    pub fn settled() {}
+    pub fn stopped_working() -> bool {
+        false
+    }
+    pub fn needs_restart() -> bool {
+        false
+    }
+    pub fn card() -> Option<String> {
+        None
+    }
+}
 #[cfg(test)]
 pub mod scripted;
 
