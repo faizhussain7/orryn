@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::Value;
 
-use super::{ChatMsg, GenerationStats, InferenceEngine};
+use super::{ChatMsg, GenerationStats, InferenceEngine, Shape};
 use crate::state::SharedState;
 
 static SCRIPTS: Mutex<Option<HashMap<usize, Arc<Script>>>> = Mutex::new(None);
@@ -12,11 +12,14 @@ static SCRIPTS: Mutex<Option<HashMap<usize, Arc<Script>>>> = Mutex::new(None);
 #[derive(Default)]
 pub struct Script {
     replies: Mutex<VecDeque<String>>,
+    verdicts: Mutex<VecDeque<bool>>,
     pub seen: Mutex<Vec<Seen>>,
+    pub checks: Mutex<usize>,
 }
 
 #[derive(Clone, Debug)]
 pub struct Seen {
+    pub shape: Shape,
     pub users: Vec<String>,
     pub tools: Vec<String>,
     pub results: Vec<String>,
@@ -36,6 +39,10 @@ impl Script {
 
     pub fn seen(&self, at: usize) -> Seen {
         self.seen.lock().unwrap()[at].clone()
+    }
+
+    pub fn judge(&self, verdicts: &[bool]) {
+        self.verdicts.lock().unwrap().extend(verdicts);
     }
 
     pub fn left(&self) -> usize {
@@ -63,7 +70,7 @@ fn key(state: &SharedState) -> usize {
 pub fn install(state: &SharedState, replies: &[&str]) -> Install {
     let script = Arc::new(Script {
         replies: Mutex::new(replies.iter().map(|reply| reply.to_string()).collect()),
-        seen: Mutex::default(),
+        ..Script::default()
     });
     let key = key(state);
     SCRIPTS
@@ -74,13 +81,14 @@ pub fn install(state: &SharedState, replies: &[&str]) -> Install {
     Install { key, script }
 }
 
-pub fn engine(state: &SharedState) -> Option<Box<dyn InferenceEngine>> {
+pub fn engine(state: &SharedState, shape: Shape) -> Option<Box<dyn InferenceEngine>> {
     let script = SCRIPTS.lock().unwrap().as_ref()?.get(&key(state))?.clone();
-    Some(Box::new(Scripted { script }))
+    Some(Box::new(Scripted { script, shape }))
 }
 
 struct Scripted {
     script: Arc<Script>,
+    shape: Shape,
 }
 
 impl InferenceEngine for Scripted {
@@ -104,7 +112,14 @@ impl InferenceEngine for Scripted {
         cancel: &AtomicBool,
         on_chunk: &mut dyn FnMut(&str) -> bool,
     ) -> Result<GenerationStats, String> {
+        if self.shape == Shape::Verdict {
+            *self.script.checks.lock().unwrap() += 1;
+            let yes = self.script.verdicts.lock().unwrap().pop_front().unwrap_or(false);
+            on_chunk(if yes { "yes" } else { "no" });
+            return Ok(GenerationStats::default());
+        }
         self.script.seen.lock().unwrap().push(Seen {
+            shape: self.shape,
             users: messages
                 .iter()
                 .filter_map(|message| match message {

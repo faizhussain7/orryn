@@ -68,26 +68,28 @@ impl Sound {
     ) -> Result<Self, String> {
         const SPEAKER: i32 = 48_000;
         let lost = Arc::new(AtomicBool::new(false));
-        let microphone = builder(AudioDirection::Input, &lost)?
-            .sample_rate(SPEAKER)
-            .input_preset(if kind == Kind::Both {
-                AudioInputPreset::VoiceCommunication
-            } else {
-                AudioInputPreset::VoiceRecognition
-            });
-        let lower = LinearResampler::create(SPEAKER, RATE).ok_or("The microphone rate is unusual")?;
-        let microphone = microphone
-            .data_callback(Box::new(move |_, samples, count| {
-                let samples = unsafe {
-                    std::slice::from_raw_parts(samples.cast::<f32>(), count.max(0) as usize)
-                };
-                let _ = heard.send(Input::Sound(lower.resample(samples, false)));
-                AudioCallbackResult::Continue
-            }))
-            .open_stream()
-            .map_err(fail("The microphone could not be opened"))?;
-        let mut streams = vec![microphone];
-        if kind == Kind::Both {
+        let mut streams = Vec::new();
+        if kind.hears() {
+            let lower = LinearResampler::create(SPEAKER, RATE).ok_or("The microphone rate is unusual")?;
+            let microphone = builder(AudioDirection::Input, &lost)?
+                .sample_rate(SPEAKER)
+                .input_preset(if kind == Kind::Both {
+                    AudioInputPreset::VoiceCommunication
+                } else {
+                    AudioInputPreset::VoiceRecognition
+                })
+                .data_callback(Box::new(move |_, samples, count| {
+                    let samples = unsafe {
+                        std::slice::from_raw_parts(samples.cast::<f32>(), count.max(0) as usize)
+                    };
+                    let _ = heard.send(Input::Sound(lower.resample(samples, false)));
+                    AudioCallbackResult::Continue
+                }))
+                .open_stream()
+                .map_err(fail("The microphone could not be opened"))?;
+            streams.push(microphone);
+        }
+        if kind.speaks() {
             let speaker = builder(AudioDirection::Output, &lost)?
                 .sample_rate(SPEAKER)
                 .usage(AudioUsage::Assistant)
@@ -111,7 +113,7 @@ impl Sound {
         Ok(Self {
             streams,
             kind,
-            rate: if kind == Kind::Both { SPEAKER } else { 0 },
+            rate: if kind.speaks() { SPEAKER } else { 0 },
             clean: kind == Kind::Both && crate::platform::voice::removes_echo(),
             lost,
         })

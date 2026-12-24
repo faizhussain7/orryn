@@ -21,7 +21,7 @@ const fn tool(
 }
 
 pub(super) const TOOLS: &[ToolSpec] = &[
-    tool("device_info", None, "Read live facts about the user's device"),
+    tool("device_info", None, "Read live facts about this device"),
     tool(
         "find_contacts",
         Some(DevicePerm::Contacts),
@@ -30,7 +30,7 @@ pub(super) const TOOLS: &[ToolSpec] = &[
     tool(
         "list_events",
         Some(DevicePerm::Calendar),
-        "Read the user's upcoming calendar events",
+        "Read upcoming calendar events",
     ),
     tool(
         "add_event",
@@ -40,14 +40,14 @@ pub(super) const TOOLS: &[ToolSpec] = &[
     tool(
         "show_notification",
         Some(DevicePerm::Notifications),
-        "Show a notification now, with the options that suit it",
+        "Show a notification now",
     ),
     tool(
         "find_files",
         Some(DevicePerm::Files),
         "Find the user's files and folders by name",
     ),
-    tool("list_folder", Some(DevicePerm::Files), "List what is in a folder"),
+    tool("list_folder", Some(DevicePerm::Files), "List a folder"),
     tool(
         "read_file",
         Some(DevicePerm::Files),
@@ -68,6 +68,11 @@ pub(super) const TOOLS: &[ToolSpec] = &[
         None,
         "Open an app. Give a task to also do it there, such as messaging someone by name or playing a song, then go on with tap, type_text and press_key",
     ),
+    tool(
+        "change_setting",
+        None,
+        "Change a device setting at once, or open a settings page. Prefer it to use_app",
+    ),
     tool("open_maps", None, "Show a place in Maps"),
     tool("run_command", None, COMMANDS),
     tool(
@@ -80,7 +85,7 @@ pub(super) const TOOLS: &[ToolSpec] = &[
     tool(
         "browse",
         None,
-        "Open a site or link, or search the web with a few words, in Orryn's browser. Set pictures to show pictures in the chat instead",
+        "Open a site or link, or search the web, in Orryn's browser. Set pictures to show pictures in the chat instead",
     ),
     tool(
         "tap",
@@ -95,9 +100,9 @@ pub(super) const TOOLS: &[ToolSpec] = &[
     tool(
         "press_key",
         Some(DevicePerm::Control),
-        "Scroll to see more, go back or press Enter",
+        "Press one key, such as to scroll, go back or press Enter",
     ),
-    tool("browser", None, "More for a page that browse opened, such as extract to get its exact links or tables"),
+    tool("browser", None, "More for the page browse opened, such as extract for its exact links or tables"),
 ];
 
 pub(super) const ONLINE: &[&str] = &["browse", "browser"];
@@ -186,9 +191,9 @@ pub fn guide(device: bool, web: bool, shapes: bool) -> String {
 const COMMANDS: &str = if cfg!(target_os = "android") {
     "Run one sh command on the phone, for anything the other tools cannot do. Starts in /storage/emulated/0 without root"
 } else if cfg!(target_os = "windows") {
-    "Run one PowerShell command, for anything the other tools cannot do, such as moving files or changing settings. Starts in the home folder"
+    "Run one PowerShell command, for anything the other tools cannot do, such as moving files. Starts in the home folder"
 } else {
-    "Run one zsh command on the Mac, for anything the other tools cannot do, such as moving files, changing settings or osascript. Starts in the home folder and has the BSD versions of ps, sed, date and stat"
+    "Run one zsh command on the Mac, for anything the other tools cannot do, such as moving files. Starts in the home folder, with BSD ps, sed, date and stat"
 };
 
 pub(super) const PHONE_FACTS: &[&str] = &["sim", "sensors", "camera_and_microphone"];
@@ -365,7 +370,7 @@ pub(super) fn tool_parameters_schema(name: &str) -> Value {
         ),
         "add_event" => (
             serde_json::json!({
-                "title": text("Event title"),
+                "title": { "type": "string" },
                 "when": text("Such as tomorrow 10:00, friday 3pm or 2026-01-31 18:00"),
                 "location": text("Place, if given"),
             }),
@@ -375,19 +380,11 @@ pub(super) fn tool_parameters_schema(name: &str) -> Value {
             serde_json::json!({
                 "title": { "type": "string" },
                 "body": { "type": "string" },
-                "timer_seconds": { "type": "integer", "description": "Countdown length" },
-                "image": text("A few words for a large picture, or a picture's path"),
+                "timer_seconds": { "type": "integer" },
+                "image": text("A picture's path, or a few words for one"),
                 "lines": { "type": "array", "items": { "type": "string" }, "description": "Up to 7 list lines" },
-                "buttons": {
-                    "type": "array",
-                    "description": "Up to 3, each opens an https, tel, sms, mailto or geo link",
-                    "items": {
-                        "type": "object",
-                        "properties": { "label": { "type": "string" }, "link": { "type": "string" } },
-                        "required": ["label", "link"],
-                    },
-                },
-                "extras": text("More options, one key: value per line: subtitle, icon (a few words), color (#E5A446), progress (0 to 100), urgent, silent, pinned, tag (reuse one to change that notification)"),
+                "buttons": { "type": "array", "items": { "type": "string" }, "description": "Up to 3, as Label: https, tel, sms, mailto or geo link" },
+                "extras": text("More, one key: value per line: subtitle, icon, color (#E5A446), progress (0 to 100), urgent, silent, pinned, tag (reuse it to change that notification)"),
             }),
             vec!["title", "body"],
         ),
@@ -412,20 +409,23 @@ pub(super) fn tool_parameters_schema(name: &str) -> Value {
         ),
         "use_app" => (
             serde_json::json!({
-                "app": text("App name"),
-                "task": text("What to do there, with every name and text needed. Leave out to only open it"),
+                "app": { "type": "string" },
+                "task": text("What to do there, with every name and text needed"),
             }),
             vec!["app"],
         ),
         "tap" => (
-            serde_json::json!({ "item": { "type": "integer", "description": "Number from the screen" } }),
+            serde_json::json!({
+                "item": { "type": "integer" },
+                "how": { "type": "string", "enum": crate::screen::Press::NAMES },
+            }),
             vec!["item"],
         ),
         "type_text" => (
             serde_json::json!({
-                "item": { "type": "integer", "description": "Number of the field" },
-                "text": text("What to type"),
-                "enter": { "type": "boolean", "description": "Press Enter afterwards" },
+                "item": { "type": "integer" },
+                "text": { "type": "string" },
+                "enter": { "type": "boolean" },
             }),
             vec!["item", "text"],
         ),
@@ -439,13 +439,12 @@ pub(super) fn tool_parameters_schema(name: &str) -> Value {
                 "item": { "type": "integer" },
                 "to": { "type": "integer" },
                 "text": { "type": "string" },
-                "selector": { "type": "string" },
-                "seconds": { "type": "integer" },
             }),
             vec!["action"],
         ),
+        "change_setting" => (crate::controls::schema(), vec!["setting", "value"]),
         "open_maps" => (
-            serde_json::json!({ "query": text("Place or address") }),
+            serde_json::json!({ "query": { "type": "string" } }),
             vec!["query"],
         ),
         "browse" => (
@@ -459,13 +458,13 @@ pub(super) fn tool_parameters_schema(name: &str) -> Value {
         ),
         "plan" => (
             serde_json::json!({
-                "steps": { "type": "array", "items": { "type": "string" }, "description": "Short steps, needed the first time" },
+                "steps": { "type": "array", "items": { "type": "string" }, "description": "Needed the first time" },
                 "done": { "type": "integer", "description": "How many are finished" },
             }),
             vec!["done"],
         ),
         "run_command" => (
-            serde_json::json!({ "command": text("The command") }),
+            serde_json::json!({ "command": { "type": "string" } }),
             vec!["command"],
         ),
         "search_chats" => (
@@ -473,7 +472,7 @@ pub(super) fn tool_parameters_schema(name: &str) -> Value {
             vec!["about"],
         ),
         _ => (
-            serde_json::json!({ "fact": text("The fact") }),
+            serde_json::json!({ "fact": { "type": "string" } }),
             vec!["fact"],
         ),
     };
@@ -492,7 +491,7 @@ pub(super) const HAS_PEOPLE: bool = ON_PHONE || cfg!(target_os = "macos");
 pub(super) fn offered_here(name: &str) -> bool {
     match name {
         "find_contacts" | "list_events" | "add_event" => HAS_PEOPLE,
-        "use_app" | "tap" | "type_text" | "press_key" | "browser" => HAS_SCREENS,
+        "use_app" | "tap" | "type_text" | "press_key" | "browser" | "change_setting" => HAS_SCREENS,
         "open_file" | "run_command" | "open_app" | "show_notification" => ON_PHONE || ON_COMPUTER,
         _ => true,
     }
@@ -505,6 +504,7 @@ pub(super) fn works_here(call: &ToolCall) -> bool {
         | ToolCall::ListCalendar { .. }
         | ToolCall::DraftCalendarEvent { .. } => HAS_PEOPLE,
         ToolCall::UseApp { .. }
+        | ToolCall::ChangeSetting { .. }
         | ToolCall::Browse { .. }
         | ToolCall::Tap { .. }
         | ToolCall::TypeText { .. }

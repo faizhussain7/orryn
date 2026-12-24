@@ -4,9 +4,9 @@ use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
-use sherpa_onnx::{GenerationConfig, LinearResampler, OfflineTts, OfflineTtsConfig, Wave};
+use sherpa_onnx::{GenerationConfig, OfflineTts, OfflineTtsConfig, Wave};
 
-use super::audio::{Queue, RATE};
+use super::audio::{Queue, RATE, resampled};
 use super::models;
 
 const IDLE: Duration = Duration::from_secs(180);
@@ -280,15 +280,11 @@ pub fn run(jobs: Receiver<Say>, mouth: Mouth, wake: crate::agent::Wake, token: u
                 std::thread::sleep(Duration::from_millis(20));
             }
             let to = mouth.rate.load(Ordering::Acquire);
-            let samples = if to == 0 || to == rate {
-                samples
-            } else {
-                LinearResampler::create(rate, to)
-                    .map(|change| change.resample(&samples, true))
-                    .unwrap_or_default()
-            };
-            if current() && to != 0 && !samples.is_empty() {
-                mouth.queue.lock().push(job.turn, job.text, samples);
+            if to != 0 {
+                let samples = resampled(&samples, rate, to);
+                if current() && !samples.is_empty() {
+                    mouth.queue.lock().push(job.turn, job.text, samples, to);
+                }
             }
         }
         used = Instant::now();
@@ -306,16 +302,30 @@ fn voice(
     job: &Say,
     mouth: &Mouth,
     tts: &mut Option<OfflineTts>,
-    current: impl Fn() -> bool + 'static,
+    current: impl Fn() -> bool + Clone + 'static,
 ) -> Option<(Vec<f32>, i32)> {
     let code = if job.voice.is_some() { job.usual.clone() } else { language(&job.text, &job.usual) };
     let pace = PACE[mouth.pace.load(Ordering::Relaxed).min(PACE.len() - 1)];
-    if !own(&code) {
-        return system_voice(&code, &job.text, pace);
+    if own(&code) {
+        if tts.is_none() {
+            *tts = load();
+        }
+        let made = tts.as_ref().and_then(|tts| own_voice(tts, job, mouth, &code, pace, current.clone()));
+        if made.is_some() || !current() {
+            return made;
+        }
     }
-    if tts.is_none() {
-        *tts = load();
-    }
+    system_voice(&code, &job.text, pace)
+}
+
+fn own_voice(
+    tts: &OfflineTts,
+    job: &Say,
+    mouth: &Mouth,
+    code: &str,
+    pace: f32,
+    current: impl Fn() -> bool + 'static,
+) -> Option<(Vec<f32>, i32)> {
     let config = GenerationConfig {
         sid: job.voice.map_or_else(|| mouth.voice.load(Ordering::Relaxed), i32::from),
         speed: 1.05 * pace,
@@ -323,7 +333,7 @@ fn voice(
         extra: Some([("lang".to_string(), serde_json::json!(code))].into()),
         ..Default::default()
     };
-    let made = tts.as_ref()?.generate_with_config(
+    let made = tts.generate_with_config(
         &job.text,
         &config,
         Some(move |_: &[f32], _: f32| current()),

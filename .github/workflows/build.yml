@@ -95,23 +95,39 @@ jobs:
           Add-Content $env:GITHUB_ENV "VULKAN_SDK=$kit"
       - run: cargo build --release --locked
       - run: cargo build --release --locked --manifest-path browser/Cargo.toml --target-dir target
+      - name: Gather the files that ship and build the setup
+        shell: pwsh
+        run: |
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+          $ship = 'dist/windows'
+          New-Item -ItemType Directory $ship | Out-Null
+          Copy-Item target/release/orryn.exe, target/release/orryn-browser.exe, LICENSE, NOTICE, THIRD_PARTY_NOTICES.md $ship
+          Get-ChildItem target/release/*.dll | Where-Object Name -ne 'orryn.dll' | Copy-Item -Destination $ship
+          $programs = ${env:ProgramFiles(x86)}
+          $studio = & "$programs/Microsoft Visual Studio/Installer/vswhere.exe" -latest -products * -property installationPath
+          $runtime = Get-ChildItem "$studio/VC/Redist/MSVC/*/x64/Microsoft.VC*.CRT" -Directory | Sort-Object FullName | Select-Object -Last 1
+          foreach ($name in 'msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll') { Copy-Item (Join-Path $runtime.FullName $name) $ship }
+          & "$programs/Inno Setup 6/ISCC.exe" /Qp "/DVersion=$version" "/DFiles=$(Resolve-Path $ship)" "/DOut=$(Resolve-Path dist)" packaging/windows/orryn.iss
+          if ($LASTEXITCODE -ne 0) { throw 'The setup could not be built' }
+          Get-ChildItem $ship, dist/*.exe | Format-Table Name, Length | Out-String | Write-Host
       - uses: actions/upload-artifact@v7
         with:
           name: Orryn-Windows
-          path: |
-            target/release/orryn.exe
-            target/release/orryn-browser.exe
-            target/release/*.dll
+          path: dist/windows
           if-no-files-found: error
-      - name: Check that the app opens with only the files that ship
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Orryn-Windows-setup
+          path: dist/*-setup.exe
+          if-no-files-found: error
+      - name: Check that the setup installs an app that opens
         shell: pwsh
         run: |
-          New-Item -ItemType Directory ship | Out-Null
-          Copy-Item target/release/orryn.exe, target/release/*.dll ship
-          Get-ChildItem ship | Format-Table Name, Length | Out-String | Write-Host
-          $ship = (Resolve-Path ship).Path
+          $setup = Start-Process (Get-Item dist/*-setup.exe).FullName -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait -PassThru
+          if ($setup.ExitCode -ne 0) { throw "The setup ended with $($setup.ExitCode)" }
+          $ship = (Resolve-Path "$env:LOCALAPPDATA/Programs/Orryn").Path
           $app = Start-Process "$ship/orryn.exe" -WorkingDirectory $ship -PassThru
-          $wanted = 'onnxruntime.dll', 'sherpa-onnx-c-api.dll'
+          $wanted = 'onnxruntime.dll', 'sherpa-onnx-c-api.dll', 'vcruntime140.dll', 'msvcp140.dll'
           $ok = $false
           foreach ($second in 1..60) {
             Start-Sleep 1

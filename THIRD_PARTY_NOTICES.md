@@ -24,6 +24,9 @@ under its own license.
 | image (preparing photos) | MIT OR Apache-2.0 | <https://github.com/image-rs/image> |
 | Gradle Wrapper | Apache-2.0 | <https://gradle.org> |
 
+The Windows app comes with Microsoft's Visual C++ runtime files, which stay under
+Microsoft's license. Its setup is made with [Inno Setup](https://jrsoftware.org/isinfo.php).
+
 Rune's own notices, including cursor images and other bundled assets, are in
 [its THIRD_PARTY_NOTICES.md](https://github.com/anomalyco/rune/blob/befa88921d40e1b4d28537675538d8006b97ad93/THIRD_PARTY_NOTICES.md).
 

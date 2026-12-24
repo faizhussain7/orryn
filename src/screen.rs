@@ -77,7 +77,44 @@ pub struct Work {
 static NOW: Mutex<Option<Screen>> = Mutex::new(None);
 
 pub const ASK: &str = "What is on this screen? Give me the main points.";
-pub const KEYS: &[&str] = &["back", "enter", "scroll_down", "scroll_up"];
+pub const KEYS: &[&str] = if PHONE {
+    &["back", "enter", "scroll_down", "scroll_up"]
+} else {
+    &[
+        "back", "enter", "scroll_down", "scroll_up", "tab", "space", "up", "down", "copy", "paste",
+        "select_all", "undo", "find", "save",
+    ]
+};
+const PAGE_KEYS: usize = 4;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Press {
+    #[default]
+    Once,
+    Double,
+    Menu,
+}
+
+impl Press {
+    pub const NAMES: &[&str] = if PHONE { &["once", "menu"] } else { &["once", "double", "menu"] };
+
+    pub fn named(name: &str) -> Self {
+        match name.trim().to_lowercase().as_str() {
+            "double" => Self::Double,
+            "menu" | "right" | "long" => Self::Menu,
+            _ => Self::Once,
+        }
+    }
+
+    fn way(self, again: bool) -> &'static str {
+        match self {
+            Self::Once if again => "pointer",
+            Self::Once => "press",
+            Self::Double => "double",
+            Self::Menu => "menu",
+        }
+    }
+}
 
 fn short(text: &str, most: usize) -> String {
     let mut line = text.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -133,7 +170,7 @@ pub fn doing(call: &ToolCall) -> String {
             Some(words) => format!("Searching the web for “{}”…", short(&words, 60)),
             None => format!("Opening {}…", browse::host_of(url)),
         },
-        ToolCall::Tap { item } => format!("Pressing {} in {}…", name(*item), app_name()),
+        ToolCall::Tap { item, .. } => format!("Pressing {} in {}…", name(*item), app_name()),
         ToolCall::TypeText { text, enter, .. } => {
             let then = if *enter { " and pressing Enter" } else { "" };
             format!("Typing “{}”{then} in {}…", short(text, 40), app_name())
@@ -227,11 +264,7 @@ fn keywords(goal: &str) -> String {
 fn blocked(id: &str, name: &str) -> Option<&'static str> {
     const PARTS: &[(&str, &str)] = &[
         ("orryn", "itself"),
-        ("com.android.settings", "system settings"),
-        ("com.android.systemui", "system settings"),
-        ("systempreferences", "system settings"),
-        ("immersivecontrolpanel", "system settings"),
-        ("systemsettings", "system settings"),
+        ("com.android.systemui", "the system's own controls"),
         ("packageinstaller", "installers and permission screens"),
         ("permissioncontroller", "installers and permission screens"),
         ("securityagent", "installers and permission screens"),
@@ -259,11 +292,10 @@ fn blocked(id: &str, name: &str) -> Option<&'static str> {
         ("binance", "banking and payment apps"),
     ];
     const WORDS: &[(&str, &str)] = &[
-        ("settings", "system settings"),
         ("cmd", "terminals"),
         ("kitty", "terminals"),
         ("warp", "terminals"),
-        ("regedit", "system settings"),
+        ("regedit", "the registry"),
         ("authy", "password apps"),
         ("upi", "banking and payment apps"),
         ("gpay", "banking and payment apps"),
@@ -288,6 +320,25 @@ fn blocked(id: &str, name: &str) -> Option<&'static str> {
                 .find(|(word, _)| names.iter().any(|name| name == word))
         })
         .map(|(_, kind)| *kind)
+}
+
+fn settings(screen: &Screen) -> bool {
+    const PARTS: &[&str] = &["systempreferences", "immersivecontrolpanel", "systemsettings"];
+    let whole = format!("{} {}", screen.id, screen.name).to_lowercase();
+    PARTS.iter().any(|part| whole.contains(part)) || words(&whole).iter().any(|word| word == "settings")
+}
+
+fn guarded(item: &Item) -> bool {
+    const GUARDED: &[&str] = &[
+        "privacy", "security", "password", "passwords", "passkey", "passkeys", "passcode", "pin",
+        "biometric", "biometrics", "fingerprint", "face", "touchid", "accessibility", "developer",
+        "administrator", "admin", "admins", "permission", "permissions", "erase", "reset", "recovery",
+        "profiles", "users", "accounts", "certificate", "certificates", "encryption", "filevault",
+        "firewall", "vpn", "unknown",
+    ];
+    words(&format!("{} {}", item.label, item.tag.replace(['_', '.', '-'], " ")))
+        .iter()
+        .any(|word| GUARDED.contains(&word.as_str()))
 }
 
 fn commits(item: &Item) -> bool {
@@ -489,10 +540,7 @@ pub fn check(call: &ToolCall, access: Access, outside: bool, work: &Work) -> Che
             "Orryn reads but does not press or type in {kind}. The user has to do that."
         ));
     }
-    let ask = |what: String| {
-        if access == Access::Full {
-            return Check::Go;
-        }
+    let approval = |what: String, note: &str| {
         let scene = scene(&screen, work);
         Check::Ask(Approval {
             id: 0,
@@ -502,16 +550,34 @@ pub fn check(call: &ToolCall, access: Access, outside: bool, work: &Work) -> Che
             } else {
                 format!("{what}\n{scene}")
             },
-            note: Some("This can send, buy, change or delete something, so Orryn asks.".into()),
+            note: Some(note.into()),
             accept: "Allow",
             always: None,
             rest: true,
         })
     };
+    let ask = |what: String| {
+        if access == Access::Full {
+            return Check::Go;
+        }
+        approval(what, "This can send, buy, change or delete something, so Orryn asks.")
+    };
+    let switch = |what: String| approval(what, "This changes how your device works, so Orryn asks.");
     let missing = || refuse("There is no item with that number. Use a number from the screen.");
+    let settings = !web && settings(&screen);
     match call {
-        ToolCall::Tap { item: number } => match item(*number) {
+        ToolCall::Tap { item: number, .. } => match item(*number) {
             Some(item) if !item.tap => refuse("That item is only text and cannot be tapped."),
+            Some(item) if settings && guarded(&item) => refuse(
+                "Orryn does not change security, privacy, password, account or permission settings. The user has to do that.",
+            ),
+            Some(item)
+                if settings
+                    && matches!(item.kind.as_str(), "on" | "off")
+                    && (outside || !access.works_alone()) =>
+            {
+                switch(format!("Switch {} {} in {}", called(&item), if item.kind == "on" { "off" } else { "on" }, screen.name))
+            }
             Some(item)
                 if item.kind != "field"
                     && risky(&item, web)
@@ -586,10 +652,14 @@ pub fn check(call: &ToolCall, access: Access, outside: bool, work: &Work) -> Che
                 Check::Go
             }
         }
+        ToolCall::PressKey { key } if web && !KEYS[..PAGE_KEYS].contains(&key.as_str()) => refuse(
+            format!("On a page only these keys work: {}.", KEYS[..PAGE_KEYS].join(", ")),
+        ),
         ToolCall::PressKey { key }
-            if key == "enter" && (access != Access::Run || written(&screen)) =>
+            if ["enter", "space"].contains(&key.as_str())
+                && (access != Access::Run || written(&screen)) =>
         {
-            ask(format!("Press Enter in {}", screen.name))
+            ask(format!("Press {} in {}", if key == "enter" { "Enter" } else { "Space" }, screen.name))
         }
         ToolCall::PressKey { key } if KEYS.contains(&key.as_str()) => Check::Go,
         _ => refuse(format!("Use one of these keys: {}.", KEYS.join(", "))),
@@ -677,7 +747,7 @@ pub fn items() -> Vec<Item> {
 }
 
 pub fn still_there(call: &ToolCall, before: &[Item]) -> bool {
-    let (ToolCall::Tap { item: number } | ToolCall::TypeText { item: number, .. }) = call else {
+    let (ToolCall::Tap { item: number, .. } | ToolCall::TypeText { item: number, .. }) = call else {
         return true;
     };
     let old = number.checked_sub(1).and_then(|at| before.get(at));
@@ -803,7 +873,7 @@ fn report(work: &mut Work, screen: Screen, label: String, note: &str, ok: bool) 
     } else {
         work.moved = ok && listing != work.last;
         if ok && !work.moved {
-            head.push("The screen did not change.".into());
+            head.push(if web { "The screen did not change." } else { "The screen did not change. If the step was a tap, the same tap again uses the pointer instead." }.into());
         }
         head.push(format!("Task: {}", work.goal));
         if !work.done.is_empty() {
@@ -958,6 +1028,7 @@ pub fn perform(call: &ToolCall, work: &mut Work) -> ToolOutput {
     let same = format!("{call:?} on {}", work.last);
     let times = work.tried.entry(same).or_default();
     *times += 1;
+    let again = *times > 1;
     if *times > TRIES && !matches!(call, ToolCall::UseApp { .. } | ToolCall::Browse { .. }) {
         return failed(
             "Not done again: you already did exactly that on this same screen. Take a different step, or tell the user what is in the way.",
@@ -1015,9 +1086,9 @@ pub fn perform(call: &ToolCall, work: &mut Work) -> ToolOutput {
             }
             Ok(screen)
         }),
-        ToolCall::Tap { item: number } => match item(*number) {
+        ToolCall::Tap { item: number, how } => match item(*number) {
             Some(_) if web => browse::tap(*number),
-            Some(item) => screens::tap(&current, *number, &item.label),
+            Some(item) => screens::tap(&current, *number, &item.label, how.way(again)),
             None => Err("There is no item with that number.".into()),
         },
         ToolCall::TypeText {
@@ -1039,7 +1110,7 @@ pub fn perform(call: &ToolCall, work: &mut Work) -> ToolOutput {
                     screen = pressed.unwrap_or(screen);
                     if let Some((at, label)) = send_button(&screen, text).filter(|_| !web) {
                         *NOW.lock() = Some(screen.clone());
-                        match screens::tap(&current, at, &label) {
+                        match screens::tap(&current, at, &label, "press") {
                             Ok(sent) => {
                                 screen = sent;
                                 note = format!("Enter did not send it, so “{label}” was pressed.");
@@ -1100,7 +1171,55 @@ pub fn perform(call: &ToolCall, work: &mut Work) -> ToolOutput {
 
 #[cfg(test)]
 mod tests {
-    use super::{changes, keywords};
+    use super::{Item, Press, Screen, blocked, changes, guarded, keywords, settings};
+
+    fn item(kind: &str, label: &str, tag: &str) -> Item {
+        serde_json::from_value(serde_json::json!({
+            "kind": kind, "label": label, "value": "", "tap": true, "edit": false, "tag": tag,
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn the_settings_app_can_be_used_but_not_its_guarded_parts() {
+        for (id, name) in [
+            ("com.apple.systempreferences", "System Settings"),
+            ("com.android.settings", "Settings"),
+            ("com.android.settings", "सेटिंग"),
+            ("windows.immersivecontrolpanel_cw5n1h2txyewy", "Settings"),
+        ] {
+            assert!(blocked(id, name).is_none(), "{id}");
+            let screen: Screen =
+                serde_json::from_value(serde_json::json!({ "id": id, "name": name, "items": [] })).unwrap();
+            assert!(settings(&screen), "{id}");
+        }
+        for (id, name) in [
+            ("com.android.systemui", "System UI"),
+            ("com.google.android.permissioncontroller", "Permissions"),
+            ("com.apple.Terminal", "Terminal"),
+            ("com.apple.Passwords", "Passwords"),
+        ] {
+            assert!(blocked(id, name).is_some(), "{id}");
+        }
+        assert!(!guarded(&item("off", "Dark theme", "android:id/switch_widget")));
+        assert!(!guarded(&item("button", "Appearance", "com.apple.Appearance-Settings.extension")));
+        for (label, tag) in [
+            ("Privacy & Security", ""),
+            ("Datenschutz", "com.apple.settings.PrivacySecurity.extension_privacy"),
+            ("Reset options", ""),
+            ("Install unknown apps", ""),
+        ] {
+            assert!(guarded(&item("button", label, tag)), "{label}");
+        }
+    }
+
+    #[test]
+    fn a_second_try_on_the_same_screen_uses_the_pointer() {
+        assert_eq!(Press::named("").way(false), "press");
+        assert_eq!(Press::named("").way(true), "pointer");
+        assert_eq!(Press::named("right").way(true), "menu");
+        assert_eq!(Press::named("double").way(false), "double");
+    }
 
     #[test]
     fn what_to_find_comes_from_the_request() {

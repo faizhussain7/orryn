@@ -22,7 +22,7 @@ cp "$TARGET/release/orryn" "$APP/Contents/MacOS/orryn"
 if [[ -z "${ORRYN_SKIP_BROWSER:-}" ]]; then
   cp "$TARGET/release/orryn-browser" "$APP/Contents/MacOS/orryn-browser"
 fi
-cp packaging/macos/Orryn.icns "$APP/Contents/Resources/Orryn.icns"
+cp packaging/macos/Orryn.icns LICENSE NOTICE THIRD_PARTY_NOTICES.md "$APP/Contents/Resources/"
 
 cat >"$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -52,6 +52,7 @@ cat >"$APP/Contents/Info.plist" <<PLIST
   <key>NSLocationWhenInUseUsageDescription</key><string>Orryn reads where you are when you ask.</string>
   <key>NSPhotoLibraryUsageDescription</key><string>Orryn lists your recent photos when you ask. Photos stay on this Mac.</string>
   <key>NSMicrophoneUsageDescription</key><string>Orryn listens when you talk to it. What you say stays on this Mac.</string>
+  <key>NSBluetoothAlwaysUsageDescription</key><string>Orryn turns Bluetooth on or off when you ask it to.</string>
   <key>NSAppleEventsUsageDescription</key><string>Commands you approve in Orryn can control other apps.</string>
   <key>UTImportedTypeDeclarations</key>
   <array><dict>
@@ -86,14 +87,12 @@ if [[ -n "${ORRYN_SIGN_IDENTITY:-}" ]]; then
   codesign -d -r- "$APP" 2>/dev/null | grep certificate >/dev/null
 fi
 
-STAGE="$ROOT/dist/dmg"
-DMG="$ROOT/dist/Orryn-$VERSION-macos-$(uname -m).dmg"
-rm -rf "$STAGE" "$DMG"
-mkdir -p "$STAGE"
-ditto "$APP" "$STAGE/Orryn.app"
-cp LICENSE NOTICE THIRD_PARTY_NOTICES.md "$STAGE/"
-ln -s /Applications "$STAGE/Applications"
-hdiutil create -quiet -volname Orryn -srcfolder "$STAGE" -format UDZO "$DMG"
-rm -rf "$STAGE"
 echo "Built $APP"
+
+TOOLS="$ROOT/dist/dmg-tools"
+DMG="$ROOT/dist/Orryn-$VERSION-macos-$(uname -m).dmg"
+rm -rf "$DMG"
+python3 -m venv "$TOOLS"
+"$TOOLS/bin/pip" install --quiet --disable-pip-version-check dmgbuild==2.0.0 ds_store==1.3.4 mac_alias==2.2.4
+"$TOOLS/bin/dmgbuild" -s packaging/macos/disk.py -D app="$APP" -D here="$ROOT/packaging/macos" Orryn "$DMG" >/dev/null
 echo "Built $DMG"

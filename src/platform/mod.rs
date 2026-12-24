@@ -5,12 +5,16 @@ mod desktop;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
+mod macos_controls;
+#[cfg(target_os = "macos")]
 mod macos_screen;
 #[cfg(any(target_os = "android", target_os = "macos", target_os = "windows"))]
 pub mod shell;
 pub mod voice;
 #[cfg(target_os = "windows")]
 mod windows;
+#[cfg(target_os = "windows")]
+mod windows_controls;
 #[cfg(target_os = "windows")]
 mod windows_screen;
 
@@ -25,6 +29,8 @@ fn raw_call(method: &str, _args: &str) -> Result<String, String> {
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 use desktop::call as raw_call;
+#[cfg(target_os = "windows")]
+pub use windows::list_version;
 
 #[cfg(target_os = "android")]
 use android::call as raw_call;
@@ -174,10 +180,10 @@ pub mod screens {
         call("screenLook", json!({}))
     }
 
-    pub fn tap(id: &str, item: usize, label: &str) -> Result<Screen, String> {
+    pub fn tap(id: &str, item: usize, label: &str, how: &str) -> Result<Screen, String> {
         call(
             "screenTap",
-            json!({ "id": id, "item": item, "label": label }),
+            json!({ "id": id, "item": item, "label": label, "how": how }),
         )
     }
 
@@ -269,6 +275,30 @@ pub mod pages {
     #[cfg(not(target_os = "android"))]
     pub fn events() -> Vec<(String, String)> {
         Vec::new()
+    }
+}
+
+pub mod controls {
+    use super::*;
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, serde::Serialize)]
+    #[serde(rename_all = "lowercase")]
+    pub enum Set {
+        Done,
+        Allow,
+        Unable,
+    }
+
+    pub fn state(name: &str) -> Option<String> {
+        call("controlState", json!({ "name": name })).unwrap_or(None)
+    }
+
+    pub fn set(name: &str, value: &str) -> Result<Set, String> {
+        call("controlSet", json!({ "name": name, "value": value }))
+    }
+
+    pub fn page(name: &str) -> bool {
+        call("controlPage", json!({ "name": name })).unwrap_or(false)
     }
 }
 

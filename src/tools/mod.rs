@@ -6,6 +6,7 @@ use chrono::{Datelike, Duration as ChronoDuration, Local, NaiveTime, TimeZone, T
 use parking_lot::Mutex;
 
 use crate::access::Access;
+use crate::controls::Setting;
 use crate::device::human_bytes;
 use crate::genui::{MetricItem, NativeAction, ProgressItem, UiBlock};
 use crate::notify::Design;
@@ -398,12 +399,17 @@ pub enum ToolCall {
     OpenApp {
         name: String,
     },
+    ChangeSetting {
+        setting: Setting,
+        value: String,
+    },
     UseApp {
         app: String,
         task: String,
     },
     Tap {
         item: usize,
+        how: crate::screen::Press,
     },
     TypeText {
         item: usize,
@@ -504,6 +510,10 @@ impl ToolCall {
         )
     }
 
+    pub fn interrupts(&self) -> bool {
+        matches!(self, Self::ChangeSetting { setting, .. } if setting.interrupts())
+    }
+
     pub fn looks_up(&self) -> bool {
         match self {
             Self::SendReminder { design } => [&design.image, &design.icon]
@@ -555,6 +565,7 @@ impl ToolCall {
             Self::ReadFile { path } => format!("Reading \"{path}\"…"),
             Self::OpenFile { path } => format!("Opening \"{path}\"…"),
             Self::OpenApp { name } => format!("Opening {name}…"),
+            Self::ChangeSetting { setting, value } => setting.doing(value),
             Self::UseApp { .. }
             | Self::Browse { .. }
             | Self::Tap { .. }
@@ -765,6 +776,7 @@ pub fn run_tool(call: &ToolCall, state: &SharedState, chat: &str) -> ToolOutput 
         ToolCall::ReadFile { path } => with_files(|| run_read_file(path)),
         ToolCall::OpenFile { path } => with_files(|| run_open_file(path)),
         ToolCall::OpenApp { name } => run_open_app(name),
+        ToolCall::ChangeSetting { setting, value } => setting.run(value),
         ToolCall::RunCommand { .. }
         | ToolCall::Plan { .. }
         | ToolCall::WriteFile { .. }

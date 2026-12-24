@@ -145,12 +145,16 @@ public final class OrrynBridge {
                     OrrynNotices.post(app, args.put("id", "orryn-reply"));
                 }
                 return true;
+            case "controlState": return OrrynControls.state(app, args.getString("name"));
+            case "controlSet":
+                return OrrynControls.set(app, args.getString("name"), args.getString("value"));
+            case "controlPage": return OrrynControls.page(app, args.getString("name"));
             case "screenFind": return screenApp(args.getString("app"));
             case "screenOpen": return OrrynControlService.open(args.getString("id"));
             case "screenLook": return OrrynControlService.look();
             case "screenTap":
                 return OrrynControlService.tap(args.getString("id"), args.getInt("item"),
-                        args.getString("label"));
+                        args.getString("label"), args.getString("how"));
             case "screenType":
                 return OrrynControlService.type(args.getString("id"), args.getInt("item"),
                         args.getString("text"));
@@ -405,6 +409,9 @@ public final class OrrynBridge {
 
     private static JSONObject screenApp(String name) throws JSONException {
         ComponentName found = findApp(name);
+        if (found == null && name.trim().equalsIgnoreCase("settings")) {
+            found = new Intent(Settings.ACTION_SETTINGS).resolveActivity(app.getPackageManager());
+        }
         if (found == null) {
             throw new IllegalArgumentException("No installed app is called " + name);
         }

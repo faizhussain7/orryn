@@ -14,6 +14,7 @@ use objc2_foundation::{NSBundle, NSString};
 use parking_lot::Mutex;
 use serde_json::{Value, json};
 
+use super::desktop::{marked, settled};
 use super::macos::on_main;
 
 const OPENING: Duration = Duration::from_secs(12);
@@ -23,6 +24,33 @@ const NODES: usize = 3_000;
 const DEEPEST: usize = 70;
 const LABEL: usize = 140;
 const COMMAND: u64 = 1 << 20;
+const AROUND: usize = 25;
+const BUSY: i32 = -25204;
+const CLICKS: u32 = 1;
+const BROWSERS: &[&str] = &[
+    "com.google.chrome",
+    "org.chromium.",
+    "com.microsoft.edgemac",
+    "com.brave.browser",
+    "com.vivaldi.",
+    "com.operasoftware.",
+    "company.thebrowser.",
+    "ai.perplexity.",
+];
+const FACTS: [&str; 12] = [
+    "AXRole",
+    "AXSubrole",
+    "AXTitle",
+    "AXDescription",
+    "AXValue",
+    "AXHelp",
+    "AXPlaceholderValue",
+    "AXIdentifier",
+    "AXPosition",
+    "AXSize",
+    "AXEnabled",
+    "AXSelected",
+];
 
 #[link(name = "ApplicationServices", kind = "framework")]
 unsafe extern "C" {
@@ -32,6 +60,13 @@ unsafe extern "C" {
         name: *const CFString,
         value: *mut *mut CFType,
     ) -> i32;
+    fn AXUIElementCopyMultipleAttributeValues(
+        element: *const CFType,
+        names: *const c_void,
+        options: u32,
+        values: *mut *mut CFType,
+    ) -> i32;
+    fn AXValueCreate(kind: u32, value: *const c_void) -> *mut CFType;
     fn AXUIElementSetAttributeValue(
         element: *const CFType,
         name: *const CFString,
@@ -50,6 +85,7 @@ unsafe extern "C" {
         button: u32,
     ) -> *mut CFType;
     fn CGEventSetFlags(event: *const CFType, flags: u64);
+    fn CGEventSetIntegerValueField(event: *const CFType, field: u32, value: i64);
     fn CGEventPost(tap: u32, event: *const CFType);
 }
 
@@ -106,6 +142,37 @@ struct Place {
     high: f64,
 }
 
+#[derive(Default)]
+struct Facts {
+    role: String,
+    subrole: String,
+    title: String,
+    about: String,
+    value: String,
+    help: String,
+    hint: String,
+    tag: String,
+    place: Option<Place>,
+    disabled: bool,
+    selected: bool,
+}
+
+impl Facts {
+    fn secret(&self) -> bool {
+        self.subrole == "AXSecureTextField"
+    }
+
+    fn own(&self, edit: bool) -> String {
+        let value = if self.role == "AXStaticText" { self.value.as_str() } else { "" };
+        let hint = if edit { self.hint.as_str() } else { "" };
+        [value, &self.title, &self.about, hint, &self.help]
+            .into_iter()
+            .map(clean)
+            .find(|text| !text.is_empty())
+            .unwrap_or_default()
+    }
+}
+
 struct Seen {
     node: Node,
     label: String,
@@ -141,17 +208,38 @@ impl Node {
     }
 
     fn text(&self, name: &str) -> String {
-        let Some(value) = self.get(name) else {
-            return String::new();
+        self.get(name).map(|value| written(&value)).unwrap_or_default()
+    }
+
+    fn facts(&self) -> Facts {
+        let names: Vec<CFRetained<CFString>> =
+            FACTS.iter().map(|name| CFString::from_str(name)).collect();
+        let names = CFArray::from_retained_objects(&names);
+        let mut values = null_mut();
+        let outcome = unsafe {
+            AXUIElementCopyMultipleAttributeValues(
+                self.raw(),
+                CFRetained::as_ptr(&names).as_ptr().cast(),
+                0,
+                &mut values,
+            )
         };
-        if let Some(text) = value.downcast_ref::<CFString>() {
-            text.to_string()
-        } else if let Some(number) = value.downcast_ref::<CFNumber>() {
-            number.as_i64().unwrap_or_default().to_string()
-        } else if let Some(flag) = value.downcast_ref::<CFBoolean>() {
-            i32::from(flag.as_bool()).to_string()
-        } else {
-            String::new()
+        let Some(values) = owned(values).filter(|_| outcome == 0).map(nodes) else {
+            return Facts::default();
+        };
+        let text = |at: usize| values.get(at).map(|value| written(&value.0)).unwrap_or_default();
+        Facts {
+            role: text(0),
+            subrole: text(1),
+            title: text(2),
+            about: text(3),
+            value: text(4),
+            help: text(5),
+            hint: text(6),
+            tag: text(7),
+            place: values.get(8).zip(values.get(9)).and_then(|(at, size)| placed(&at.0, &size.0)),
+            disabled: text(10) == "0",
+            selected: text(11) == "1",
         }
     }
 
@@ -166,7 +254,7 @@ impl Node {
 
     fn act(&self, name: &str) -> bool {
         let name = CFString::from_str(name);
-        unsafe { AXUIElementPerformAction(self.raw(), &*name) == 0 }
+        matches!(unsafe { AXUIElementPerformAction(self.raw(), &*name) }, 0 | BUSY)
     }
 
     fn acts(&self, name: &str) -> bool {
@@ -184,44 +272,7 @@ impl Node {
 
     fn place(&self) -> Option<Place> {
         let (at, size) = (self.get("AXPosition")?, self.get("AXSize")?);
-        let mut point = CGPoint { x: 0.0, y: 0.0 };
-        let mut area = CGSize {
-            width: 0.0,
-            height: 0.0,
-        };
-        let read = unsafe {
-            AXValueGetValue(CFRetained::as_ptr(&at).as_ptr(), 1, (&raw mut point).cast()) != 0
-                && AXValueGetValue(
-                    CFRetained::as_ptr(&size).as_ptr(),
-                    2,
-                    (&raw mut area).cast(),
-                ) != 0
-        };
-        read.then_some(Place {
-            x: point.x,
-            y: point.y,
-            wide: area.width,
-            high: area.height,
-        })
-    }
-
-    fn secret(&self) -> bool {
-        self.text("AXSubrole") == "AXSecureTextField"
-    }
-
-    fn own(&self, role: &str, edit: bool) -> String {
-        let mut names = vec!["AXTitle", "AXDescription"];
-        if edit {
-            names.push("AXPlaceholderValue");
-        } else if role == "AXStaticText" {
-            names.insert(0, "AXValue");
-        }
-        names.push("AXHelp");
-        names
-            .into_iter()
-            .map(|name| clean(&self.text(name)))
-            .find(|text| !text.is_empty())
-            .unwrap_or_default()
+        placed(&at, &size)
     }
 
     fn children(&self, role: &str) -> Vec<Node> {
@@ -239,11 +290,11 @@ impl Node {
             if depth > 8 || label.chars().count() > LABEL {
                 return;
             }
-            let role = child.text("AXRole");
-            if pressed(&role) || edited(&role) {
+            let facts = child.facts();
+            if pressed(&facts.role) || edited(&facts.role) {
                 continue;
             }
-            let text = child.own(&role, false);
+            let text = facts.own(false);
             if !text.is_empty() && !label.contains(&text) {
                 if !label.is_empty() {
                     label.push_str(", ");
@@ -254,13 +305,35 @@ impl Node {
         }
     }
 
-    fn describe(&self, role: &str, edit: bool, tap: bool) -> String {
-        let mut label = self.own(role, edit);
-        if tap && !edit && (label.is_empty() || role == "AXRow") {
+    fn describe(&self, facts: &Facts, edit: bool, tap: bool) -> String {
+        let mut label = facts.own(edit);
+        if tap && !edit && (label.is_empty() || facts.role == "AXRow") {
             self.inner(&mut label, 0);
         }
         clean(&label)
     }
+}
+
+fn written(value: &CFType) -> String {
+    if let Some(text) = value.downcast_ref::<CFString>() {
+        text.to_string()
+    } else if let Some(number) = value.downcast_ref::<CFNumber>() {
+        number.as_i64().unwrap_or_default().to_string()
+    } else if let Some(flag) = value.downcast_ref::<CFBoolean>() {
+        i32::from(flag.as_bool()).to_string()
+    } else {
+        String::new()
+    }
+}
+
+fn placed(at: &CFType, size: &CFType) -> Option<Place> {
+    let mut point = CGPoint { x: 0.0, y: 0.0 };
+    let mut area = CGSize { width: 0.0, height: 0.0 };
+    let read = unsafe {
+        AXValueGetValue(at, 1, (&raw mut point).cast()) != 0
+            && AXValueGetValue(size, 2, (&raw mut area).cast()) != 0
+    };
+    read.then_some(Place { x: point.x, y: point.y, wide: area.width, high: area.height })
 }
 
 fn nodes(value: CFRetained<CFType>) -> Vec<Node> {
@@ -437,12 +510,14 @@ fn window(app: &Node) -> Option<Node> {
         .or_else(|| app.list("AXWindows").into_iter().next())
 }
 
+#[derive(Default)]
 struct Reader {
-    items: Vec<Value>,
-    seen: Vec<Seen>,
+    items: Vec<(bool, Value, Seen)>,
     frame: Option<Place>,
+    browser: bool,
+    page: usize,
     visited: usize,
-    started: Instant,
+    started: Option<Instant>,
 }
 
 impl Reader {
@@ -457,77 +532,111 @@ impl Reader {
         })
     }
 
-    fn walk(&mut self, node: &Node, inside: bool, depth: usize) {
+    fn spent(&self) -> bool {
+        self.visited > NODES || self.started.is_some_and(|started| started.elapsed() > READING)
+    }
+
+    fn room(&self, page: bool) -> bool {
+        if self.browser && !page {
+            self.items.len() - self.page < AROUND
+        } else if self.browser {
+            self.page < MOST
+        } else {
+            self.items.len() < MOST
+        }
+    }
+
+    fn add(&mut self, page: bool, kind: &str, label: String, facts: &Facts, node: &Node) {
+        let (secret, edit) = (kind == "password", matches!(kind, "field" | "password"));
+        let value = if kind == "field" { clean(&facts.value) } else { String::new() };
+        self.page += usize::from(page);
+        self.items.push((
+            page,
+            json!({
+                "kind": kind,
+                "label": label,
+                "value": value,
+                "tap": kind != "text",
+                "edit": kind == "field",
+                "tag": facts.tag,
+            }),
+            Seen { node: node.clone(), label, edit, secret },
+        ));
+    }
+
+    fn walk(&mut self, node: &Node, inside: bool, page: bool, depth: usize) {
         self.visited += 1;
-        if depth > DEEPEST
-            || self.visited > NODES
-            || self.items.len() >= MOST
-            || self.started.elapsed() > READING
-        {
+        if depth > DEEPEST || self.spent() {
             return;
         }
-        if node.place().is_some_and(|place| self.hidden(place)) {
+        let facts = node.facts();
+        if facts.place.is_some_and(|place| self.hidden(place)) {
             return;
         }
-        let role = node.text("AXRole");
-        let edit = edited(&role);
-        let tap = pressed(&role)
-            || matches!(
-                role.as_str(),
-                "AXImage" | "AXStaticText" | "AXCell" | "AXGroup"
-            ) && !inside
+        let role = facts.role.as_str();
+        let page = page || role == "AXWebArea";
+        let edit = edited(role);
+        let tap = pressed(role)
+            || matches!(role, "AXImage" | "AXStaticText" | "AXCell" | "AXGroup")
+                && !inside
                 && node.acts("AXPress");
-        let named = matches!(role.as_str(), "AXStaticText" | "AXHeading" | "AXImage");
-        if edit || tap || named && !inside {
-            let secret = edit && node.secret();
-            let label = node.describe(&role, edit, tap);
+        let named = matches!(role, "AXStaticText" | "AXHeading" | "AXImage");
+        if (edit || tap || named && !inside) && !facts.disabled && self.room(page) {
+            let label = node.describe(&facts, edit, tap);
             if edit || tap || !label.is_empty() {
-                let kind = if secret {
+                let kind = if edit && facts.secret() {
                     "password"
                 } else if edit {
                     "field"
-                } else if matches!(role.as_str(), "AXCheckBox" | "AXRadioButton") {
-                    if node.text("AXValue") == "0" {
-                        "off"
-                    } else {
-                        "on"
-                    }
+                } else if matches!(role, "AXCheckBox" | "AXRadioButton") {
+                    if facts.value == "0" { "off" } else { "on" }
                 } else if tap {
                     "button"
                 } else {
                     "text"
                 };
-                let value = if edit && !secret {
-                    clean(&node.text("AXValue"))
-                } else {
-                    String::new()
-                };
-                self.items.push(json!({
-                    "kind": kind,
-                    "label": label,
-                    "value": value,
-                    "tap": tap || edit,
-                    "edit": edit && !secret,
-                    "tag": node.text("AXIdentifier"),
-                }));
-                self.seen.push(Seen {
-                    node: node.clone(),
-                    label,
-                    edit,
-                    secret,
-                });
+                self.add(page, kind, label, &facts, node);
             }
         }
-        if edit {
+        if edit || role == "AXMenuItem" && !facts.selected {
             return;
         }
-        for child in node.children(&role) {
-            self.walk(&child, inside || tap, depth + 1);
+        for child in node.children(role) {
+            self.walk(&child, inside || tap, page, depth + 1);
         }
+    }
+
+    fn menus(&mut self, app: &Node) -> Vec<(Node, Facts)> {
+        let bar: Vec<(Node, Facts)> = app
+            .get("AXMenuBar")
+            .map(|bar| Node(bar).list("AXChildren"))
+            .unwrap_or_default()
+            .into_iter()
+            .skip(1)
+            .map(|item| {
+                let facts = item.facts();
+                (item, facts)
+            })
+            .collect();
+        for menu in app.list("AXChildren") {
+            if menu.text("AXRole") == "AXMenu" {
+                self.walk(&menu, false, false, 0);
+            }
+        }
+        for (item, _) in bar.iter().filter(|(_, facts)| facts.selected) {
+            for menu in item.list("AXChildren") {
+                self.walk(&menu, false, false, 0);
+            }
+        }
+        bar
+    }
+
+    fn enough(&self) -> bool {
+        if self.browser { self.page > 0 } else { self.items.len() >= 4 }
     }
 }
 
-fn read() -> Result<Value, String> {
+fn read(patient: bool) -> Result<Value, String> {
     let now = front();
     if now.pid == 0 {
         return Err("The screen could not be read".into());
@@ -539,31 +648,40 @@ fn read() -> Result<Value, String> {
         .map(Node)
         .ok_or("The app could not be read")?;
     unsafe { AXUIElementSetMessagingTimeout(app.raw(), 2.0) };
+    let id = now.id.to_lowercase();
+    let browser = BROWSERS.iter().any(|known| id.starts_with(known));
     app.set("AXManualAccessibility", CFBoolean::new(true));
+    if browser {
+        app.set("AXEnhancedUserInterface", CFBoolean::new(true));
+    }
     let started = Instant::now();
     loop {
-        let mut reader = Reader {
-            items: Vec::new(),
-            seen: Vec::new(),
-            frame: None,
-            visited: 0,
-            started: Instant::now(),
-        };
-        if let Some(window) = window(&app) {
-            reader.frame = window.place();
-            reader.walk(&window, false, 0);
+        let mut reader = Reader { browser, started: Some(Instant::now()), ..Reader::default() };
+        let bar = reader.menus(&app);
+        if reader.items.is_empty() {
+            if let Some(window) = window(&app) {
+                reader.frame = window.place();
+                reader.walk(&window, false, false, 0);
+            }
+            if patient && !reader.enough() && started.elapsed() < READING {
+                std::thread::sleep(Duration::from_millis(300));
+                continue;
+            }
+            for (item, facts) in bar.iter().filter(|(_, facts)| !facts.title.is_empty()) {
+                reader.add(false, "button", format!("{} menu", clean(&facts.title)), facts, item);
+            }
         }
-        if reader.items.len() >= 4 || started.elapsed() > READING {
-            *SEEN.lock() = reader.seen;
-            return Ok(json!({ "id": now.id, "name": now.name, "items": reader.items }));
-        }
-        std::thread::sleep(Duration::from_millis(400));
+        let mut items = reader.items;
+        items.sort_by_key(|(page, _, _)| browser && !page);
+        let (shown, seen): (Vec<Value>, Vec<Seen>) =
+            items.into_iter().map(|(_, item, seen)| (item, seen)).unzip();
+        *SEEN.lock() = seen;
+        return Ok(marked(json!({ "id": now.id, "name": now.name, "items": shown })));
     }
 }
 
-fn settled() -> Result<Value, String> {
-    std::thread::sleep(Duration::from_millis(700));
-    read()
+fn after() -> Result<Value, String> {
+    settled(|| read(false))
 }
 
 fn post(event: *mut CFType, flags: u64) {
@@ -608,13 +726,23 @@ pub fn insert(text: &str) -> bool {
     allowed
 }
 
-fn click(place: Place) {
+fn click(place: Place, how: &str) {
     let at = CGPoint {
         x: place.x + place.wide / 2.0,
         y: place.y + place.high / 2.0,
     };
-    for kind in [5, 1, 2] {
-        post(unsafe { CGEventCreateMouseEvent(null(), kind, at, 0) }, 0);
+    let mouse = |kind: u32, button: u32, count: i64| {
+        let event = unsafe { CGEventCreateMouseEvent(null(), kind, at, button) };
+        if !event.is_null() {
+            unsafe { CGEventSetIntegerValueField(event, CLICKS, count) };
+        }
+        post(event, 0);
+    };
+    mouse(5, 0, 0);
+    let (down, up, button) = if how == "menu" { (3, 4, 1) } else { (1, 2, 0) };
+    for count in 1..=if how == "double" { 2 } else { 1 } {
+        mouse(down, button, count);
+        mouse(up, button, count);
     }
 }
 
@@ -633,41 +761,47 @@ fn chosen(item: usize) -> Result<Seen, String> {
 
 pub fn open(id: &str, _name: &str) -> Result<Value, String> {
     launch(id)?;
-    settled()
+    read(true)?;
+    after()
 }
 
 pub fn look() -> Result<Value, String> {
-    read()
+    read(true)
 }
 
-pub fn tap(id: &str, item: usize, label: &str) -> Result<Value, String> {
+pub fn tap(id: &str, item: usize, label: &str, how: &str) -> Result<Value, String> {
     ensure(id)?;
     let found = chosen(item)?;
-    let role = found.node.text("AXRole");
-    if found.label != label || found.node.describe(&role, found.edit, !found.edit) != label {
+    let facts = found.node.facts();
+    let bar = facts.role == "AXMenuBarItem";
+    if found.label != label
+        || !bar && found.node.describe(&facts, found.edit, !found.edit) != label
+    {
         return Err("The screen changed before the tap".into());
     }
-    let done = if found.edit {
-        found.node.set("AXFocused", CFBoolean::new(true))
-    } else {
-        found.node.act("AXPress")
-            || role == "AXRow" && found.node.set("AXSelected", CFBoolean::new(true))
+    let done = match how {
+        "press" if found.edit => found.node.set("AXFocused", CFBoolean::new(true)),
+        "press" => {
+            found.node.act("AXPress")
+                || facts.role == "AXRow" && found.node.set("AXSelected", CFBoolean::new(true))
+        }
+        "menu" => found.node.acts("AXShowMenu") && found.node.act("AXShowMenu"),
+        _ => false,
     };
     if !done {
-        let place = found
-            .node
-            .place()
+        let place = facts
+            .place
             .filter(|place| place.wide > 0.0 && place.high > 0.0)
             .ok_or("That item cannot be tapped")?;
-        click(place);
+        click(place, how);
     }
-    settled()
+    after()
 }
 
 pub fn type_text(id: &str, item: usize, text: &str) -> Result<Value, String> {
     ensure(id)?;
     let found = chosen(item)?;
-    if found.secret || found.node.secret() {
+    if found.secret || found.node.facts().secret() {
         return Err("Orryn does not type into password fields".into());
     }
     if !found.edit {
@@ -681,7 +815,7 @@ pub fn type_text(id: &str, item: usize, text: &str) -> Result<Value, String> {
     if clean(&found.node.text("AXValue")) != clean(text) {
         if !focused {
             match found.node.place() {
-                Some(place) => click(place),
+                Some(place) => click(place, "press"),
                 None => return Err("That field did not accept the text".into()),
             }
         }
@@ -692,7 +826,54 @@ pub fn type_text(id: &str, item: usize, text: &str) -> Result<Value, String> {
         key(51, 0);
         write(text);
     }
-    settled()
+    after()
+}
+
+pub fn arrange(how: &str) -> Result<bool, String> {
+    let now = front();
+    if now.pid == std::process::id() as i32 {
+        return Err("Bring the window to move to the front first".into());
+    }
+    if !super::macos::controls(false) {
+        return Err("Orryn needs the permission to control other apps for that".into());
+    }
+    let room = on_main(|main| {
+        let screen = objc2_app_kit::NSScreen::mainScreen(main)?;
+        let (whole, free) = (screen.frame(), screen.visibleFrame());
+        Some(Place {
+            x: free.origin.x,
+            y: whole.size.height - free.origin.y - free.size.height,
+            wide: free.size.width,
+            high: free.size.height,
+        })
+    })
+    .flatten()
+    .ok_or("The screen could not be measured")?;
+    let window = owned(unsafe { AXUIElementCreateApplication(now.pid) })
+        .map(Node)
+        .and_then(|app| window(&app))
+        .ok_or("There is no window to move")?;
+    if how == "minimize" {
+        return Ok(window.set("AXMinimized", CFBoolean::new(true)));
+    }
+    let half = room.wide / 2.0;
+    let place = match how {
+        "left" => Place { wide: half, ..room },
+        "right" => Place { x: room.x + half, wide: half, ..room },
+        "center" => Place {
+            x: room.x + room.wide * 0.15,
+            y: room.y + room.high * 0.1,
+            wide: room.wide * 0.7,
+            high: room.high * 0.8,
+        },
+        _ => room,
+    };
+    let at = CGPoint { x: place.x, y: place.y };
+    let size = CGSize { width: place.wide, height: place.high };
+    let at = owned(unsafe { AXValueCreate(1, (&raw const at).cast()) });
+    let size = owned(unsafe { AXValueCreate(2, (&raw const size).cast()) });
+    let (at, size) = at.zip(size).ok_or("The window could not be moved")?;
+    Ok(window.set("AXPosition", &at) && window.set("AXSize", &size))
 }
 
 fn largest(node: &Node, depth: usize, best: &mut Option<(f64, Node)>) {
@@ -721,7 +902,20 @@ pub fn press(id: &str, name: &str) -> Result<Value, String> {
     let now = ensure(id)?;
     match name {
         "enter" => key(36, 0),
-        "back" => key(53, 0),
+        "back" | "escape" => key(53, 0),
+        "tab" => key(48, 0),
+        "space" => key(49, 0),
+        "left" => key(123, 0),
+        "right" => key(124, 0),
+        "down" => key(125, 0),
+        "up" => key(126, 0),
+        "copy" => key(8, COMMAND),
+        "paste" => key(9, COMMAND),
+        "select_all" => key(0, COMMAND),
+        "undo" => key(6, COMMAND),
+        "find" => key(3, COMMAND),
+        "new" => key(45, COMMAND),
+        "save" => key(1, COMMAND),
         "scroll_down" | "scroll_up" => {
             let down = name == "scroll_down";
             let app = owned(unsafe { AXUIElementCreateApplication(now.pid) }).map(Node);
@@ -740,5 +934,5 @@ pub fn press(id: &str, name: &str) -> Result<Value, String> {
         }
         _ => return Err("That key is not supported".into()),
     }
-    settled()
+    after()
 }

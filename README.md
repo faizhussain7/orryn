@@ -20,7 +20,7 @@
 <p align="center">
   <a href="https://github.com/faizhussain7/orryn/releases/latest"><b>Download</b></a> &nbsp;|&nbsp;
   <a href="#what-orryn-is">What it is</a> &nbsp;|&nbsp;
-  <a href="#new-in-500">What's new</a> &nbsp;|&nbsp;
+  <a href="#new-in-510">What's new</a> &nbsp;|&nbsp;
   <a href="#private-by-design">Privacy</a> &nbsp;|&nbsp;
   <a href="#how-it-compares">Compare</a> &nbsp;|&nbsp;
   <a href="#what-it-is-built-with">Built with</a> &nbsp;|&nbsp;
@@ -62,14 +62,14 @@ The part that thinks is an open model you choose and download once. It runs on y
 <table>
   <tr>
     <td width="68%" align="center" valign="middle">
-      <a href="docs/media/orryn-launch.mp4"><img src="docs/media/preview.webp" alt="Widescreen preview of the Orryn film: nine other AI apps and their drawbacks, the Orryn reveal, one request carried out across two apps with an approval before sending, where each app keeps its browser, and a side by side comparison."></a>
+      <a href="docs/media/orryn-launch.mp4"><img src="docs/media/preview.webp" alt="Widescreen preview of the Orryn film: one amber line starts as a voice and links every feature, from changing settings by asking and using two apps, to languages, photos, search by meaning, folders and the encrypted vault."></a>
     </td>
     <td width="32%" align="center" valign="middle">
       <a href="docs/media/orryn-launch-4x5.mp4"><img src="docs/media/preview-4x5.webp" alt="Vertical preview of the same film"></a>
     </td>
   </tr>
   <tr>
-    <td align="center"><a href="docs/media/orryn-launch.mp4"><b>Full film with sound</b></a> (2 min 4 s, 16:9)</td>
+    <td align="center"><a href="docs/media/orryn-launch.mp4"><b>Full film with sound</b></a> (1 min 58 s, 16:9)</td>
     <td align="center"><a href="docs/media/orryn-launch-4x5.mp4"><b>Vertical cut</b></a> (4:5)</td>
   </tr>
 </table>
@@ -78,7 +78,19 @@ The part that thinks is an open model you choose and download once. It runs on y
   Same film, other soundtracks: <a href="docs/media/orryn-launch-close-up.mp4">Close Up</a> or <a href="docs/media/orryn-launch-skyline.mp4">Skyline</a>
 </p>
 
-## New in 5.0.0
+## New in 5.1.0
+
+**Ask Orryn to do something, and it does it instead of only saying so.**
+
+- **It finishes what it starts.** When a reply only announces a step, Orryn makes the model take it. If nothing was done, the reply tells you.
+- **Change settings by asking.** "Switch to light mode", "Set the volume to 30" or "Put this window on the left".
+- **It uses apps better.** It reads menus and web pages too, and can double-click, right-click and long-press.
+- **A panel that fits in.** Drag it where you like, hear the answers aloud and follow each step while it works.
+- **Easy to install.** Windows has a proper setup that needs no administrator, and the Mac disk image is one clear window.
+
+[Full release notes](docs/releases/5.1.0.md), and [every earlier version](https://github.com/faizhussain7/orryn/releases)
+
+## Photos, search and chats in order
 
 **Orryn can look at your photos, finds things by what you meant, and keeps your chats in order.**
 
@@ -101,8 +113,6 @@ The part that thinks is an open model you choose and download once. It runs on y
 - **Faster on Windows PCs with a graphics card.** Orryn uses a separate card when the model fits in its memory, and the processor when it does not.
 - **Kinder to your device.** Answers slow down a little when it is hot or the battery is low.
 - **A new chat screen** with ideas to start from, and five text sizes.
-
-[Full release notes](docs/releases/5.0.0.md), and [every earlier version](https://github.com/faizhussain7/orryn/releases)
 
 ## Call it from anywhere
 
@@ -285,8 +295,8 @@ One interface adapts to portrait, landscape and desktop windows, in dark or ligh
 <details>
 <summary><b>Getting things done</b></summary>
 
-- **Your device**: ask in your own words and the model picks a tool by itself. It can read battery, storage, network, location, photos, Bluetooth, clipboard, contacts and calendar, add events, show notifications and open apps. Each private source needs your permission first. Windows has no contacts or calendar access.
-- **Other apps**: works the same way in any app on Android, macOS and Windows that describes its screen to accessibility tools. Orryn refuses system settings, terminals, password apps and known banking and payment apps, and never types passwords.
+- **Your device**: ask in your own words and the model picks a tool by itself. It can read battery, storage, network, location, photos, Bluetooth, clipboard, contacts and calendar, add events, show notifications and open apps. It can also change settings when you ask: light or dark theme, volume, brightness, Wi-Fi, Bluetooth and locking the screen everywhere, plus the flashlight, ringer and do not disturb on Android, and turning the screen off or moving a window on computers. Where a system does not let apps change one, Orryn opens the right settings page. Each private source needs your permission first. Windows has no contacts or calendar access.
+- **Other apps**: works the same way in any app on Android, macOS and Windows that describes its screen to accessibility tools. It can use the Settings app too, but not its security, privacy, password, account or permission parts. Orryn refuses terminals, password apps and known banking and payment apps, and never types passwords.
 - **Your files**: find and open them, read text, PDF, Word, Excel and PowerPoint files, and save text files.
 - **The terminal**: for anything else, the model can use zsh on macOS, PowerShell on Windows or the Android shell, step by step. It reads each result, corrects its mistakes and carries on until the task is done.
 - **Plans and undo**: for bigger tasks the model can show its plan as a live checklist. Files it saves have an **Undo** button, which puts the old version back unless the file was changed since.
@@ -323,6 +333,8 @@ Orryn updates itself from **Settings**, on the Mac and Windows from 0.7.0 and on
 
 The Mac app is not notarized yet, so macOS blocks it the first time. Drag Orryn to Applications, open it once and choose **Done**, then go to **System Settings > Privacy & Security** and click **Open Anyway**.
 
+On Windows, run the setup. It installs for your account only and needs no administrator. SmartScreen may warn you because the app is not code signed: choose **More info**, then **Run anyway**.
+
 To build from source instead, you need [rustup](https://rustup.rs) (the toolchain is pinned in [rust-toolchain.toml](rust-toolchain.toml)) and CMake for llama.cpp.
 
 ```bash
@@ -338,7 +350,7 @@ cargo run --release
 scripts/bundle-macos.sh
 ```
 
-Writes `dist/Orryn.app`, signed ad hoc for local use.
+Writes `dist/Orryn.app`, signed ad hoc for local use, and a disk image next to it.
 </details>
 
 <details>

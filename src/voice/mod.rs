@@ -40,7 +40,7 @@ use mac::Sound;
 pub use crate::models::parts::{Files, Setup};
 pub use orders::{Media, Order, Volume};
 pub use powers::{Glance, ends_pair, glance, pair};
-pub use router::{Quick, alike, look_up};
+pub use router::{Quick, alike, look_up, quick};
 pub use speak::{VOICES, aloud, language};
 use speak::{Mouth, Say};
 pub use words::{LANGUAGES, Language, name};
@@ -343,7 +343,7 @@ impl Voice {
     }
 
     pub fn pretend(&self, text: &str) {
-        self.mouth.queue.lock().push(1, text.into(), vec![0.0]);
+        self.mouth.queue.lock().push(1, text.into(), vec![0.0], audio::RATE);
     }
 
     pub fn hush(&mut self) -> Option<(u64, String)> {
@@ -421,6 +421,14 @@ impl Voice {
         self.speaking_now = false;
     }
 
+    pub fn typed(&mut self, text: &str) -> String {
+        let code = speak::language(text, &self.language);
+        self.said = text.to_string();
+        self.language = speak::aloud(&code).to_string();
+        self.speaking_now = false;
+        code
+    }
+
     pub fn offer(&self) -> Option<(String, bool)> {
         let language = name(self.rough?)?;
         let size = crate::device::human_bytes(self.pack.left());
@@ -450,7 +458,8 @@ impl Voice {
         });
     }
 
-    pub fn follow(&mut self, message: u64) {
+    pub fn follow(&mut self, message: u64, wake: &Wake) {
+        self.start(wake);
         self.reading = Reading {
             message: Some(message),
             ..Reading::default()

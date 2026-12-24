@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use super::Run;
+use crate::llm::Shape;
 
 #[test]
 fn a_plain_question_gets_the_models_words() {
@@ -119,12 +120,43 @@ const BATTERY: &str = "<tool_call>{\"name\":\"device_info\",\"arguments\":{\"abo
 
 #[test]
 fn a_reminder_after_a_tool_result_is_not_a_new_user_message() {
-    let mut run = Run::with(&[BATTERY, "Let me check.", "You have room."]);
+    let mut run = Run::with(&[BATTERY, "Now I check the rest.", BATTERY, "You have room."]);
+    run.model.script.judge(&[true]);
     run.ask("How much storage do I have left?");
     let first = run.model.script.seen(1);
     let last = run.model.script.seen(2);
     assert_eq!(last.users.len(), first.users.len(), "{:?}", last.users);
-    assert!(last.results.last().unwrap().contains("Do it now with a tool"), "{:?}", last.results);
+    assert!(last.results.last().unwrap().contains("has not been done yet"), "{:?}", last.results);
+}
+
+#[test]
+fn a_reply_that_only_announces_a_step_is_followed_by_the_step() {
+    for said in ["I am opening it now. Please wait.", "Lo estoy abriendo ahora.", "मैं अभी खोल रहा हूँ।"] {
+        let mut run = Run::with(&[said, BATTERY, "You have room."]);
+        run.model.script.judge(&[true]);
+        let answer = run.ask("Check my storage yourself").to_string();
+        assert_eq!(answer, "You have room.");
+        assert_eq!(run.model.script.seen(0).shape, Shape::Free);
+        assert_eq!(run.model.script.seen(1).shape, Shape::Call, "{said}");
+        assert_eq!(run.model.script.seen(2).shape, Shape::Free);
+    }
+}
+
+#[test]
+fn an_answer_that_needs_no_step_is_left_alone() {
+    let mut run = Run::with(&["Canberra."]);
+    assert_eq!(run.ask("What is the capital of Australia?"), "Canberra.");
+    assert_eq!(run.model.script.calls(), 1);
+    assert_eq!(*run.model.script.checks.lock().unwrap(), 1);
+}
+
+#[test]
+fn a_claim_of_work_that_never_happened_is_corrected() {
+    let mut run = Run::with(&["I installed it."; 4]);
+    run.model.script.judge(&[true; 4]);
+    let answer = run.ask("Install Alfred").to_string();
+    assert!(answer.contains("Nothing was done on this device"), "{answer}");
+    assert_eq!(run.model.script.calls(), 3);
 }
 
 #[test]

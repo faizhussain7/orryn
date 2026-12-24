@@ -17,6 +17,8 @@ json-array ::= "[" ws (json-value (ws "," ws json-value)*)? ws "]"
 json-value ::= json-object | json-array | json-string | number | boolean | "null"
 "#;
 
+pub const VERDICT: &str = "root ::= \"yes\" | \"no\"\n";
+
 pub fn tool_calls(calls: &Calls, tools: &[Value]) -> Option<String> {
     let mut book = Book {
         calls,

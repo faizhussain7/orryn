@@ -32,6 +32,8 @@ public final class OrrynControlService extends AccessibilityService {
     private static final long OPEN_MS = 10_000;
     private static final long UNLOCK_MS = 60_000;
     private static final long CONNECT_MS = 4_000;
+    private static final long TOUCH_MS = 60;
+    private static final long HOLD_MS = 700;
 
     private static volatile OrrynControlService live;
     private static volatile long changed;
@@ -95,6 +97,10 @@ public final class OrrynControlService extends AccessibilityService {
         super.onDestroy();
     }
 
+    static boolean global(int action) {
+        return live != null && live.performGlobalAction(action);
+    }
+
     static synchronized JSONObject open(String app) throws JSONException {
         OrrynControlService service = get();
         service.launch(app);
@@ -105,7 +111,7 @@ public final class OrrynControlService extends AccessibilityService {
         return get().read();
     }
 
-    static synchronized JSONObject tap(String app, int item, String label)
+    static synchronized JSONObject tap(String app, int item, String label, String how)
             throws JSONException {
         OrrynControlService service = get();
         service.ensure(app);
@@ -113,12 +119,14 @@ public final class OrrynControlService extends AccessibilityService {
         if (!describe(node).equals(label)) {
             throw new IllegalStateException("The screen changed before the tap");
         }
+        boolean menu = how.equals("menu");
         AccessibilityNodeInfo target = node;
-        while (target != null && !target.isClickable()) {
+        while (target != null && !(menu ? target.isLongClickable() : target.isClickable())) {
             target = target.getParent();
         }
-        if (target == null || !target.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
-            service.touch(node);
+        if (how.equals("pointer") || target == null || !target.performAction(menu
+                ? AccessibilityNodeInfo.ACTION_LONG_CLICK : AccessibilityNodeInfo.ACTION_CLICK)) {
+            service.touch(node, menu ? HOLD_MS : TOUCH_MS);
         }
         SystemClock.sleep(250);
         return service.read();
@@ -269,7 +277,7 @@ public final class OrrynControlService extends AccessibilityService {
         }
     }
 
-    private void touch(AccessibilityNodeInfo node) {
+    private void touch(AccessibilityNodeInfo node, long length) {
         Rect place = new Rect();
         node.getBoundsInScreen(place);
         if (place.isEmpty()) {
@@ -278,7 +286,7 @@ public final class OrrynControlService extends AccessibilityService {
         Path path = new Path();
         path.moveTo(place.exactCenterX(), place.exactCenterY());
         dispatchGesture(new GestureDescription.Builder()
-                .addStroke(new GestureDescription.StrokeDescription(path, 0, 60))
+                .addStroke(new GestureDescription.StrokeDescription(path, 0, length))
                 .build(), null, null);
     }
 

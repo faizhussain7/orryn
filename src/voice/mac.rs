@@ -30,6 +30,32 @@ pub struct Sound {
     devices: [Option<u32>; 2],
 }
 
+const PLAIN: LinearPcmFlags = LinearPcmFlags::IS_FLOAT
+    .union(LinearPcmFlags::IS_PACKED)
+    .union(LinearPcmFlags::IS_NON_INTERLEAVED);
+
+fn mono(sample_rate: f64) -> StreamFormat {
+    StreamFormat { sample_rate, sample_format: SampleFormat::F32, flags: PLAIN, channels: 1 }
+}
+
+fn speak(unit: &mut AudioUnit, rate: f64, queue: Arc<Mutex<Queue>>, levels: Levels) -> Result<(), String> {
+    unit.set_stream_format(mono(rate), Scope::Input, Element::Output)
+        .map_err(fail("The speaker could not be set up"))?;
+    unit.set_render_callback(move |mut args: render_callback::Args<data::NonInterleaved<f32>>| {
+        let mut channels = args.data.channels_mut();
+        if let Some(out) = channels.next() {
+            play(&queue, &levels, out, rate as i32);
+        }
+        Ok(())
+    })
+    .map_err(fail("The speaker could not be started"))
+}
+
+fn begin(unit: &mut AudioUnit) -> Result<(), String> {
+    unit.initialize().map_err(fail("Sound could not be started"))?;
+    unit.start().map_err(fail("Sound could not be started"))
+}
+
 unsafe impl Send for Sound {}
 
 impl Drop for Sound {
@@ -60,7 +86,8 @@ impl Sound {
     }
 
     pub fn stale(&self) -> bool {
-        self.devices != devices()
+        let now = devices();
+        self.devices[1] != now[1] || self.kind.hears() && self.devices[0] != now[0]
     }
 
     pub fn open(
@@ -70,10 +97,21 @@ impl Sound {
         levels: Levels,
     ) -> Result<Self, String> {
         let devices = devices();
+        if kind == Kind::Speaker {
+            let mut unit = AudioUnit::new_uninitialized(IOType::DefaultOutput)
+                .map_err(fail("The speaker could not be opened"))?;
+            let rate = unit
+                .stream_format(Scope::Output, Element::Output)
+                .map_err(fail("The speaker could not be opened"))?
+                .sample_rate;
+            speak(&mut unit, rate, queue, levels)?;
+            begin(&mut unit)?;
+            return Ok(Self { unit, kind, rate: rate as i32, devices });
+        }
         let microphone = devices[0].ok_or("No microphone was found")?;
         let mut unit = match kind {
             Kind::Both => AudioUnit::new_uninitialized(IOType::VoiceProcessingIO),
-            Kind::Microphone => audio_unit_from_device_id_uninitialized(microphone, true),
+            _ => audio_unit_from_device_id_uninitialized(microphone, true),
         }
         .map_err(fail("The microphone could not be opened"))?;
         if kind == Kind::Both {
@@ -92,15 +130,7 @@ impl Sound {
                 Element::Input,
             )
             .map_err(fail("The microphone could not be read"))?;
-        let format = StreamFormat {
-            sample_rate: native.sample_rate,
-            sample_format: SampleFormat::F32,
-            flags: LinearPcmFlags::IS_FLOAT
-                | LinearPcmFlags::IS_PACKED
-                | LinearPcmFlags::IS_NON_INTERLEAVED,
-            channels: 1,
-        };
-        unit.set_stream_format(format, Scope::Output, Element::Input)
+        unit.set_stream_format(mono(native.sample_rate), Scope::Output, Element::Input)
             .map_err(fail("The microphone could not be set up"))?;
         let rate = native.sample_rate as i32;
         let lower = LinearResampler::create(rate, RATE).ok_or("The microphone rate is unusual")?;
@@ -112,23 +142,9 @@ impl Sound {
         })
         .map_err(fail("The microphone could not be started"))?;
         if kind == Kind::Both {
-            unit.set_stream_format(format, Scope::Input, Element::Output)
-                .map_err(fail("The speaker could not be set up"))?;
-            unit.set_render_callback(
-                move |mut args: render_callback::Args<data::NonInterleaved<f32>>| {
-                    let mut channels = args.data.channels_mut();
-                    let Some(out) = channels.next() else {
-                        return Ok(());
-                    };
-                    play(&queue, &levels, out, rate);
-                    Ok(())
-                },
-            )
-            .map_err(fail("The speaker could not be started"))?;
+            speak(&mut unit, native.sample_rate, queue, levels)?;
         }
-        unit.initialize()
-            .map_err(fail("Sound could not be started"))?;
-        unit.start().map_err(fail("Sound could not be started"))?;
+        begin(&mut unit)?;
         Ok(Self {
             unit,
             kind,

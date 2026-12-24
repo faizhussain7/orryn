@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use parking_lot::Mutex;
 use serde::Serialize;
 
-use crate::agent::{Answer, Spoken, StepStatus, Wake};
+use crate::agent::{Answer, Spoken, StepKind, StepStatus, Wake};
 use crate::chat::{Chat, Message};
 use crate::reasoning;
 use crate::state::SharedState;
@@ -13,7 +13,7 @@ use crate::tools::Approval;
 use crate::routines;
 use crate::voice::{
     ASIDE, Event, Glance, Heard, Media, Mode, Order, Quick, Setup, Stage, Voice, Volume, ends_pair, glance,
-    look_up, name, pair,
+    look_up, name, pair, quick,
 };
 
 const MINUTE: Duration = Duration::from_secs(60);
@@ -37,9 +37,16 @@ type Found = Arc<Mutex<Option<Result<(String, String), String>>>>;
 pub struct Looking {
     text: String,
     spoken: Spoken,
-    aloud: bool,
     must: bool,
     found: Found,
+}
+
+struct Request {
+    text: String,
+    code: String,
+    sure: bool,
+    quick: Option<Quick>,
+    facts: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
@@ -67,7 +74,27 @@ pub struct Look {
     pub screen: String,
     pub offer: String,
     pub offers: bool,
+    pub aloud: bool,
+    pub steps: Vec<Step>,
+    pub ideas: Vec<String>,
 }
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Step {
+    pub label: String,
+    pub done: bool,
+    pub failed: bool,
+}
+
+const STEPS_SHOWN: usize = 4;
+
+const IDEAS: &[&str] = if cfg!(target_os = "android") {
+    &["Turn on the flashlight", "Set the volume to 30", "Set a timer for 10 minutes", "What is next in my calendar?"]
+} else if cfg!(target_os = "windows") {
+    &["Switch to dark mode", "Set the volume to 30", "Put this window on the left", "Set a timer for 10 minutes"]
+} else {
+    &["Switch to dark mode", "Set the volume to 30", "Put this window on the left", "What is next in my calendar?"]
+};
 
 impl Look {
     pub fn empty(&self) -> bool {
@@ -84,6 +111,7 @@ impl Look {
 pub struct Sight<'a> {
     pub voice: &'a Voice,
     pub chat: &'a Chat,
+    pub aloud: bool,
 }
 
 impl<'a> Sight<'a> {
@@ -98,6 +126,24 @@ impl<'a> Sight<'a> {
 
     pub fn asking(self) -> Option<&'a Approval> {
         self.message().filter(|message| message.streaming)?.ask.as_ref()
+    }
+
+    fn steps(self) -> Vec<Step> {
+        let Some(message) = self.message().filter(|message| message.streaming) else {
+            return Vec::new();
+        };
+        let mut steps: Vec<Step> = message
+            .steps
+            .iter()
+            .filter(|step| step.work() && !matches!(step.kind, StepKind::Thought | StepKind::Note))
+            .map(|step| Step {
+                label: step.label.trim_end_matches('…').to_string(),
+                done: step.status != StepStatus::Running,
+                failed: step.status == StepStatus::Failed,
+            })
+            .collect();
+        steps.drain(..steps.len().saturating_sub(STEPS_SHOWN));
+        steps
     }
 
     pub fn look(self) -> Look {
@@ -137,7 +183,7 @@ impl<'a> Sight<'a> {
         let finished = message.is_some_and(|message| !message.streaming);
         let (offer, offers) = self.voice.offer().unwrap_or_default();
         let named = |code: &str| name(code).unwrap_or("English").to_string();
-        Look {
+        let mut look = Look {
             stage,
             title: title.into(),
             said: if self.voice.speaking_now { self.voice.part.clone() } else { self.voice.said.clone() },
@@ -158,7 +204,14 @@ impl<'a> Sight<'a> {
             screen: self.voice.screen.clone().unwrap_or_default(),
             offer,
             offers,
+            aloud: self.aloud,
+            steps: self.steps(),
+            ideas: Vec::new(),
+        };
+        if look.empty() && matches!(stage, Stage::Idle | Stage::Listening) && !self.voice.speaking_now {
+            look.ideas = IDEAS.iter().map(|idea| idea.to_string()).collect();
         }
+        look
     }
 }
 
@@ -172,7 +225,7 @@ pub struct Desk<'a> {
 
 impl Desk<'_> {
     pub fn sight(&self) -> Sight<'_> {
-        Sight { voice: self.voice, chat: self.chat }
+        Sight { voice: self.voice, chat: self.chat, aloud: self.aloud() }
     }
 
     fn in_use(&self) -> bool {
@@ -299,9 +352,11 @@ impl Desk<'_> {
     }
 
     pub fn see(&mut self, text: &str) {
-        let language = self.voice.language.clone();
+        self.quiet();
+        self.forget();
         self.voice.said = text.to_string();
-        self.look_at(text, Spoken { language, ..Spoken::default() }, self.voice.mode == Mode::Talk, true);
+        let language = self.voice.language.clone();
+        self.look_at(text, Spoken { language, ..Spoken::default() }, true);
     }
 
     fn looks(&self, text: &str) -> Option<(Glance, bool)> {
@@ -309,14 +364,14 @@ impl Desk<'_> {
         pointed.or_else(|| self.voice.screen.is_some().then_some((Glance::Look, false)))
     }
 
-    fn look_at(&mut self, text: &str, spoken: Spoken, aloud: bool, must: bool) {
+    fn look_at(&mut self, text: &str, spoken: Spoken, must: bool) {
         if self.chat.guest {
             return self.tell("Unlock your phone first, then ask again.");
         }
         let found = Found::default();
         self.voice.reply = None;
         self.voice.noted.clear();
-        self.voice.looking = Some(Looking { text: text.to_string(), spoken, aloud, must, found: found.clone() });
+        self.voice.looking = Some(Looking { text: text.to_string(), spoken, must, found: found.clone() });
         let wake = self.wake.clone();
         std::thread::spawn(move || {
             let seen = crate::screen::glance();
@@ -344,15 +399,27 @@ impl Desk<'_> {
         let fills = looking.spoken.reply;
         let reply = self.ask(&looking.text, looking.spoken);
         self.voice.fills = fills && reply.is_some();
-        if let Some(reply) = reply.filter(|_| looking.aloud) {
-            self.voice.follow(reply);
-        }
         true
+    }
+
+    fn aloud(&self) -> bool {
+        self.state.read().settings.speak_answers
+    }
+
+    pub fn speaker(&mut self, on: bool) {
+        {
+            let mut state = self.state.write();
+            state.settings.speak_answers = on;
+            state.save_settings();
+        }
+        if !on {
+            self.voice.hush();
+        }
     }
 
     fn tell(&mut self, text: &str) {
         self.voice.noted = text.to_string();
-        if self.voice.mode != Mode::Off {
+        if self.aloud() {
             self.voice.announce(text, &self.wake);
         }
     }
@@ -443,22 +510,9 @@ impl Desk<'_> {
         }
         self.quiet();
         self.forget();
-        self.voice.said = text.to_string();
-        if self.commanded(text) {
-            return;
-        }
-        let language = crate::voice::language(text, &self.voice.language);
-        let text = self.routine(text).unwrap_or_else(|| text.to_string());
-        let spoken = Spoken { language, ..Spoken::default() };
-        match self.looks(&text) {
-            Some((kind, must)) => {
-                let reply = kind == Glance::Reply;
-                self.look_at(&text, Spoken { reply, ..spoken }, false, must);
-            }
-            None => {
-                self.ask(&text, spoken);
-            }
-        }
+        let code = self.voice.typed(text);
+        let quick = quick(text, &code);
+        self.take(Request { text: text.to_string(), code, sure: true, quick, facts: None });
     }
 
     fn routine(&self, said: &str) -> Option<String> {
@@ -484,20 +538,18 @@ impl Desk<'_> {
         true
     }
 
-    fn interpret(&mut self, heard: &Heard) -> bool {
+    fn interpret(&mut self, text: &str, code: &str) -> bool {
         let Some((one, two)) = self.voice.pair.clone() else {
             return false;
         };
-        let (from, to) = if heard.code == two { (two, one) } else { (one, two) };
+        let (from, to) = if code == two { (two, one) } else { (one, two) };
         self.voice.language.clone_from(&to);
         let spoken = Spoken {
             language: to,
             from: Some(name(&from).unwrap_or("English").to_string()),
             ..Spoken::default()
         };
-        if let Some(reply) = self.ask(&heard.text, spoken) {
-            self.voice.follow(reply);
-        }
+        self.ask(text, spoken);
         true
     }
 
@@ -508,12 +560,14 @@ impl Desk<'_> {
         self.out.push(Effect::Asked);
         let reply = self.chat.send_spoken(text, spoken, self.state, self.wake.clone())?;
         self.voice.reply = Some(reply);
+        if self.aloud() {
+            self.voice.follow(reply, &self.wake);
+        }
         Some(reply)
     }
 
     fn heard(&mut self, heard: &Heard, quick: Option<Quick>) {
-        let text = heard.text.as_str();
-        let facts = self.voice.facts(text);
+        let facts = self.voice.facts(&heard.text);
         self.quiet();
         self.voice.heard(heard);
         self.voice.reply = None;
@@ -525,7 +579,13 @@ impl Desk<'_> {
             return self.leave();
         }
         self.after_hold();
-        if quick == Some(Quick::Stop) || self.commanded(text) || self.interpret(heard) {
+        self.take(Request { text: heard.text.clone(), code: heard.code.into(), sure: heard.sure, quick, facts });
+    }
+
+    fn take(&mut self, request: Request) {
+        let Request { text, code, sure, quick, facts } = request;
+        let text = text.as_str();
+        if quick == Some(Quick::Stop) || self.commanded(text) || self.interpret(text, &code) {
             return;
         }
         if self.chat.guest && matches!(quick, Some(Quick::Day | Quick::Open(..))) {
@@ -535,7 +595,9 @@ impl Desk<'_> {
         if let Some(reply) = reply {
             self.voice.noted = reply.clone();
             if !matches!(quick, Some(Quick::Order(_, Order::Media(_) | Order::Volume(_)))) {
-                self.voice.announce(&reply, &self.wake);
+                if self.aloud() {
+                    self.voice.announce(&reply, &self.wake);
+                }
                 self.chat.note(text, &reply, self.state);
             }
             return;
@@ -547,16 +609,14 @@ impl Desk<'_> {
         let spoken = Spoken {
             facts: facts.unwrap_or_default(),
             language: self.voice.language.clone(),
-            unsure: !heard.sure && routine.is_none(),
+            unsure: !sure && routine.is_none(),
             ..Spoken::default()
         };
         if let Some((kind, must)) = self.looks(text) {
             let reply = kind == Glance::Reply;
-            return self.look_at(text, Spoken { reply, ..spoken }, true, must);
+            return self.look_at(text, Spoken { reply, ..spoken }, must);
         }
-        if let Some(reply) = self.ask(text, spoken) {
-            self.voice.follow(reply);
-        }
+        self.ask(text, spoken);
     }
 
     fn obey(&mut self, quick: &Quick) -> bool {
@@ -818,6 +878,30 @@ mod tests {
     fn typing_turns_the_microphone_off() {
         let (_, voice) = at_desk(Mode::Talk, |desk| desk.write(true));
         assert!(voice.typing && matches!(voice.mode, Mode::Off));
+    }
+
+    #[test]
+    fn a_typed_question_is_answered_aloud_unless_the_speaker_is_off() {
+        for on in [true, false] {
+            let (followed, voice) = at_desk(Mode::Off, |desk| {
+                desk.state.write().settings.speak_answers = on;
+                desk.typed("Tell me a story about a lighthouse");
+                desk.voice.following().is_some()
+            });
+            assert_eq!(followed, on, "speaker on: {on}");
+            assert!(matches!(voice.mode, Mode::Off), "typing never opens the microphone");
+        }
+    }
+
+    #[test]
+    fn typed_orders_run_at_once_like_spoken_ones() {
+        let (out, voice) = at_desk(Mode::Off, |desk| {
+            desk.state.write().settings.speak_answers = false;
+            desk.typed("what time is it");
+            std::mem::take(&mut desk.out)
+        });
+        assert!(!voice.noted.is_empty(), "the time is shown");
+        assert!(voice.reply.is_none() && !out.contains(&Effect::Asked), "no model was needed");
     }
 
     #[test]

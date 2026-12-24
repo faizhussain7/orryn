@@ -115,7 +115,8 @@ impl App {
     }
 
     pub(super) fn sight(&self) -> Sight<'_> {
-        Sight { voice: &self.voice, chat: &self.chat }
+        let aloud = self.state.read().settings.speak_answers;
+        Sight { voice: &self.voice, chat: &self.chat, aloud }
     }
 
     pub fn voice_talk(&mut self, tx: &mut Tx) {
@@ -170,6 +171,11 @@ impl App {
 
     pub fn voice_look_away(&mut self, tx: &mut Tx) {
         self.at_desk(tx, |desk| desk.look_away());
+    }
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    pub fn voice_speaker(&mut self, on: bool, tx: &mut Tx) {
+        self.at_desk(tx, |desk| desk.speaker(on));
     }
 
     pub fn voice_languages(&mut self, tx: &mut Tx) {

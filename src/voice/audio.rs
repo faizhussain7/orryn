@@ -2,6 +2,7 @@ use std::collections::VecDeque;
 
 use parking_lot::Mutex;
 use rune::Live;
+use sherpa_onnx::LinearResampler;
 
 pub const RATE: i32 = 16_000;
 const FADE: usize = 480;
@@ -68,7 +69,29 @@ struct Piece {
     turn: u64,
     text: String,
     samples: Vec<f32>,
+    rate: i32,
     at: usize,
+}
+
+impl Piece {
+    fn tune(&mut self, rate: i32) {
+        if rate == self.rate || rate == 0 || self.rate == 0 {
+            return;
+        }
+        let part = self.at as f64 / self.samples.len().max(1) as f64;
+        self.samples = resampled(&self.samples, self.rate, rate);
+        self.at = (part * self.samples.len() as f64) as usize;
+        self.rate = rate;
+    }
+}
+
+pub fn resampled(samples: &[f32], from: i32, to: i32) -> Vec<f32> {
+    if from == to {
+        return samples.to_vec();
+    }
+    LinearResampler::create(from, to)
+        .map(|change| change.resample(samples, true))
+        .unwrap_or_default()
 }
 
 #[derive(Default)]
@@ -77,15 +100,25 @@ pub struct Queue {
     heard: String,
     soft: bool,
     gain: Option<f32>,
+    rate: i32,
 }
 
 impl Queue {
+    pub fn tune(&mut self, rate: i32) {
+        self.rate = rate;
+        for piece in &mut self.pieces {
+            piece.tune(rate);
+        }
+    }
+
     pub fn soften(&mut self, soft: bool) {
         self.soft = soft;
     }
 
-    pub fn push(&mut self, turn: u64, text: String, samples: Vec<f32>) {
-        self.pieces.push_back(Piece { turn, text, samples, at: 0 });
+    pub fn push(&mut self, turn: u64, text: String, samples: Vec<f32>, rate: i32) {
+        let mut piece = Piece { turn, text, samples, rate, at: 0 };
+        piece.tune(self.rate);
+        self.pieces.push_back(piece);
     }
 
     pub fn is_empty(&self) -> bool {
@@ -148,7 +181,7 @@ impl Queue {
         self.pieces.clear();
         self.soft = false;
         if let Some(tail) = fading {
-            self.push(0, String::new(), tail);
+            self.push(0, String::new(), tail, self.rate);
         }
         heard.trim().to_string()
     }
@@ -163,6 +196,18 @@ impl Queue {
 pub enum Kind {
     Both,
     Microphone,
+    Speaker,
+}
+
+impl Kind {
+    pub fn hears(self) -> bool {
+        self != Self::Speaker
+    }
+
+    #[cfg(any(test, not(target_os = "macos")))]
+    pub fn speaks(self) -> bool {
+        self != Self::Microphone
+    }
 }
 
 pub fn play(queue: &Mutex<Queue>, levels: &Levels, out: &mut [f32], rate: i32) {
@@ -183,9 +228,9 @@ mod tests {
     #[test]
     fn cutting_keeps_only_the_words_that_were_heard() {
         let mut queue = Queue::default();
-        queue.push(1, "First sentence.".into(), vec![0.5; 1000]);
-        queue.push(1, "one two three four".into(), vec![0.5; 4000]);
-        queue.push(1, "Never heard.".into(), vec![0.5; 1000]);
+        queue.push(1, "First sentence.".into(), vec![0.5; 1000], RATE);
+        queue.push(1, "one two three four".into(), vec![0.5; 4000], RATE);
+        queue.push(1, "Never heard.".into(), vec![0.5; 1000], RATE);
         let mut out = vec![0.0; 3000];
         queue.fill(&mut out);
         assert_eq!(queue.cut(), "First sentence. one two");
@@ -199,7 +244,7 @@ mod tests {
     #[test]
     fn talking_over_it_makes_it_quieter_before_it_stops() {
         let mut queue = Queue::default();
-        queue.push(1, "A long answer.".into(), vec![0.5; 40_000]);
+        queue.push(1, "A long answer.".into(), vec![0.5; 40_000], RATE);
         let mut out = vec![0.0; 8000];
         queue.soften(true);
         queue.fill(&mut out);
@@ -208,6 +253,30 @@ mod tests {
         queue.soften(false);
         queue.fill(&mut out);
         assert!(out[7999] > 0.45, "it comes back when it was only a noise");
+    }
+
+    #[test]
+    fn a_sentence_goes_on_from_the_same_word_when_the_speaker_changes() {
+        let mut queue = Queue::default();
+        queue.tune(16_000);
+        queue.push(1, "one two three four".into(), vec![0.5; 16_000], 16_000);
+        queue.push(1, "five six".into(), vec![0.5; 8_000], 16_000);
+        let mut out = vec![0.0; 8_000];
+        queue.fill(&mut out);
+        queue.tune(48_000);
+        let left: usize = queue.pieces.iter().map(|piece| piece.samples.len() - piece.at).sum();
+        assert!((47_000..=49_000).contains(&left), "one second is left at the new rate, got {left}");
+        assert_eq!(queue.cut(), "one two");
+        queue.push(1, "late".into(), vec![0.5; 16_000], 16_000);
+        let late = queue.pieces.back().map(|piece| piece.samples.len()).unwrap_or_default();
+        assert!((47_000..=49_000).contains(&late), "a sentence made for the old speaker fits the new one");
+    }
+
+    #[test]
+    fn speaking_alone_needs_no_microphone() {
+        assert!(!Kind::Speaker.hears() && Kind::Speaker.speaks());
+        assert!(Kind::Microphone.hears() && !Kind::Microphone.speaks());
+        assert!(Kind::Both.hears() && Kind::Both.speaks());
     }
 
     #[test]
