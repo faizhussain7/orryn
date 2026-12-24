@@ -124,6 +124,10 @@ impl Draft {
 }
 
 impl Skill {
+    pub fn callable(&self) -> bool {
+        !TAKEN.contains(&self.name.as_str())
+    }
+
     pub fn body(&self) -> Result<String, String> {
         page_in(&self.folder).and_then(|text| read(&text)).map(|head| head.body)
     }
@@ -189,7 +193,7 @@ pub fn called<'a>(skills: &'a [Skill], prompt: &'a str) -> Option<(&'a Skill, &'
     let rest = prompt.trim_start().strip_prefix('/')?;
     let (word, rest) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
     let name = word.to_lowercase();
-    let skill = skills.iter().find(|skill| skill.name == name && !TAKEN.contains(&name.as_str()))?;
+    let skill = skills.iter().find(|skill| skill.name == name && skill.callable())?;
     Some((skill, rest.trim()))
 }
 

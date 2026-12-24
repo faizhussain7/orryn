@@ -11,6 +11,34 @@ type Scene = (&'static str, fn(&mut App));
 pub const SCENES: &[Scene] = &[
     ("welcome", |_| {}),
     ("home", home),
+    ("input-more", |app| {
+        home(app);
+        services(app);
+        skills(app);
+        app.extras.open = true;
+    }),
+    ("input-light", |app| {
+        home(app);
+        services(app);
+        skills(app);
+        app.extras.open = true;
+        app.state.write().settings.dark_mode = false;
+    }),
+    ("input-slash", |app| {
+        conversation(app);
+        services(app);
+        skills(app);
+        routines(app);
+        app.composer = rune::TextEdit::new("/");
+        app.composer.focused = true;
+    }),
+    ("input-set", |app| {
+        conversation(app);
+        app.chat.attachment = Some(("lease.pdf".into(), "A lease".into()));
+        let settings = &mut app.state.write().settings;
+        settings.web_search = true;
+        settings.access = crate::access::Access::Run;
+    }),
     ("home-light", |app| {
         home(app);
         app.state.write().settings.dark_mode = false;

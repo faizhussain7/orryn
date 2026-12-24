@@ -1,5 +1,5 @@
 use rune::{Color, El, Family, TextEdit, TextStyle, col, el, icon, row, text};
-use rune_kit::{Kit, PaletteSeed, TextInput};
+use rune_kit::{Kit, PaletteSeed, SegmentedMetrics, TextInput};
 
 pub const DISPLAY: Family = Family::Named("Marcellus");
 pub const TALL: f32 = 48.0;
@@ -85,11 +85,14 @@ impl Pal {
     }
 
     pub fn kit(&self) -> Kit {
-        Kit::from_palette(PaletteSeed {
+        let mut kit = Kit::from_palette(PaletteSeed {
             bg: self.card,
             fg: self.text,
             accent: self.accent,
-        })
+        });
+        kit.metrics.segmented =
+            Some(SegmentedMetrics { height: 34.0, padding_x: 14.0, radius: 17.0, inset: 2.0, gap: 0.0 });
+        kit
     }
 
     pub fn shade(&self) -> Color {

@@ -49,33 +49,18 @@ fn assistant(app: &App, pal: &Pal, kit: &Kit, settings: &AppSettings) -> Vec<El>
     } else {
         "The model you use was not made for tools, so it may miss some requests"
     };
-    let modes = [Access::Ask, Access::Edits, Access::Run, Access::Full].map(|mode| {
+    let modes = Access::ALL.map(|mode| {
         let on = settings.access == mode;
-        let meaning = mode.meaning();
-        let meaning = meaning.split_once(": ").map_or(meaning, |(_, rest)| rest);
-        let mut capital = meaning.chars();
-        let meaning = capital.next().map_or(String::new(), |first| first.to_uppercase().collect::<String>() + capital.as_str());
         let mark = if on {
             icon(&icons::CHECK, 18.0).color(pal.accent)
         } else {
             el().size(18.0, 18.0)
         };
-        pressable(pal, line(pal, mode.label(), meaning, mark), mode.label())
+        pressable(pal, line(pal, mode.label(), mode.about(), mark), mode.label())
             .role("radio")
             .checked(on)
             .on_press(move |app: &mut App, tx: &mut Tx| {
-                app.set_choice(
-                    |s, value| {
-                        s.access = match value {
-                            1 => Access::Edits,
-                            2 => Access::Run,
-                            3 => Access::Full,
-                            _ => Access::Ask,
-                        }
-                    },
-                    mode as u64,
-                    tx,
-                );
+                app.set_choice(|s, value| s.access = Access::ALL[value as usize], mode as u64, tx);
             })
     });
     vec![
@@ -101,13 +86,7 @@ fn assistant(app: &App, pal: &Pal, kit: &Kit, settings: &AppSettings) -> Vec<El>
                     "Think first",
                     &[("Automatic", 0), ("Always", 1), ("Never", 2)],
                     settings.thinking as u64,
-                    |s, value| {
-                        s.thinking = match value {
-                            1 => Thinking::On,
-                            2 => Thinking::Off,
-                            _ => Thinking::Auto,
-                        }
-                    },
+                    |s, value| s.thinking = Thinking::ALL[value as usize],
                 ),
                 choice(
                     app,

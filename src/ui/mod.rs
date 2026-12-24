@@ -3,6 +3,7 @@ mod cards;
 mod chat;
 mod chats;
 mod compare;
+mod composer;
 mod desktop;
 mod home;
 mod icons;
@@ -147,6 +148,7 @@ pub struct App {
     pub recall: crate::meaning::Recall,
     pub tab: Tab,
     pub composer: TextEdit,
+    pub extras: composer::Extras,
     pub compare: crate::compare::Compare,
     pub versus: TextEdit,
     pub search: TextEdit,
@@ -234,6 +236,7 @@ impl App {
             recall: Default::default(),
             tab: Tab::Chat,
             composer: TextEdit::new(""),
+            extras: composer::Extras::default(),
             compare: Default::default(),
             versus: TextEdit::new(""),
             search: TextEdit::new(""),
@@ -417,6 +420,7 @@ impl App {
         self.unfolded = None;
         self.turned = 0.0;
         self.sheet = None;
+        self.extras.open = false;
         tx.blur();
         match tab {
             Tab::Models => {
@@ -629,6 +633,7 @@ impl App {
         }
         let prompt = self.composer.text.clone();
         self.composer.clear();
+        self.extras = composer::Extras::default();
         if MOBILE {
             tx.blur();
         }
@@ -1102,6 +1107,7 @@ impl App {
                     || self.menu.take().is_some()
                     || self.chat_menu.take().is_some()
                     || self.sheet.take().is_some()
+                    || self.tab == Tab::Chat && self.leave_extras()
                 {
                     true
                 } else if self.close_compare() || self.tab == Tab::Settings && self.close_setting() {

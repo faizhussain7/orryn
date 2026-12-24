@@ -657,9 +657,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(50));
         }
         let first = |meaning: &'static Meaning, words: &str| {
-            let started = Instant::now();
             let found = meaning.chats(words, &state, Duration::from_secs(20)).unwrap();
-            println!("{words}: {:?} in {:?}", found.iter().map(|one| (&one.chat, one.score)).collect::<Vec<_>>(), started.elapsed());
             found.into_iter().map(|one| one.chat).find(|chat| chat != "here")
         };
         assert_eq!(first(meaning, "summer vacation abroad").as_deref(), Some("trip"));

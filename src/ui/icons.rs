@@ -57,11 +57,6 @@ icon!(
 );
 icon!(SEND, "o-send", r#"<path d="M12 19V5M6 11l6-6 6 6"/>"#);
 icon!(
-    STOP,
-    "o-stop",
-    r#"<rect x="7" y="7" width="10" height="10" rx="1.5"/>"#
-);
-icon!(
     STOP_FULL,
     "o-stop-full",
     r#"<rect x="6.500" y="6.500" width="11" height="11" rx="2" fill="currentColor"/>"#

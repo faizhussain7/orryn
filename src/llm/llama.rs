@@ -1545,9 +1545,7 @@ mod memory_tests {
             if unloaded {
                 *runtime_slot().lock().unwrap() = None;
             }
-            let started = Instant::now();
             aside.back(true);
-            eprintln!("back in {:.2}s, unloaded {unloaded}", started.elapsed().as_secs_f32());
             let mut guard = runtime_slot().lock().unwrap();
             let rt = guard.as_mut().unwrap();
             assert_eq!(rt.cached_tokens, chat);
@@ -1612,7 +1610,7 @@ mod memory_tests {
         let (model, eyes) = (PathBuf::from(path("ORRYN_MODEL")), PathBuf::from(path("ORRYN_EYES")));
         let engine = LlamaEngine::load(&model, "Test", Wish::default(), Some(eyes)).unwrap();
         let ask = |messages: &[ChatMsg]| {
-            let (mut said, started) = (String::new(), Instant::now());
+            let mut said = String::new();
             let go = AtomicBool::new(false);
             engine
                 .generate_stream(messages, &[], "Answer in one short sentence.", &go, &mut |piece| {
@@ -1620,7 +1618,6 @@ mod memory_tests {
                     said.len() < 400
                 })
                 .unwrap();
-            println!("{:>5.1}s  {}", started.elapsed().as_secs_f32(), said.trim().replace('\n', " "));
             said
         };
         let show = |text: &str, photos: &[Photo]| ChatMsg::User { text: text.into(), photos: photos.to_vec() };
@@ -1662,7 +1659,6 @@ mod memory_tests {
         assert!(reused >= late.shots[0].end(), "the photo was read twice");
         let again = scores(rt, &late);
         let far = again.iter().zip(&fresh).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
-        println!("reused {reused} of {}, off by {far:.2}, photo {} places {} cells", late.tokens.len(), late.shots[0].look.places, late.shots[0].look.cells);
         assert!(far < FAR, "off by {far}");
         assert_eq!(best(&again), best(&fresh));
     }
