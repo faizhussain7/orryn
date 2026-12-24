@@ -557,7 +557,6 @@ impl Recall {
         self.fresh.swap(false, Ordering::Relaxed)
     }
 
-    #[cfg(not(target_os = "android"))]
     pub fn show(&mut self, words: &str, found: Vec<Found>) {
         self.asked = words.into();
         *self.found.lock() = (words.into(), found);
