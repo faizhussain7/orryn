@@ -103,6 +103,8 @@ fn settled(mut steps: Vec<AgentStep>) -> Vec<AgentStep> {
 pub const INTERRUPTED: &str =
     "The app closed before this reply finished. Tap retry to run it again.";
 const STOPPED: &str = "Generation stopped.";
+const MEMORY_ROOM: usize = 4_000;
+const RECALLED: usize = 6;
 const OLD_PHOTO: &str = "\n\n(A photo was attached here. It is no longer in view.)";
 const ENGINE_ERROR: &str = "Local engine error:";
 
@@ -144,12 +146,39 @@ fn with_files(answer: &str, blocks: &[UiBlock]) -> String {
     }
 }
 
+fn at_hand(state: &crate::state::OrrynState) -> usize {
+    let mut room = MEMORY_ROOM;
+    let fits = |one: &&crate::state::MemoryItem| {
+        let size = one.text.len();
+        let fits = size <= room;
+        room = room.saturating_sub(size);
+        fits
+    };
+    state.memories.iter().take_while(fits).count().max(1).min(state.memories.len())
+}
+
 pub fn remembered(state: &crate::state::OrrynState) -> (String, usize) {
     if !state.settings.use_memory {
         return (String::new(), 0);
     }
-    let facts: Vec<&str> = state.memories.iter().map(|m| m.text.as_str()).collect();
+    let facts: Vec<&str> = state.memories[..at_hand(state)].iter().map(|m| m.text.as_str()).collect();
     (facts.join("\n"), facts.len())
+}
+
+pub fn recalled(state: &SharedState, question: &str) -> Vec<String> {
+    let older: Vec<String> = {
+        let state = state.read();
+        if !state.settings.use_memory {
+            return Vec::new();
+        }
+        state.memories[at_hand(&state)..].iter().map(|one| one.text.clone()).collect()
+    };
+    if older.is_empty() {
+        return older;
+    }
+    let close = crate::meaning::shared().related(question, &older, crate::meaning::PATIENCE);
+    let close = close.unwrap_or_else(|| crate::meaning::sharing_words(question, &older));
+    close.into_iter().take(RECALLED).map(|at| older[at].clone()).collect()
 }
 
 impl Chat {
@@ -1183,5 +1212,20 @@ mod tests {
         finish(&mut reopened, &state);
         assert_eq!(reopened.messages.len(), 2);
         assert!(!reopened.resumable());
+    }
+
+    #[test]
+    fn a_long_memory_list_keeps_the_newest_at_hand_and_brings_back_older_ones_that_fit_the_question() {
+        let mut state = OrrynState::ephemeral();
+        state.settings.use_memory = true;
+        let fact = |text: String| crate::state::MemoryItem { id: text.clone(), text, created_at: 0 };
+        state.memories = (0..60).map(|at| fact(format!("Note {at}: {}", "ordinary words ".repeat(8)))).collect();
+        state.memories.push(fact("Allergic to peanuts and shellfish".into()));
+        let (known, count) = remembered(&state);
+        assert!(count < 60 && known.len() <= MEMORY_ROOM + count && known.starts_with("Note 0"));
+        let state: SharedState = std::sync::Arc::new(parking_lot::RwLock::new(state));
+        assert_eq!(recalled(&state, "Which snack is safe, are peanuts fine?")[0], "Allergic to peanuts and shellfish");
+        state.write().settings.use_memory = false;
+        assert!(recalled(&state, "peanuts").is_empty());
     }
 }

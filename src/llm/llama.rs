@@ -157,7 +157,7 @@ impl Drop for CachedRuntime {
 static BACKEND: OnceLock<Result<LlamaBackend, String>> = OnceLock::new();
 static RUNTIME: OnceLock<Mutex<Option<CachedRuntime>>> = OnceLock::new();
 
-fn backend() -> Result<&'static LlamaBackend, String> {
+pub(super) fn backend() -> Result<&'static LlamaBackend, String> {
     BACKEND
         .get_or_init(|| {
             check_cpu()?;
@@ -199,6 +199,10 @@ fn check_cpu() -> Result<(), String> {
 
 fn runtime_slot() -> &'static Mutex<Option<CachedRuntime>> {
     RUNTIME.get_or_init(|| Mutex::new(None))
+}
+
+pub fn working() -> bool {
+    matches!(runtime_slot().try_lock(), Err(std::sync::TryLockError::WouldBlock))
 }
 
 pub fn unload_cached_model(path: Option<&Path>) {

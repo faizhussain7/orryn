@@ -19,6 +19,7 @@ pub mod helper;
 pub mod legacy;
 pub mod library;
 pub mod llm;
+pub mod meaning;
 pub mod meter;
 pub mod models;
 pub mod net;

@@ -16,6 +16,22 @@ pub mod loops;
 #[cfg(feature = "llm")]
 mod opening;
 #[cfg(feature = "llm")]
+pub mod sense;
+#[cfg(not(feature = "llm"))]
+pub mod sense {
+    pub struct Sense;
+
+    impl Sense {
+        pub fn read(&mut self, _: &[String]) -> Result<Vec<Vec<f32>>, String> {
+            Err("This build has no engine".into())
+        }
+    }
+
+    pub fn with<R>(_: &std::path::Path, _: impl FnOnce(&mut Sense) -> R) -> Result<R, String> {
+        Err("This build has no engine".into())
+    }
+}
+#[cfg(feature = "llm")]
 mod template;
 #[cfg(feature = "llm")]
 mod thoughts;
@@ -147,6 +163,13 @@ pub trait InferenceEngine: Send + Sync {
         cancel: &AtomicBool,
         on_chunk: &mut dyn FnMut(&str) -> bool,
     ) -> Result<GenerationStats, String>;
+}
+
+pub fn working() -> bool {
+    #[cfg(feature = "llm")]
+    return llama::working();
+    #[cfg(not(feature = "llm"))]
+    false
 }
 
 pub fn unload_cached_model(path: Option<&std::path::Path>) {

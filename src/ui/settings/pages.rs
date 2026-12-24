@@ -80,6 +80,7 @@ fn assistant(app: &App, pal: &Pal, kit: &Kit, settings: &AppSettings) -> Vec<El>
             "Memory uses what you saved in the vault. Tools let the model use this device when you ask.",
             [
                 switch(pal, kit, "Memory", "", settings.use_memory, |s| s.use_memory = !s.use_memory),
+                super::super::recall::setting(app, pal),
                 switch(pal, kit, "Device tools", tools_hint, settings.use_tools, |s| s.use_tools = !s.use_tools),
             ],
         ),
@@ -780,11 +781,13 @@ fn storage(app: &App, pal: &Pal, kit: &Kit, settings: &AppSettings, width: f32) 
     };
     let (models, partial) = app.disk;
     let voice = app.voice.files.kept() + app.voice.pack.kept();
+    let helper = if app.frozen { 0 } else { crate::meaning::shared().files.kept() };
     let total = device.total_disk_bytes.max(1);
-    let other = total.saturating_sub(device.free_disk_bytes).saturating_sub(models + partial + voice);
+    let other = total.saturating_sub(device.free_disk_bytes).saturating_sub(models + partial + voice + helper);
     let shares = [
         ("Models", models + partial, pal.accent),
         ("Voice", voice, pal.success),
+        ("Search by meaning", helper, pal.secondary),
         ("Everything else", other, pal.muted.alpha(0.55)),
         ("Free", device.free_disk_bytes, pal.raised),
     ];
@@ -806,7 +809,7 @@ fn storage(app: &App, pal: &Pal, kit: &Kit, settings: &AppSettings, width: f32) 
                 .child(label(human_bytes(bytes), 12.5, pal.muted)),
         );
     }
-    let own = human_bytes(models + partial + voice);
+    let own = human_bytes(models + partial + voice + helper);
     let picture = col()
         .w_full()
         .padding(16.0)

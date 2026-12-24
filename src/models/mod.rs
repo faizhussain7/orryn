@@ -3,6 +3,7 @@ mod download;
 mod fit;
 mod gguf;
 mod hub;
+pub mod parts;
 pub mod sight;
 
 pub use catalog::{

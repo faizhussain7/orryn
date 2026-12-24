@@ -132,6 +132,7 @@ impl Page {
 
 const FIND: &[(&str, Page, &str)] = &[
     ("Memory", Page::Assistant, "vault facts remember"),
+    ("Search by meaning", Page::Assistant, "find chats files similar semantic history"),
     ("Device tools", Page::Assistant, "apps files phone computer"),
     ("When Orryn acts", Page::Assistant, "ask first auto run edits full approve"),
     ("Thinking", Page::Assistant, "reasoning time limit"),

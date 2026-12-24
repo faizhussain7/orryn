@@ -725,7 +725,7 @@ impl App {
         };
         let (state, replies, wake) = (self.state.clone(), self.pages.replies.clone(), self.wake());
         std::thread::spawn(move || {
-            let output = crate::tools::run_tool(&call, &state);
+            let output = crate::tools::run_tool(&call, &state, "");
             let text: String = output.llm_context.chars().take(8000).collect();
             replies.lock().push((key, answer(output.ok, &text)));
             wake();

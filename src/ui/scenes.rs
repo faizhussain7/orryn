@@ -240,6 +240,19 @@ pub const SCENES: &[Scene] = &[
         conversation(app);
         app.sheet = Some(Sheet::Palette);
     }),
+    ("palette-meaning", |app| {
+        conversation(app);
+        shelf(app);
+        app.palette = rune::TextEdit::new("holiday abroad");
+        app.sheet = Some(Sheet::Palette);
+        let found = app.state.read().sessions.iter().take(2).map(near).collect();
+        app.recall.show("holiday abroad", found);
+    }),
+    ("palette-offer", |app| {
+        conversation(app);
+        app.palette = rune::TextEdit::new("holiday abroad");
+        app.sheet = Some(Sheet::Palette);
+    }),
     ("palette-find", |app| {
         conversation(app);
         app.palette = rune::TextEdit::new("voice");
@@ -716,4 +729,14 @@ fn conversation(app: &mut App) {
             ..Message::default()
         },
     ];
+}
+
+fn near(chat: &crate::state::ChatSession) -> crate::meaning::Found {
+    crate::meaning::Found {
+        chat: chat.id.clone(),
+        title: chat.title.clone(),
+        at: chat.updated_at,
+        text: "We agreed to fly to Lisbon on 14 May and stay near the river".into(),
+        score: 0.8,
+    }
 }

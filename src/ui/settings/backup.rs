@@ -97,7 +97,9 @@ impl App {
         self.say("Opening your backup…", tx);
         self.work(move || {
             let sealed = file.read_bytes().map_err(|e| format!("Could not read that file: {e}"))?;
-            backup::restore(backup::open(&sealed, &password)?, &state).map(backup::Added::words)
+            let added = backup::restore(backup::open(&sealed, &password)?, &state)?;
+            crate::meaning::shared().learn(&state);
+            Ok(added.words())
         });
     }
 }

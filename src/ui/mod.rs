@@ -13,6 +13,7 @@ mod motion;
 mod pages;
 mod palette;
 mod photos;
+mod recall;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub mod panel;
 mod scenes;
@@ -143,6 +144,7 @@ pub struct App {
     pub library: Library,
     pub hub: crate::models::Hub,
     pub sight: crate::models::sight::Sight,
+    pub recall: crate::meaning::Recall,
     pub tab: Tab,
     pub composer: TextEdit,
     pub compare: crate::compare::Compare,
@@ -226,6 +228,7 @@ impl App {
             library: Library::default(),
             hub: Default::default(),
             sight: Default::default(),
+            recall: Default::default(),
             tab: Tab::Chat,
             composer: TextEdit::new(""),
             compare: Default::default(),
@@ -548,6 +551,7 @@ impl App {
 
     fn attach_text(&mut self, name: String, text: String, tx: &mut Tx) {
         self.toast = None;
+        crate::meaning::shared().read_ahead(&text);
         self.chat.attachment = Some((name, text));
         self.go(Tab::Chat, tx);
         tx.focus("composer", false);
@@ -906,6 +910,7 @@ impl App {
                 crate::update::watch(true);
             }
             crate::update::ready(self.wake());
+            self.learn_chats();
         }
         if !self.frozen && crate::update::wanted() {
             self.update_wanted(tx);
@@ -934,6 +939,7 @@ impl App {
         if streaming && !self.chat.pending() {
             tx.haptic(Haptic::Notify(rune::HapticOutcome::Success));
             self.suggest_follow_ups();
+            self.learn_chats();
         }
         changed |= self.follow.changed();
         changed |= self.ring_timers(tx);
@@ -976,6 +982,7 @@ impl App {
         }
         changed |= self.hub.changed();
         changed |= self.watch_sight(tx);
+        changed |= self.watch_recall(tx);
 
         if !self.frozen && self.tab == Tab::Chat && self.chat.messages.is_empty() {
             let wake = self.wake();

@@ -5,6 +5,7 @@ use super::motion::{chevron, unfold};
 use super::settings::rows::{card, leads, line, pressable};
 use super::theme::{Kind, Pal, button, entry, field, find, finder, icon_button, label, pill};
 use super::{App, MOBILE, Sheet, Tab, icons};
+use crate::meaning;
 use crate::state::ChatSession;
 
 const FIND_FROM: usize = 5;
@@ -40,6 +41,7 @@ fn age(session: &ChatSession, today: chrono::NaiveDate) -> (i64, String) {
 }
 
 fn sections(app: &App, needle: &str) -> Vec<(Head, Vec<Line>)> {
+    let close = if needle.is_empty() { Vec::new() } else { app.recall.found(&app.history_search.text) };
     let state = app.state.read();
     let today = chrono::Local::now().date_naive();
     let folders = state.folders();
@@ -49,7 +51,8 @@ fn sections(app: &App, needle: &str) -> Vec<(Head, Vec<Line>)> {
     let holds = |text: &str| text.to_lowercase().contains(needle);
     for session in &state.sessions {
         let found = needle.is_empty() || holds(&session.title) || session.messages.iter().any(|m| holds(&m.body));
-        if !found {
+        let near = close.iter().find(|one| one.chat == session.id);
+        if !found && near.is_none() {
             continue;
         }
         let (days, when) = age(session, today);
@@ -66,7 +69,7 @@ fn sections(app: &App, needle: &str) -> Vec<(Head, Vec<Line>)> {
         let line = Line {
             id: session.id.clone(),
             title: session.title.clone(),
-            detail: detail.join(", "),
+            detail: near.map_or_else(|| detail.join(", "), |one| meaning::line(&one.text)),
             pinned: session.pinned,
         };
         if let Some((_, lines)) = all.iter_mut().find(|(known, _)| *known == head) {
@@ -301,7 +304,9 @@ pub fn history(app: &App, pal: &Pal, kit: &Kit) -> El {
     let needle = app.history_search.text.trim().to_lowercase();
     let sections = sections(app, &needle);
     if sections.is_empty() {
-        return list.child(label("No chat matches.", 13.0, pal.muted).px(6.0).py(14.0));
+        return list
+            .child(label("No chat matches.", 13.0, pal.muted).px(6.0).py(14.0))
+            .children(super::recall::offer(app, pal));
     }
     for (head, lines) in sections {
         let shown = match &head {
@@ -327,6 +332,7 @@ pub fn history(app: &App, pal: &Pal, kit: &Kit) -> El {
 
 pub fn delete_chat(app: &mut App, id: &str, tx: &mut Tx) {
     app.chat.delete_session(id, &app.state);
+    app.learn_chats();
     app.say("Chat deleted", tx);
 }
 

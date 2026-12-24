@@ -16,6 +16,7 @@ const ATTACHED_CHARS: usize = 1_000_000;
 const ARCHIVE_FILES: usize = 400;
 const ENTRY_BYTES: u64 = 2 * 1024 * 1024;
 const PASSAGE: usize = 700;
+const RANK_EASE: f32 = 60.0;
 const SHARE: usize = if cfg!(target_os = "android") {
     8_000
 } else {
@@ -121,11 +122,21 @@ fn decode(bytes: &[u8]) -> Option<String> {
     (!bytes.contains(&0)).then(|| String::from_utf8_lossy(bytes).into_owned())
 }
 
+#[cfg(test)]
 pub fn relevant(text: &str, question: &str) -> (String, bool) {
+    relevant_by(text, question, |_| None)
+}
+
+pub fn relevant_by(
+    text: &str,
+    question: &str,
+    closeness: impl FnOnce(&[String]) -> Option<Vec<f32>>,
+) -> (String, bool) {
     if text.chars().count() <= SHARE {
         return (text.to_string(), false);
     }
     let passages = passages(text);
+    let close = closeness(&passages);
     let room = SHARE / PASSAGE;
     let question = question.to_lowercase();
     let words: HashSet<&str> = question
@@ -147,8 +158,7 @@ pub fn relevant(text: &str, question: &str) -> (String, bool) {
             }
         }
     }
-    let mut ranked: Vec<usize> = (0..passages.len()).filter(|&at| scores[at] > 0.0).collect();
-    ranked.sort_by(|&a, &b| scores[b].total_cmp(&scores[a]));
+    let ranked = merged(&[&scores, close.as_deref().unwrap_or_default()]);
     let mut chosen = BTreeSet::from([0]);
     chosen.extend(ranked.into_iter().take(room * 2 / 3));
     let left = room.saturating_sub(chosen.len()).max(1);
@@ -165,6 +175,20 @@ pub fn relevant(text: &str, question: &str) -> (String, bool) {
     (picked, true)
 }
 
+fn merged(lists: &[&[f32]]) -> Vec<usize> {
+    let mut points: HashMap<usize, f32> = HashMap::new();
+    for scores in lists {
+        let mut order: Vec<usize> = (0..scores.len()).filter(|&at| scores[at] > 0.0).collect();
+        order.sort_by(|&a, &b| scores[b].total_cmp(&scores[a]));
+        for (place, at) in order.into_iter().enumerate() {
+            *points.entry(at).or_default() += 1.0 / (RANK_EASE + place as f32);
+        }
+    }
+    let mut best: Vec<usize> = points.keys().copied().collect();
+    best.sort_by(|a, b| points[b].total_cmp(&points[a]).then(a.cmp(b)));
+    best
+}
+
 fn headings(passage: &str) -> String {
     passage
         .lines()
@@ -176,7 +200,7 @@ fn headings(passage: &str) -> String {
         .join(" ")
 }
 
-fn passages(text: &str) -> Vec<String> {
+pub fn passages(text: &str) -> Vec<String> {
     let mut found = Vec::new();
     let mut current = String::new();
     let mut length = 0;
