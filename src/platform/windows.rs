@@ -12,7 +12,11 @@ use windows::Security::Authorization::AppCapabilityAccess::{
     AppCapability, AppCapabilityAccessStatus,
 };
 use windows::UI::Notifications::{ToastNotification, ToastNotificationManager};
-use windows::core::{HSTRING, IInspectable, Result as Outcome};
+use windows::Win32::Foundation::ERROR_SUCCESS;
+use windows::Win32::System::Registry::{
+    HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ, RegGetValueW, RegSetKeyValueW,
+};
+use windows::core::{HSTRING, IInspectable, PCWSTR, Result as Outcome, w};
 use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 
 use super::desktop::Status;
@@ -303,4 +307,50 @@ pub fn notify(id: &str, design: &Design) -> bool {
             .Show(&toast)
     })()
     .is_ok()
+}
+
+const LISTING: PCWSTR = w!(
+    "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{0E2BB372-1F46-4A8F-9864-5E058B2FD709}_is1"
+);
+
+fn listed(name: PCWSTR) -> Option<String> {
+    let mut text = [0u16; 1024];
+    let mut size = size_of_val(&text) as u32;
+    let read = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            LISTING,
+            name,
+            RRF_RT_REG_SZ,
+            None,
+            Some(text.as_mut_ptr().cast()),
+            Some(&mut size),
+        )
+    };
+    (read == ERROR_SUCCESS)
+        .then(|| String::from_utf16_lossy(&text[..(size as usize / 2).saturating_sub(1)]))
+}
+
+pub fn list_version() {
+    let version = env!("CARGO_PKG_VERSION");
+    let here = std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.to_path_buf()));
+    let installed = listed(w!("InstallLocation")).is_some_and(|place| {
+        here.is_some_and(|here| {
+            here.to_string_lossy().eq_ignore_ascii_case(place.trim_end_matches('\\'))
+        })
+    });
+    if !installed || listed(w!("DisplayVersion")).as_deref() == Some(version) {
+        return;
+    }
+    let text = HSTRING::from(version);
+    unsafe {
+        let _ = RegSetKeyValueW(
+            HKEY_CURRENT_USER,
+            LISTING,
+            w!("DisplayVersion"),
+            REG_SZ.0,
+            Some(text.as_ptr().cast()),
+            (text.len() as u32 + 1) * 2,
+        );
+    }
 }

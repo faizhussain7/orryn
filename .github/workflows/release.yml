@@ -66,14 +66,13 @@ jobs:
           set -euo pipefail
           VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)"
           echo "VERSION=$VERSION" >>"$GITHUB_ENV"
-          mkdir -p release windows
+          mkdir -p release
           if [ "${{ inputs.macos }}" = true ]; then find artifacts/Orryn-macOS -name '*.dmg' -exec cp {} release/ \;; fi
           cp "$(find artifacts/Orryn-Android-release -name app-release.apk)" "release/Orryn-$VERSION-android-arm64.apk"
-          cp "$(find artifacts/Orryn-Windows -name orryn.exe)" "$(find artifacts/Orryn-Windows -name orryn-browser.exe)" windows/
-          find artifacts/Orryn-Windows -name '*.dll' -exec cp {} windows/ \;
-          test -f windows/onnxruntime.dll
-          cp LICENSE NOTICE THIRD_PARTY_NOTICES.md windows/
-          (cd windows && zip -q -9 "../release/Orryn-$VERSION-windows-x64.zip" ./*)
+          cp "artifacts/Orryn-Windows-setup/Orryn-$VERSION-windows-x64-setup.exe" release/
+          test -f artifacts/Orryn-Windows/orryn.exe
+          test -f artifacts/Orryn-Windows/onnxruntime.dll
+          (cd artifacts/Orryn-Windows && zip -q -9 "$GITHUB_WORKSPACE/release/Orryn-$VERSION-windows-x64.zip" ./*)
           if [ "${{ inputs.macos }}" = true ]; then test -f "release/Orryn-$VERSION-macos-arm64.dmg"; fi
           (cd release && sha256sum Orryn-* >SHA256SUMS.txt)
           cat release/SHA256SUMS.txt
@@ -91,15 +90,16 @@ jobs:
           |---|---|---|
           | Android | `Orryn-@VERSION@-android-arm64.apk` | Android 12 or later, 64-bit ARM |
           | macOS | `Orryn-@VERSION@-macos-arm64.dmg` | Apple silicon, macOS 13 or later |
-          | Windows | `Orryn-@VERSION@-windows-x64.zip` | 64-bit Windows and the [Microsoft Visual C++ runtime](https://aka.ms/vs/17/release/vc_redist.x64.exe) |
+          | Windows | `Orryn-@VERSION@-windows-x64-setup.exe` | 64-bit Windows 10 or 11 |
+          | Windows, without installing | `Orryn-@VERSION@-windows-x64.zip` | 64-bit Windows 10 or 11 |
 
           ## Installing
 
           **Android.** Open the APK and allow your browser or file manager to install apps when asked.
 
-          **macOS.** Open the DMG and drag `Orryn` onto `Applications`. The app is not notarized by Apple, so the first launch says Apple cannot verify it. Choose **Done**, then open **System Settings**, **Privacy & Security**, and choose **Open Anyway**.
+          **macOS.** Open the DMG and drag Orryn into Applications. The app is not notarized by Apple, so the first launch says Apple cannot verify it. Choose **Done**, then open **System Settings**, **Privacy & Security**, and choose **Open Anyway**.
 
-          **Windows.** Unzip into a folder you own and run `orryn.exe`. Keep all the unzipped files together. SmartScreen may warn you because the app is not code signed: choose **More info**, then **Run anyway**.
+          **Windows.** Run the setup. It installs for your account only and needs no administrator. SmartScreen may warn you because the app is not code signed: choose **More info**, then **Run anyway**. With the ZIP, unzip into a folder you own, keep the files together and run `orryn.exe`.
 
           Later versions install from **Settings** inside the app, on every platform. Checksums are in `SHA256SUMS.txt`.
           NOTES

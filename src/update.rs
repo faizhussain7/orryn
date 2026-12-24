@@ -224,6 +224,8 @@ pub fn tidy() {
     if !cfg!(target_os = "windows") {
         return;
     }
+    #[cfg(target_os = "windows")]
+    crate::platform::list_version();
     let Some(entries) = std::env::current_exe()
         .ok()
         .and_then(|exe| exe.parent().map(Path::to_path_buf))

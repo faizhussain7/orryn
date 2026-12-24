@@ -29,6 +29,8 @@ fn raw_call(method: &str, _args: &str) -> Result<String, String> {
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 use desktop::call as raw_call;
+#[cfg(target_os = "windows")]
+pub use windows::list_version;
 
 #[cfg(target_os = "android")]
 use android::call as raw_call;

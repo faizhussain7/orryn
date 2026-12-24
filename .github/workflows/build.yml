@@ -95,23 +95,25 @@ jobs:
           Add-Content $env:GITHUB_ENV "VULKAN_SDK=$kit"
       - run: cargo build --release --locked
       - run: cargo build --release --locked --manifest-path browser/Cargo.toml --target-dir target
+      - name: Gather the files that ship and build the setup
+        shell: pwsh
+        run: scripts/package-windows.ps1
       - uses: actions/upload-artifact@v7
         with:
           name: Orryn-Windows
-          path: |
-            target/release/orryn.exe
-            target/release/orryn-browser.exe
-            target/release/*.dll
+          path: dist/windows
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Orryn-Windows-setup
+          path: dist/*-setup.exe
           if-no-files-found: error
       - name: Check that the app opens with only the files that ship
         shell: pwsh
         run: |
-          New-Item -ItemType Directory ship | Out-Null
-          Copy-Item target/release/orryn.exe, target/release/*.dll ship
-          Get-ChildItem ship | Format-Table Name, Length | Out-String | Write-Host
-          $ship = (Resolve-Path ship).Path
+          $ship = (Resolve-Path dist/windows).Path
           $app = Start-Process "$ship/orryn.exe" -WorkingDirectory $ship -PassThru
-          $wanted = 'onnxruntime.dll', 'sherpa-onnx-c-api.dll'
+          $wanted = 'onnxruntime.dll', 'sherpa-onnx-c-api.dll', 'vcruntime140.dll', 'msvcp140.dll'
           $ok = $false
           foreach ($second in 1..60) {
             Start-Sleep 1
@@ -128,6 +130,9 @@ jobs:
           $app.Refresh()
           if ($app.HasExited) { throw "orryn.exe closed after opening, with $($app.ExitCode)" }
           $app.Kill()
+      - name: Check that the setup installs, opens and removes Orryn
+        shell: pwsh
+        run: scripts/check-windows-setup.ps1
 
   android:
     name: Android signed APK and bundle
