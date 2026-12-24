@@ -64,6 +64,21 @@ use crate::models::{ModelInfo, ModelStatus};
 use crate::state::SharedState;
 
 pub use echo::EchoEngine;
+#[cfg(feature = "llm")]
+pub use llama::{Aside, set_aside};
+
+#[cfg(not(feature = "llm"))]
+pub struct Aside;
+
+#[cfg(not(feature = "llm"))]
+impl Aside {
+    pub fn back(self, _: bool) {}
+}
+
+#[cfg(not(feature = "llm"))]
+pub fn set_aside() -> Option<Aside> {
+    None
+}
 
 #[derive(Debug, Clone)]
 pub struct ToolCallRecord {
@@ -170,6 +185,9 @@ pub trait InferenceEngine: Send + Sync {
     fn supports_tools(&self) -> bool {
         false
     }
+    fn sees(&self) -> bool {
+        false
+    }
     fn warm(&self, _tools: &[Value], _context: &str, _common: &str) {}
     fn generate_stream(
         &self,
@@ -244,13 +262,30 @@ pub fn build_shaped_engine(state: &SharedState, shape: Shape) -> Box<dyn Inferen
     engine(state, Wish { shape, steady: true, ..Wish::default() })
 }
 
+pub fn build_helper_engine(
+    state: &SharedState,
+    model: Option<&ModelInfo>,
+    shape: Shape,
+    think: Option<usize>,
+) -> Result<Box<dyn InferenceEngine>, String> {
+    let wish = Wish { shape, think, steady: true, ..Wish::default() };
+    let Some(model) = model else {
+        return Ok(engine(state, wish));
+    };
+    #[cfg(test)]
+    if let Some(engine) = scripted::engine(state, shape, &model.name) {
+        return Ok(engine);
+    }
+    open(state, model, wish)
+}
+
 pub fn build_quiet_engine(state: &SharedState) -> Box<dyn InferenceEngine> {
     engine(state, Wish::default())
 }
 
 fn engine(state: &SharedState, wish: Wish) -> Box<dyn InferenceEngine> {
     #[cfg(test)]
-    if let Some(engine) = scripted::engine(state, wish.shape) {
+    if let Some(engine) = scripted::engine(state, wish.shape, "") {
         return engine;
     }
     let guard = state.read();
@@ -287,7 +322,7 @@ fn engine(state: &SharedState, wish: Wish) -> Box<dyn InferenceEngine> {
 
 pub fn open_engine(state: &SharedState, info: &ModelInfo) -> Result<Box<dyn InferenceEngine>, String> {
     #[cfg(test)]
-    if let Some(engine) = scripted::engine(state, Shape::Free) {
+    if let Some(engine) = scripted::engine(state, Shape::Free, &info.name) {
         return Ok(engine);
     }
     open(state, info, Wish::default())

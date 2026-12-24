@@ -2,7 +2,7 @@ use crate::genui::{Picture, UiBlock};
 use crate::thinking::Thinking;
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::crypto::VaultKey;
@@ -11,9 +11,14 @@ use crate::models::{
     CatalogFilter, DownloadProgress, ModelId, ModelInfo, ModelStatus, fallback_catalog,
     is_runnable_gguf, local_path,
 };
+use crate::mcp::Server;
 use crate::paths;
+use crate::screen::{learned::Task, steps::Step};
+use crate::skills::{Origin, Skill};
 use crate::storage;
 use crate::suggest::Starters;
+
+const TASKS: usize = 60;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppSettings {
@@ -36,6 +41,12 @@ pub struct AppSettings {
     pub access: crate::access::Access,
     #[serde(default = "enabled")]
     pub show_cards: bool,
+    #[serde(default = "enabled")]
+    pub learn_tasks: bool,
+    #[serde(default = "enabled")]
+    pub helpers: bool,
+    #[serde(default)]
+    pub helper_model: Option<ModelId>,
     #[serde(default)]
     pub thinking: Thinking,
     #[serde(default)]
@@ -76,6 +87,8 @@ pub struct AppSettings {
     pub languages: Vec<String>,
     #[serde(default)]
     pub routines: Vec<crate::routines::Routine>,
+    #[serde(default)]
+    pub skills: BTreeMap<String, bool>,
     #[serde(default)]
     pub set_up: bool,
     #[serde(default = "full_size")]
@@ -119,6 +132,9 @@ impl Default for AppSettings {
             use_tools: true,
             access: crate::access::Access::Ask,
             show_cards: true,
+            learn_tasks: true,
+            helpers: true,
+            helper_model: None,
             thinking: Thinking::Auto,
             thinking_limit: 0,
             show_usage: true,
@@ -139,6 +155,7 @@ impl Default for AppSettings {
             voice_pace: 0,
             languages: Vec::new(),
             routines: Vec::new(),
+            skills: BTreeMap::new(),
             set_up: false,
             size: full_size(),
             go_easy: true,
@@ -171,8 +188,10 @@ impl AppSettings {
             }
         }
         self.active_model = mine.active_model;
+        self.helper_model = mine.helper_model;
         self.tool_ratings = mine.tool_ratings;
         self.access = mine.access;
+        self.skills = mine.skills;
         self.graphics = mine.graphics;
         self.set_up = mine.set_up;
         self.slim_sidebar = mine.slim_sidebar;
@@ -277,6 +296,9 @@ pub struct OrrynState {
     pub memories: Vec<MemoryItem>,
     pub sessions: Vec<ChatSession>,
     pub starters: Vec<Starters>,
+    pub tasks: Vec<Task>,
+    pub servers: Vec<Server>,
+    pub skills: Vec<Skill>,
     pub model_status: HashMap<ModelId, ModelStatus>,
     pub downloads: HashMap<ModelId, DownloadProgress>,
     pub catalog: Vec<ModelInfo>,
@@ -287,6 +309,7 @@ pub struct OrrynState {
     pub engine_label: String,
     memories_locked: bool,
     sessions_locked: bool,
+    servers_locked: bool,
     pub storage_warning: Option<String>,
     pub graphics_failed: bool,
     ephemeral: bool,
@@ -334,8 +357,15 @@ impl OrrynState {
             &key,
         );
 
+        let tasks = storage::load_vault::<Task>(&dir, storage::TASKS_ENC, storage::TASKS_PLAIN, &key);
+        let servers = storage::load_vault::<Server>(&dir, storage::SERVERS_ENC, storage::SERVERS_PLAIN, &key);
+
         let mut state = Self {
             starters: starters.items,
+            tasks: tasks.items,
+            servers_locked: servers.locked,
+            servers: servers.items,
+            skills: crate::skills::all(),
             settings,
             storage_warning: memories.warning.or(sessions.warning),
             graphics_failed,
@@ -370,6 +400,9 @@ impl OrrynState {
             memories: Vec::new(),
             sessions: Vec::new(),
             starters: Vec::new(),
+            tasks: Vec::new(),
+            servers: Vec::new(),
+            skills: Vec::new(),
             model_status: HashMap::new(),
             downloads: HashMap::new(),
             catalog: fallback_catalog(&device),
@@ -380,6 +413,7 @@ impl OrrynState {
             engine_label: "No model loaded".into(),
             memories_locked: false,
             sessions_locked: false,
+            servers_locked: false,
             storage_warning: None,
             graphics_failed: false,
             ephemeral: true,
@@ -552,6 +586,92 @@ impl OrrynState {
         self.drop_oldest();
         self.save_sessions();
         Ok(added)
+    }
+
+    pub fn practised(&self, request: &str) -> Option<Vec<Step>> {
+        let known = self.settings.learn_tasks.then(|| self.tasks.iter().find(|task| task.fits(request)))??;
+        Some(known.steps.clone())
+    }
+
+    pub fn learn_task(&mut self, mut task: Task) {
+        if !self.settings.learn_tasks {
+            return;
+        }
+        let known = self.tasks.iter().position(|known| known.fits(&task.asked));
+        task.used = known.map_or(0, |at| self.tasks.remove(at).used) + 1;
+        self.tasks.insert(0, task);
+        self.tasks.truncate(TASKS);
+        self.write_tasks();
+    }
+
+    pub fn forget_task(&mut self, request: &str) {
+        self.tasks.retain(|task| !task.fits(request));
+        self.write_tasks();
+    }
+
+    pub fn forget_tasks(&mut self) {
+        self.tasks.clear();
+        self.write_tasks();
+    }
+
+    fn write_tasks(&mut self) {
+        if !self.ephemeral {
+            let result = write_vault(false, storage::TASKS_ENC, &self.tasks);
+            self.note_save(&result);
+        }
+    }
+
+    pub fn skill_on(&self, skill: &Skill) -> bool {
+        self.settings.skills.get(&skill.name).copied().unwrap_or(skill.origin != Origin::Other)
+    }
+
+    pub fn turn_skill(&mut self, name: &str, on: bool) {
+        self.settings.skills.insert(name.to_string(), on);
+        self.save_settings();
+    }
+
+    pub fn server(&self, id: &str) -> Option<&Server> {
+        self.servers.iter().find(|server| server.id == id)
+    }
+
+    pub fn change_server(&mut self, id: &str, change: impl FnOnce(&mut Server)) {
+        let Some(server) = self.servers.iter_mut().find(|server| server.id == id) else {
+            return;
+        };
+        let before = server.clone();
+        change(server);
+        if *server != before {
+            self.write_servers();
+        }
+    }
+
+    pub fn add_server(&mut self, server: Server) -> String {
+        if let Some(known) = self.servers.iter().find(|known| known.way == server.way) {
+            return known.id.clone();
+        }
+        let id = server.id.clone();
+        let mut server = server;
+        let first = server.name.clone();
+        let mut turn = 2;
+        while self.servers.iter().any(|known| known.name.eq_ignore_ascii_case(&server.name)) {
+            server.name = format!("{first} {turn}");
+            turn += 1;
+        }
+        self.servers.push(server);
+        self.write_servers();
+        id
+    }
+
+    pub fn drop_server(&mut self, id: &str) {
+        self.servers.retain(|server| server.id != id);
+        self.write_servers();
+    }
+
+    fn write_servers(&mut self) {
+        if !self.ephemeral {
+            let result = write_vault(self.servers_locked, storage::SERVERS_ENC, &self.servers);
+            self.note_save(&result);
+        }
     }
 
     pub fn save_starters(&mut self, starters: Starters) {
@@ -765,6 +885,12 @@ impl OrrynState {
         )
     }
 
+    pub fn helper_model(&self) -> Option<ModelInfo> {
+        let id = self.settings.helper_model.as_ref()?;
+        let ready = self.model_status.get(id) == Some(&ModelStatus::Downloaded);
+        (ready && self.settings.active_model.as_ref() != Some(id)).then(|| self.find_model(id))?
+    }
+
     pub fn find_model(&self, id: &ModelId) -> Option<ModelInfo> {
         self.catalog.iter().find(|m| &m.id == id).cloned()
     }
@@ -822,6 +948,16 @@ fn keep_pictures(sessions: &[ChatSession]) -> Result<(), String> {
     missing
         .iter()
         .try_for_each(|p| storage::save_picture(&dir, &p.id, &p.bytes, &key))
+}
+
+pub fn refresh_skills(state: &SharedState) {
+    if state.read().ephemeral {
+        return;
+    }
+    let found = crate::skills::all();
+    if state.read().skills != found {
+        state.write().skills = found;
+    }
 }
 
 pub fn read_picture(id: &str) -> Option<std::sync::Arc<[u8]>> {

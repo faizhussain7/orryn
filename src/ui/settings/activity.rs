@@ -1,12 +1,13 @@
 use chrono::{DateTime, Local};
 use rune::{El, Tx, col, icon, row};
+use rune_kit::Kit;
 
-use super::super::theme::{Kind, Pal, button, label, strong};
+use super::super::theme::{Kind, Pal, button, icon_button, label, strong};
 use super::super::{App, icons};
-use super::rows::card;
+use super::rows::{card, fold, group, switch};
 use crate::agent::{StepKind, StepStatus};
 use crate::genui::{GenUiAction, UiBlock};
-use crate::state::ChatSession;
+use crate::state::{ChatSession, OrrynState};
 
 const MOST: usize = 25;
 
@@ -92,11 +93,36 @@ pub fn today(app: &App) -> usize {
         .count()
 }
 
-pub fn page(app: &App, pal: &Pal) -> Vec<El> {
+fn learned(app: &App, pal: &Pal, kit: &Kit, state: &OrrynState) -> El {
+    let mut rows = vec![switch(
+        pal,
+        kit,
+        "Remember what works",
+        "A task that went well is done the same way next time, without working it out again",
+        state.settings.learn_tasks,
+        |s| s.learn_tasks = !s.learn_tasks,
+    )];
+    if !state.tasks.is_empty() {
+        rows.push(fold(app, pal, "Learned tasks", state.tasks.len().to_string(), || {
+            let tasks = state.tasks.iter().enumerate().map(|(at, task)| {
+                let asked = task.asked.clone();
+                let remove = icon_button(pal, format!("task-forget-{at}"), &icons::TRASH, "Forget this task")
+                    .on_press(move |app: &mut App| app.state.write().forget_task(&asked));
+                line(pal, &icons::TOOL, task.asked.clone(), task.outline(), Some(remove)).px(0.0)
+            });
+            let clear = button(pal, "tasks-forget", "Forget all", Kind::Secondary)
+                .on_press(|app: &mut App| app.state.write().forget_tasks());
+            col().w_full().children(tasks).child(row().w_full().pt(8.0).justify_end().child(clear))
+        }));
+    }
+    group(pal, "", "", rows)
+}
+
+pub fn page(app: &App, pal: &Pal, kit: &Kit) -> Vec<El> {
     let state = app.state.read();
-    let mut parts = Vec::new();
+    let mut parts = vec![learned(app, pal, kit, &state)];
     for session in &state.sessions {
-        if parts.len() >= MOST {
+        if parts.len() > MOST {
             break;
         }
         let lines = done(app, pal, session);
@@ -126,7 +152,7 @@ pub fn page(app: &App, pal: &Pal) -> Vec<El> {
                 .child(card(pal, lines)),
         );
     }
-    if parts.is_empty() {
+    if parts.len() == 1 {
         parts.push(
             label(
                 "Nothing yet. When Orryn uses a tool, opens an app or saves a file for you, it is listed here.",

@@ -314,7 +314,7 @@ mod tests {
 
     #[test]
     fn every_real_tool_gets_a_whole_grammar_in_every_style() {
-        let tools = crate::tools::openai_tool_schemas(true, true);
+        let tools = crate::tools::openai_tool_schemas(true, true, true);
         for style in [Style::Json, Style::Named, Style::Braced, Style::Tagged] {
             let text = tool_calls(&shape(style), &tools).unwrap();
             assert_eq!(missing(&text), Vec::<String>::new(), "{style:?}\n{text}");

@@ -1,6 +1,7 @@
 use std::time::Duration;
 
 use super::router::{likeness, matches, simple};
+use crate::screen::steps::{Place, Step, Target, Way};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Media {
@@ -23,6 +24,7 @@ pub enum Volume {
 pub enum Order {
     Media(Media),
     Volume(Volume),
+    Screen(Step),
     Timer { length: Duration, said: String, name: String },
     TimerOff,
 }
@@ -38,6 +40,11 @@ struct Table {
     pause: &'static [&'static str],
     next: &'static [&'static str],
     back: &'static [&'static str],
+    down: &'static [&'static str],
+    up: &'static [&'static str],
+    leave: &'static [&'static str],
+    home: &'static [&'static str],
+    alerts: &'static [&'static str],
     timer: &'static [&'static str],
     drop: &'static [&'static str],
     seconds: &'static [&'static str],
@@ -66,6 +73,11 @@ const ALL: [Table; 20] = [
         pause: &["pause", "pause the music", "pause music", "stop the music", "stop music", "pause the song"],
         next: &["next song", "next track", "skip this song", "skip the song", "skip this one", "play the next song"],
         back: &["previous song", "previous track", "last song", "go back a song", "play the previous song"],
+        down: &["scroll down", "scroll down a bit", "scroll further down", "page down"],
+        up: &["scroll up", "scroll up a bit", "scroll back up", "page up"],
+        leave: &["go back", "go back a page", "back"],
+        home: &["go home", "go to the home screen", "home screen", "show the home screen", "show the desktop", "go to the desktop"],
+        alerts: &["open notifications", "open my notifications", "show notifications", "show my notifications", "open the notifications"],
         timer: &["timer"],
         drop: &["cancel", "stop", "remove", "delete"],
         seconds: &["second", "seconds"],
@@ -89,6 +101,11 @@ const ALL: [Table; 20] = [
         pause: &["pausa", "pausa la musica", "para la musica"],
         next: &["siguiente cancion", "la siguiente cancion", "salta esta cancion"],
         back: &["cancion anterior", "la cancion anterior"],
+        down: &["baja un poco", "desplaza hacia abajo", "desliza hacia abajo", "baja la pantalla"],
+        up: &["sube un poco", "desplaza hacia arriba", "desliza hacia arriba", "sube la pantalla"],
+        leave: &["vuelve atras", "atras", "ve atras", "vuelve"],
+        home: &["ve al inicio", "pantalla de inicio", "ve a la pantalla de inicio", "muestra el escritorio"],
+        alerts: &["abre las notificaciones", "muestra las notificaciones", "abre mis notificaciones"],
         timer: &["temporizador", "cronometro"],
         drop: &["cancela", "para", "quita", "deten"],
         seconds: &["segundo", "segundos"],
@@ -112,6 +129,11 @@ const ALL: [Table; 20] = [
         pause: &["pause", "mets en pause", "arrete la musique", "pause la musique"],
         next: &["chanson suivante", "la chanson suivante", "passe cette chanson", "morceau suivant"],
         back: &["chanson precedente", "la chanson precedente", "morceau precedent"],
+        down: &["fais defiler vers le bas", "defile vers le bas", "descends un peu", "descends la page"],
+        up: &["fais defiler vers le haut", "defile vers le haut", "remonte un peu", "remonte la page"],
+        leave: &["reviens en arriere", "retour", "retourne en arriere"],
+        home: &["va a l'accueil", "ecran d'accueil", "retour a l'accueil", "affiche le bureau"],
+        alerts: &["ouvre les notifications", "montre les notifications", "affiche les notifications", "ouvre mes notifications"],
         timer: &["minuteur", "minuterie", "timer"],
         drop: &["annule", "arrete", "supprime"],
         seconds: &["seconde", "secondes"],
@@ -135,6 +157,11 @@ const ALL: [Table; 20] = [
         pause: &["pause", "musik pause", "musik stoppen", "halte die musik an"],
         next: &["nachstes lied", "nachster titel", "uberspring das lied", "nachster song"],
         back: &["voriges lied", "letztes lied", "vorheriger titel"],
+        down: &["runter scrollen", "scroll runter", "scrolle runter", "nach unten scrollen", "scroll nach unten", "scrolle nach unten"],
+        up: &["hoch scrollen", "scroll hoch", "scrolle hoch", "nach oben scrollen", "scroll nach oben", "scrolle nach oben"],
+        leave: &["geh zurück", "gehe zurück", "zurück"],
+        home: &["startbildschirm", "geh zum startbildschirm", "gehe zum startbildschirm", "zeig den desktop"],
+        alerts: &["öffne die benachrichtigungen", "zeig die benachrichtigungen", "zeig mir die benachrichtigungen", "benachrichtigungen öffnen"],
         timer: &["timer", "kurzzeitwecker"],
         drop: &["abbrechen", "stopp", "stoppe", "losche", "beende", "stop"],
         seconds: &["sekunde", "sekunden"],
@@ -158,6 +185,11 @@ const ALL: [Table; 20] = [
         pause: &["pausa", "metti in pausa", "ferma la musica"],
         next: &["prossima canzone", "la prossima canzone", "salta questa canzone", "brano successivo"],
         back: &["canzone precedente", "la canzone precedente", "brano precedente"],
+        down: &["scorri in basso", "scorri verso il basso", "scorri giù", "vai giù"],
+        up: &["scorri in alto", "scorri verso l'alto", "scorri su", "vai su"],
+        leave: &["torna indietro", "vai indietro", "indietro"],
+        home: &["vai alla home", "schermata home", "torna alla home", "mostra la scrivania"],
+        alerts: &["apri le notifiche", "mostra le notifiche", "mostrami le notifiche"],
         timer: &["timer"],
         drop: &["annulla", "ferma", "cancella", "togli"],
         seconds: &["secondo", "secondi"],
@@ -181,6 +213,11 @@ const ALL: [Table; 20] = [
         pause: &["pausa", "pausa a musica", "para a musica", "pause a musica"],
         next: &["proxima musica", "a proxima musica", "pula essa musica"],
         back: &["musica anterior", "a musica anterior"],
+        down: &["role para baixo", "rola para baixo", "desça a tela", "desce um pouco"],
+        up: &["role para cima", "rola para cima", "suba a tela", "sobe um pouco"],
+        leave: &["volta", "volte", "volta atrás", "voltar"],
+        home: &["vai para o início", "tela inicial", "vá para a tela inicial", "mostra a área de trabalho"],
+        alerts: &["abre as notificações", "mostra as notificações", "abra as notificações", "mostre as notificações"],
         timer: &["temporizador", "timer", "cronometro"],
         drop: &["cancela", "cancele", "para", "remove"],
         seconds: &["segundo", "segundos"],
@@ -204,6 +241,11 @@ const ALL: [Table; 20] = [
         pause: &["пауза", "поставь на паузу", "останови музыку", "выключи музыку"],
         next: &["следующая песня", "следующий трек", "включи следующую песню"],
         back: &["предыдущая песня", "предыдущий трек"],
+        down: &["прокрути вниз", "листай вниз", "пролистай вниз"],
+        up: &["прокрути вверх", "листай вверх", "пролистай вверх"],
+        leave: &["назад", "вернись назад", "иди назад"],
+        home: &["на главный экран", "домой", "главный экран", "покажи рабочий стол"],
+        alerts: &["открой уведомления", "покажи уведомления"],
         timer: &["таймер"],
         drop: &["отмени", "останови", "убери", "выключи"],
         seconds: &["секунда", "секунды", "секунд", "секунду"],
@@ -227,6 +269,11 @@ const ALL: [Table; 20] = [
         pause: &["اوقف الموسيقى", "وقف الموسيقى", "ايقاف مؤقت"],
         next: &["الاغنية التالية", "الاغنية الجاية"],
         back: &["الاغنية السابقة"],
+        down: &["مرر لأسفل", "مرر للأسفل", "انزل لأسفل", "انزل تحت"],
+        up: &["مرر لأعلى", "مرر للأعلى", "اصعد لأعلى", "اطلع فوق"],
+        leave: &["ارجع", "ارجع للخلف", "رجوع"],
+        home: &["الشاشة الرئيسية", "اذهب إلى الشاشة الرئيسية", "ارجع للشاشة الرئيسية"],
+        alerts: &["افتح الإشعارات", "اعرض الإشعارات", "أظهر الإشعارات"],
         timer: &["مؤقت", "المؤقت", "مؤقتا", "تايمر"],
         drop: &["الغ", "الغاء", "الغي", "اوقف", "وقف"],
         seconds: &["ثانية", "ثواني", "ثوان"],
@@ -250,6 +297,11 @@ const ALL: [Table; 20] = [
         pause: &["गाना रोको", "गाना बंद करो", "म्यूज़िक बंद करो", "पॉज़ करो"],
         next: &["अगला गाना", "अगला गाना चलाओ"],
         back: &["पिछला गाना", "पिछला गाना चलाओ"],
+        down: &["नीचे स्क्रॉल करो", "नीचे करो", "नीचे जाओ", "नीचे स्क्रॉल कीजिए"],
+        up: &["ऊपर स्क्रॉल करो", "ऊपर करो", "ऊपर जाओ", "ऊपर स्क्रॉल कीजिए"],
+        leave: &["वापस जाओ", "पीछे जाओ", "वापस"],
+        home: &["होम पर जाओ", "होम स्क्रीन", "होम स्क्रीन पर जाओ"],
+        alerts: &["नोटिफिकेशन खोलो", "नोटिफिकेशन दिखाओ", "सूचनाएं दिखाओ"],
         timer: &["टाइमर"],
         drop: &["बंद", "रद्द", "रोको", "हटाओ", "कैंसिल"],
         seconds: &["सेकंड", "सेकेंड"],
@@ -273,6 +325,11 @@ const ALL: [Table; 20] = [
         pause: &["暂停", "暂停音乐", "停止音乐", "暂停播放"],
         next: &["下一首", "下一首歌", "切歌"],
         back: &["上一首", "上一首歌"],
+        down: &["向下滚动", "往下滑", "向下滑", "往下翻", "下滑"],
+        up: &["向上滚动", "往上滑", "向上滑", "往上翻", "上滑"],
+        leave: &["返回", "后退", "返回上一页"],
+        home: &["回到主屏幕", "回主屏幕", "回到桌面", "返回桌面", "主屏幕"],
+        alerts: &["打开通知", "显示通知", "打开通知栏", "看看通知"],
         timer: &["计时器", "计时", "倒计时", "定时器", "定时"],
         drop: &["取消", "停止", "关掉", "删除"],
         seconds: &["秒钟", "秒"],
@@ -296,6 +353,11 @@ const ALL: [Table; 20] = [
         pause: &["一時停止", "音楽を止めて", "一時停止して"],
         next: &["次の曲", "次の曲にして", "スキップして"],
         back: &["前の曲", "前の曲にして"],
+        down: &["下にスクロール", "下にスクロールして", "下へスクロール", "下へスクロールして"],
+        up: &["上にスクロール", "上にスクロールして", "上へスクロール", "上へスクロールして"],
+        leave: &["戻って", "前に戻って", "戻る"],
+        home: &["ホームに戻って", "ホーム画面", "ホーム画面に戻って", "ホームに戻る"],
+        alerts: &["通知を開いて", "通知を見せて", "通知を表示して"],
         timer: &["タイマー"],
         drop: &["止めて", "キャンセル", "消して", "解除"],
         seconds: &["秒間", "秒"],
@@ -319,6 +381,11 @@ const ALL: [Table; 20] = [
         pause: &["일시정지", "음악 꺼", "음악 멈춰", "노래 멈춰", "노래 꺼줘"],
         next: &["다음 노래", "다음 곡", "다음 곡 틀어줘"],
         back: &["이전 노래", "이전 곡"],
+        down: &["아래로 스크롤", "아래로 스크롤해", "아래로 스크롤해줘", "아래로 내려", "아래로 내려줘"],
+        up: &["위로 스크롤", "위로 스크롤해", "위로 스크롤해줘", "위로 올려", "위로 올려줘"],
+        leave: &["뒤로", "뒤로 가", "뒤로 가줘"],
+        home: &["홈으로", "홈으로 가", "홈 화면", "홈 화면으로 가줘"],
+        alerts: &["알림 열어", "알림 열어줘", "알림 보여줘"],
         timer: &["타이머"],
         drop: &["취소", "꺼", "멈춰", "중지", "지워"],
         seconds: &["초"],
@@ -342,6 +409,11 @@ const ALL: [Table; 20] = [
         pause: &["muzigi durdur", "duraklat", "muzigi duraklat"],
         next: &["sonraki sarki", "sonraki sarkiya gec"],
         back: &["onceki sarki", "onceki sarkiya don"],
+        down: &["aşağı kaydır", "aşağıya kaydır", "sayfayı aşağı kaydır"],
+        up: &["yukarı kaydır", "yukarıya kaydır", "sayfayı yukarı kaydır"],
+        leave: &["geri git", "geri dön", "geri"],
+        home: &["ana ekrana git", "ana ekran", "ana ekrana dön", "masaüstünü göster"],
+        alerts: &["bildirimleri aç", "bildirimleri göster"],
         timer: &["zamanlayici", "sayac", "zamanlayiciyi", "sayaci"],
         drop: &["iptal", "durdur", "kapat", "sil"],
         seconds: &["saniye", "saniyelik"],
@@ -365,6 +437,11 @@ const ALL: [Table; 20] = [
         pause: &["jeda", "hentikan musik", "matikan musik", "jeda musik"],
         next: &["lagu berikutnya", "lagu selanjutnya", "lewati lagu ini"],
         back: &["lagu sebelumnya"],
+        down: &["gulir ke bawah", "geser ke bawah", "scroll ke bawah"],
+        up: &["gulir ke atas", "geser ke atas", "scroll ke atas"],
+        leave: &["kembali", "balik"],
+        home: &["ke layar utama", "layar utama", "buka layar utama", "kembali ke layar utama"],
+        alerts: &["buka notifikasi", "tampilkan notifikasi", "lihat notifikasi"],
         timer: &["timer", "pewaktu", "penghitung"],
         drop: &["batalkan", "hentikan", "matikan", "hapus"],
         seconds: &["detik"],
@@ -388,6 +465,11 @@ const ALL: [Table; 20] = [
         pause: &["tạm dừng", "dừng nhạc", "tắt nhạc"],
         next: &["bài tiếp theo", "bài kế tiếp", "chuyển bài"],
         back: &["bài trước", "quay lại bài trước"],
+        down: &["cuộn xuống", "cuộn xuống dưới", "kéo xuống", "lướt xuống"],
+        up: &["cuộn lên", "cuộn lên trên", "kéo lên", "lướt lên"],
+        leave: &["quay lại", "trở lại", "trở về"],
+        home: &["về màn hình chính", "màn hình chính", "quay về màn hình chính"],
+        alerts: &["mở thông báo", "xem thông báo", "hiện thông báo"],
         timer: &["hen gio", "dem nguoc", "bo dem"],
         drop: &["huy", "tat", "dung", "xoa"],
         seconds: &["giay"],
@@ -411,6 +493,11 @@ const ALL: [Table; 20] = [
         pause: &["গান থামাও", "গান বন্ধ করো", "পজ করো"],
         next: &["পরের গান", "পরের গান চালাও"],
         back: &["আগের গান", "আগের গান চালাও"],
+        down: &["নিচে স্ক্রল করো", "নিচে যাও", "নিচে নামাও"],
+        up: &["উপরে স্ক্রল করো", "উপরে যাও", "উপরে ওঠাও"],
+        leave: &["পিছনে যাও", "ফিরে যাও"],
+        home: &["হোম স্ক্রিন", "হোমে যাও", "হোম স্ক্রিনে যাও"],
+        alerts: &["নোটিফিকেশন খোলো", "নোটিফিকেশন দেখাও"],
         timer: &["টাইমার"],
         drop: &["বন্ধ", "বাতিল", "থামাও"],
         seconds: &["সেকেন্ড", "সেকেন্ডের"],
@@ -434,6 +521,11 @@ const ALL: [Table; 20] = [
         pause: &["گانا روکو", "گانا بند کرو", "میوزک بند کرو"],
         next: &["اگلا گانا", "اگلا گانا چلاؤ"],
         back: &["پچھلا گانا", "پچھلا گانا چلاؤ"],
+        down: &["نیچے سکرول کرو", "نیچے کرو", "نیچے جاؤ", "نیچے اسکرول کرو"],
+        up: &["اوپر سکرول کرو", "اوپر کرو", "اوپر جاؤ", "اوپر اسکرول کرو"],
+        leave: &["واپس جاؤ", "پیچھے جاؤ", "واپس"],
+        home: &["ہوم سکرین", "ہوم پر جاؤ", "ہوم اسکرین پر جاؤ"],
+        alerts: &["نوٹیفکیشن کھولو", "نوٹیفکیشن دکھاؤ", "اطلاعات دکھاؤ"],
         timer: &["ٹائمر"],
         drop: &["بند", "منسوخ", "روکو", "کینسل"],
         seconds: &["سیکنڈ"],
@@ -457,6 +549,11 @@ const ALL: [Table; 20] = [
         pause: &["పాట ఆపు", "మ్యూజిక్ ఆపు", "పాజ్ చెయ్"],
         next: &["తర్వాతి పాట", "నెక్స్ట్ పాట"],
         back: &["ముందు పాట", "మునుపటి పాట"],
+        down: &["కిందకి స్క్రోల్ చెయ్", "కిందికి స్క్రోల్ చేయి", "కిందకి వెళ్ళు"],
+        up: &["పైకి స్క్రోల్ చెయ్", "పైకి స్క్రోల్ చేయి", "పైకి వెళ్ళు"],
+        leave: &["వెనక్కి వెళ్ళు", "వెనక్కి"],
+        home: &["హోమ్ స్క్రీన్", "హోమ్‌కి వెళ్ళు", "హోమ్ స్క్రీన్‌కి వెళ్ళు"],
+        alerts: &["నోటిఫికేషన్లు చూపించు", "నోటిఫికేషన్లు తెరువు"],
         timer: &["టైమర్"],
         drop: &["ఆపు", "రద్దు", "తీసెయ్", "క్యాన్సిల్"],
         seconds: &["సెకను", "సెకన్లు", "సెకన్ల", "సెకండ్లు"],
@@ -480,6 +577,11 @@ const ALL: [Table; 20] = [
         pause: &["பாட்டை நிறுத்து", "இசையை நிறுத்து"],
         next: &["அடுத்த பாட்டு", "அடுத்த பாடல்"],
         back: &["முந்தைய பாட்டு", "முந்தைய பாடல்"],
+        down: &["கீழே ஸ்க்ரோல் செய்", "கீழே போ", "கீழே நகர்த்து"],
+        up: &["மேலே ஸ்க்ரோல் செய்", "மேலே போ", "மேலே நகர்த்து"],
+        leave: &["பின்னால் போ", "திரும்பி போ"],
+        home: &["முகப்புத் திரை", "ஹோம் ஸ்கிரீன்", "முகப்புக்கு போ"],
+        alerts: &["அறிவிப்புகளை காட்டு", "அறிவிப்புகளை திற"],
         timer: &["டைமர்"],
         drop: &["நிறுத்து", "ரத்து", "நீக்கு", "கேன்சல்"],
         seconds: &["வினாடி", "வினாடிகள்", "விநாடி", "செகண்ட்"],
@@ -503,6 +605,11 @@ const ALL: [Table; 20] = [
         pause: &["गाणं थांबव", "गाणे थांबव", "गाणं बंद कर"],
         next: &["पुढचं गाणं", "पुढचे गाणे"],
         back: &["मागचं गाणं", "मागचे गाणे"],
+        down: &["खाली स्क्रोल कर", "खाली स्क्रोल करा", "खाली जा"],
+        up: &["वर स्क्रोल कर", "वर स्क्रोल करा", "वर जा"],
+        leave: &["मागे जा", "परत जा"],
+        home: &["होम स्क्रीन", "होमवर जा", "होम स्क्रीनवर जा"],
+        alerts: &["नोटिफिकेशन दाखव", "नोटिफिकेशन उघड", "सूचना दाखव"],
         timer: &["टायमर", "टाइमर"],
         drop: &["बंद", "रद्द", "थांबव"],
         seconds: &["सेकंद", "सेकंदाचा", "सेकंदांचा"],
@@ -677,7 +784,23 @@ impl Table {
         u8::try_from(found).ok().filter(|level| *level <= 100)
     }
 
+    fn screen(&self, text: &str) -> Option<Step> {
+        let scroll = |way| Step::Scroll { way, on: Target::Focus, times: 1 };
+        [
+            (self.down, scroll(Way::Down)),
+            (self.up, scroll(Way::Up)),
+            (self.leave, Step::Go(Place::Back)),
+            (self.home, Step::Go(Place::Home)),
+            (self.alerts, Step::Go(Place::Notifications)),
+        ]
+        .into_iter()
+        .find_map(|(options, step)| options.iter().any(|option| simple(option) == text).then_some(step))
+    }
+
     fn order(&self, text: &str) -> Option<Order> {
+        if let Some(step) = self.screen(text) {
+            return Some(Order::Screen(step));
+        }
         for (options, order) in [
             (self.louder, Order::Volume(Volume::Up)),
             (self.quieter, Order::Volume(Volume::Down)),
@@ -834,6 +957,37 @@ mod tests {
             assert_eq!(find(&simple(text), "en").map(|(_, order)| order), Some(order), "{text}");
         }
         for text in ["what is the volume of a sphere", "who wrote the next song by adele", "what is music", "how loud is a jet"] {
+            assert_eq!(find(&simple(text), "en"), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn the_screen_follows_short_orders_in_every_language() {
+        for table in &ALL {
+            for (options, wanted) in [
+                (table.down, "scroll down"),
+                (table.up, "scroll up"),
+                (table.leave, "back"),
+                (table.home, "home"),
+                (table.alerts, "notifications"),
+            ] {
+                for option in options {
+                    match find(&simple(option), table.code) {
+                        Some((code, Order::Screen(step))) => {
+                            assert_eq!((code, step.to_string().as_str()), (table.code, wanted), "{option}");
+                        }
+                        other => panic!("{} {option} became {other:?}", table.code),
+                    }
+                    let quick = super::super::router::quick(option, table.code);
+                    assert!(
+                        matches!(quick, Some(super::super::router::Quick::Order(_, Order::Screen(_)))),
+                        "{} {option} became {quick:?}",
+                        table.code
+                    );
+                }
+            }
+        }
+        for text in ["how do I scroll down in a list", "when should I go home", "what are notifications"] {
             assert_eq!(find(&simple(text), "en"), None, "{text}");
         }
     }

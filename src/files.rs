@@ -8,6 +8,7 @@ const MAX_VISITED: usize = 250_000;
 const MAX_FOUND: usize = 20;
 const MAX_LISTED: usize = 60;
 const READ_BYTES: u64 = 256 * 1024;
+const WHOLE_CHARS: usize = 1_000_000;
 const READ_CHARS: usize = if cfg!(target_os = "android") {
     8_000
 } else {
@@ -276,13 +277,21 @@ pub fn find(query: &str) -> Result<Vec<Entry>, String> {
 }
 
 pub fn read(asked: &str) -> Result<Text, String> {
+    read_up_to(asked, READ_CHARS, READ_BYTES)
+}
+
+pub fn read_whole(asked: &str) -> Result<Text, String> {
+    read_up_to(asked, WHOLE_CHARS, WHOLE_CHARS as u64 * 4)
+}
+
+fn read_up_to(asked: &str, chars: usize, most: u64) -> Result<Text, String> {
     let root = root()?;
     let path = resolve(&root, asked, Some(false))?;
     let meta = std::fs::metadata(&path).map_err(|e| format!("Could not open that file: {e}"))?;
     if !meta.is_file() {
         return Err("That is a folder. List it instead".into());
     }
-    if let Some(found) = crate::documents::text(&path, READ_CHARS) {
+    if let Some(found) = crate::documents::text(&path, chars) {
         let (body, cut) = found?;
         return Ok(Text {
             path: shown(&root, &path),
@@ -292,7 +301,7 @@ pub fn read(asked: &str) -> Result<Text, String> {
     }
     let mut bytes = Vec::new();
     std::fs::File::open(&path)
-        .and_then(|file| file.take(READ_BYTES).read_to_end(&mut bytes))
+        .and_then(|file| file.take(most).read_to_end(&mut bytes))
         .map_err(|e| format!("Could not read that file: {e}"))?;
     if bytes.contains(&0) {
         return Err(
@@ -301,10 +310,10 @@ pub fn read(asked: &str) -> Result<Text, String> {
         );
     }
     let text = String::from_utf8_lossy(&bytes);
-    let body: String = text.chars().take(READ_CHARS).collect();
+    let body: String = text.chars().take(chars).collect();
     Ok(Text {
         path: shown(&root, &path),
-        cut: body.len() < text.len() || meta.len() > READ_BYTES,
+        cut: body.len() < text.len() || meta.len() > most,
         body,
     })
 }

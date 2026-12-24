@@ -20,6 +20,7 @@ pub struct Script {
 #[derive(Clone, Debug)]
 pub struct Seen {
     pub shape: Shape,
+    pub model: String,
     pub users: Vec<String>,
     pub tools: Vec<String>,
     pub results: Vec<String>,
@@ -81,14 +82,15 @@ pub fn install(state: &SharedState, replies: &[&str]) -> Install {
     Install { key, script }
 }
 
-pub fn engine(state: &SharedState, shape: Shape) -> Option<Box<dyn InferenceEngine>> {
+pub fn engine(state: &SharedState, shape: Shape, model: &str) -> Option<Box<dyn InferenceEngine>> {
     let script = SCRIPTS.lock().unwrap().as_ref()?.get(&key(state))?.clone();
-    Some(Box::new(Scripted { script, shape }))
+    Some(Box::new(Scripted { script, shape, model: model.to_string() }))
 }
 
 struct Scripted {
     script: Arc<Script>,
     shape: Shape,
+    model: String,
 }
 
 impl InferenceEngine for Scripted {
@@ -120,6 +122,7 @@ impl InferenceEngine for Scripted {
         }
         self.script.seen.lock().unwrap().push(Seen {
             shape: self.shape,
+            model: self.model.clone(),
             users: messages
                 .iter()
                 .filter_map(|message| match message {

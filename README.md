@@ -20,7 +20,7 @@
 <p align="center">
   <a href="https://github.com/faizhussain7/orryn/releases/latest"><b>Download</b></a> &nbsp;|&nbsp;
   <a href="#what-orryn-is">What it is</a> &nbsp;|&nbsp;
-  <a href="#new-in-510">What's new</a> &nbsp;|&nbsp;
+  <a href="#new-in-60">What's new</a> &nbsp;|&nbsp;
   <a href="#private-by-design">Privacy</a> &nbsp;|&nbsp;
   <a href="#how-it-compares">Compare</a> &nbsp;|&nbsp;
   <a href="#what-it-is-built-with">Built with</a> &nbsp;|&nbsp;
@@ -78,19 +78,32 @@ The part that thinks is an open model you choose and download once. It runs on y
   Same film, other soundtracks: <a href="docs/media/orryn-launch-close-up.mp4">Close Up</a> or <a href="docs/media/orryn-launch-skyline.mp4">Skyline</a>
 </p>
 
-## New in 5.1
+## New in 6.0
 
-**Ask Orryn to do something, and it does it instead of only saying so.**
+**Orryn works through whole tasks in your apps, connects to services you use, learns skills, and hands a separate job to a helper.**
 
-- **Talk for as long as you like.** Orryn tells its own voice from yours, so it hears every question after the first, and you can talk over an answer.
-- **It answers sooner.** The start of a chat stays ready between questions, and the model leaves memory while you are not using it.
-- **It finishes what it starts.** When a reply only announces a step, Orryn makes the model take it. If nothing was done, the reply tells you.
-- **Change settings by asking.** "Switch to light mode", "Set the volume to 30" or "Put this window on the left".
-- **It uses apps better.** It reads menus and web pages too, and can double-click, right-click and long-press.
-- **A panel that fits in.** Drag it where you like, hear the answers aloud and follow each step while it works.
-- **Easy to install.** Windows has a proper setup that needs no administrator, and the Mac disk image is one clear window.
+<p align="center">
+  <img src="docs/media/controls.png" alt="The message box opened with the plus button: photo or file, web search, helpers, services, how much Orryn thinks, how far it may go by itself, and skills" width="860">
+</p>
 
-Full release notes for [5.1.1](docs/releases/5.1.1.md) and [5.1.0](docs/releases/5.1.0.md), and [every earlier version](https://github.com/faizhussain7/orryn/releases)
+- **A new message box.** On a phone it is one line with one button that talks, sends or stops. Tap **+** for every option in one place, or type **/** to find your skills, routines and commands.
+- **It works in your apps step by step.** It taps, types, swipes, drags and moves between apps, and checks the screen after each step. A task that went well is quicker the next time.
+- **It can show you instead.** Ask it to guide you, and it points at the right place without touching anything.
+
+<table>
+  <tr>
+    <td width="37%" valign="top"><img src="docs/media/services.png" alt="The MCP page in Settings, with Notion connected and each of its tools set to Allow, Ask or Off"></td>
+    <td width="37%" valign="top"><img src="docs/media/skills.png" alt="The Skills page in Settings, with two skills turned on"></td>
+    <td width="26%" valign="top"><img src="docs/media/helpers.png" alt="A reply whose steps show that Orryn asked a helper to read a whole lease and got back the deposit and the notice period"></td>
+  </tr>
+  <tr>
+    <td valign="top"><b>Services.</b> Connect Notion, GitHub and others through MCP, the open standard for this. You decide for each tool: allow, ask or off.</td>
+    <td valign="top"><b>Skills.</b> Teach Orryn how you like a kind of work done. Write one, or add one in the open SKILL.md format.</td>
+    <td valign="top"><b>Helpers.</b> The model hands over a separate job, such as reading a whole long file, and gets back a short result.</td>
+  </tr>
+</table>
+
+Full release notes for [6.0.0](docs/releases/6.0.0.md), and [every earlier version](https://github.com/faizhussain7/orryn/releases)
 
 ## Photos, search and chats in order
 
@@ -177,7 +190,7 @@ Ask for the result, and Orryn works through the steps in front of you.
 | **What the model is told** | A short note about its tools and layouts, [public in the code](src/tools/registry.rs). With device tools, Web and Rich replies all off, there is no built-in system prompt. Saved memories and anything you attach or search for are added only when you use them |
 | **Limits** | No message cap and no plan. Your model and hardware set the pace, and one reply can take up to 40 steps on a phone or 80 on a computer |
 | **Downloaded models** | Checked against their published SHA-256 |
-| **When it goes online** | Listing and downloading models from Hugging Face, the voice files from GitHub and Hugging Face if you turn voice on, the helper files for photos and search if you want them, the web features you turn on, pages you open in the browser and an update check on GitHub at launch, and about twice a day on Android, that you can turn off |
+| **When it goes online** | Listing and downloading models from Hugging Face, the voice files from GitHub and Hugging Face if you turn voice on, the helper files for photos and search if you want them, the web features and services you turn on, pages you open in the browser and an update check on GitHub at launch, and about twice a day on Android, that you can turn off |
 
 Encryption covers chats, their photos and memories. Settings, downloaded models and browsing data are stored as ordinary files. Details and limits are in [SECURITY.md](SECURITY.md).
 
@@ -252,6 +265,8 @@ Languages Supertonic does not speak use the voices your device already has. The 
 | [src/ui/](src/ui/) | Every screen, for phone and desktop |
 | [src/llm/](src/llm/) | Loading a model, writing replies, thinking and stopping loops |
 | [src/agent.rs](src/agent.rs) and [src/tools/](src/tools/) | Working through a request step by step, and the tools the model can use |
+| [src/screen/](src/screen/) | Using other apps: reading the screen, taking steps and remembering tasks |
+| [src/mcp/](src/mcp/) and [src/skills/](src/skills/) | Services and skills |
 | [src/voice/](src/voice/) | Hearing, speaking, the wake word and languages |
 | [src/models/](src/models/) | Finding, judging and downloading models |
 | [src/platform/](src/platform/) | What differs between Android, macOS and Windows |
@@ -301,8 +316,11 @@ One interface adapts to portrait, landscape and desktop windows, in dark or ligh
 - **Other apps**: works the same way in any app on Android, macOS and Windows that describes its screen to accessibility tools. It can use the Settings app too, but not its security, privacy, password, account or permission parts. Orryn refuses terminals, password apps and known banking and payment apps, and never types passwords.
 - **Your files**: find and open them, read text, PDF, Word, Excel and PowerPoint files, and save text files.
 - **The terminal**: for anything else, the model can use zsh on macOS, PowerShell on Windows or the Android shell, step by step. It reads each result, corrects its mistakes and carries on until the task is done.
+- **Services**: tools from services you connect through MCP, by link on every platform and as local programs on computers. Tools that change something ask first unless you allow them.
+- **Skills**: instructions for one kind of work, picked by the model or started with a slash. A skill can bring its own files.
+- **Helpers**: a second conversation for one separate job, with the same model or another one you downloaded. It can look things up and read, but not act.
 - **Plans and undo**: for bigger tasks the model can show its plan as a live checklist. Files it saves have an **Undo** button, which puts the old version back unless the file was changed since.
-- **You set the pace**: the mode button in the message box switches between **Ask first**, **Auto edits** (saves new files by itself) and **Auto run** (runs commands and uses apps by itself). Commands that only look always run. Auto run still asks before commands known to delete, stop or send things, before buttons that look like they send, buy or delete, and before running scripts once the reply has read a file or a web page. **Full auto**, chosen in Settings, does not ask, except before wiping a disk or a main folder. A web page could then trick the model into doing something you did not want, so use it only for work you trust. **Allow all in this reply** gives the same freedom to one reply.
+- **You set the pace**: **+** in the message box lets you choose between **Ask first**, **Auto edits** (saves new files by itself) and **Auto run** (runs commands and uses apps by itself). Commands that only look always run. Auto run still asks before commands known to delete, stop or send things, before buttons that look like they send, buy or delete, and before running scripts once the reply has read a file or a web page. **Full auto**, chosen in Settings, does not ask, except before wiping a disk or a main folder. A web page could then trick the model into doing something you did not want, so use it only for work you trust. **Allow all in this reply** gives the same freedom to one reply.
 </details>
 
 <details>
@@ -409,6 +427,7 @@ cargo test --no-default-features
 - Orryn works only while your device is on.
 - Android needs version 12 or later, and running a model needs a processor with dot-product instructions.
 - Photos need a model that can see, and small ones get details wrong.
+- Some services accept only apps they already know, so they cannot be connected yet.
 - On Android, models run on the processor. The Windows graphics card support has been tried with a software card on a build server, not with a real one yet. If Orryn closes while using the card, it goes back to the processor by itself, and you can switch the card off in **Settings > General**.
 - In the macOS browser, pages cannot show their own pop-up messages.
 - Voice is an early version. Hearing was tested on recordings (200 clips in English and 216 in 18 other languages), not with many real people, rooms or microphones. Very short phone calls and noisy recordings are still hard for it.

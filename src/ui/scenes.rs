@@ -1,6 +1,6 @@
 use super::settings::Page;
 use super::{App, Sheet, Tab};
-use crate::agent::{AgentStep, StepKind, StepStatus};
+use crate::agent::{AgentStep, StepKind};
 use crate::chat::Message;
 use crate::compare::{Side, Stage};
 use crate::genui::{ChartBar, ChecklistItem, MetricItem, UiBlock};
@@ -11,6 +11,34 @@ type Scene = (&'static str, fn(&mut App));
 pub const SCENES: &[Scene] = &[
     ("welcome", |_| {}),
     ("home", home),
+    ("input-more", |app| {
+        home(app);
+        services(app);
+        skills(app);
+        app.extras.open = true;
+    }),
+    ("input-light", |app| {
+        home(app);
+        services(app);
+        skills(app);
+        app.extras.open = true;
+        app.state.write().settings.dark_mode = false;
+    }),
+    ("input-slash", |app| {
+        conversation(app);
+        services(app);
+        skills(app);
+        routines(app);
+        app.composer = rune::TextEdit::new("/");
+        app.composer.focused = true;
+    }),
+    ("input-set", |app| {
+        conversation(app);
+        app.chat.attachment = Some(("lease.pdf".into(), "A lease".into()));
+        let settings = &mut app.state.write().settings;
+        settings.web_search = true;
+        settings.access = crate::access::Access::Run;
+    }),
     ("home-light", |app| {
         home(app);
         app.state.write().settings.dark_mode = false;
@@ -86,9 +114,71 @@ pub const SCENES: &[Scene] = &[
         setting(app, Page::Routines);
         app.draft = Some(super::settings::Draft::sample());
     }),
+    ("set-mcp", |app| setting(app, Page::Mcp)),
+    ("set-mcp-open", |app| {
+        services(app);
+        setting(app, Page::Mcp);
+        app.services.open = Some("notion".into());
+        app.services.listed = Some(false);
+    }),
+    ("set-mcp-sign-in", |app| {
+        services(app);
+        setting(app, Page::Mcp);
+        app.services.open = Some("linear".into());
+    }),
+    ("set-mcp-client", |app| {
+        services(app);
+        crate::mcp::set("linear", crate::mcp::Phase::Client("https://linear.example".into()));
+        setting(app, Page::Mcp);
+        app.services.open = Some("linear".into());
+    }),
+    ("set-mcp-program", |app| {
+        setting(app, Page::Mcp);
+        if let crate::mcp::add::Given::Servers(all) = crate::mcp::add::read("npx -y @modelcontextprotocol/server-filesystem ~/Documents") {
+            app.services.waiting = all;
+        }
+    }),
+    ("set-mcp-found", |app| {
+        let found = |name: &str, maker: &str, about: &str| crate::mcp::add::Found {
+            name: name.into(),
+            maker: maker.into(),
+            about: about.into(),
+            url: format!("https://{maker}/mcp"),
+        };
+        setting(app, Page::Mcp);
+        app.services = super::settings::Services::sample(
+            "notion",
+            vec![
+                found("Notion", "notion.com", "Search, read and write pages and databases in your Notion workspace"),
+                found("Notion Scheduler", "notionscheduler.app", "Plan posts from a Notion database"),
+            ],
+        );
+    }),
+    ("set-skills", |app| {
+        skills(app);
+        setting(app, Page::Skills);
+        app.shelf.open = Some("weekly-report".into());
+    }),
+    ("set-skill-write", |app| {
+        setting(app, Page::Skills);
+        app.shelf.writing = Some(Default::default());
+    }),
+    ("set-skill-add", |app| {
+        setting(app, Page::Skills);
+        app.shelf = super::settings::Shelf::sample(vec![crate::skills::Draft {
+            name: "meeting-notes".into(),
+            about: "Turns rough meeting notes into decisions, owners and dates. Use when the user pastes notes from a meeting.".into(),
+            source: "github.com/example/skills".into(),
+            own: false,
+            warnings: vec!["It has 1 script. Add it only if you trust who made it".into()],
+            files: vec![("SKILL.md".into(), Vec::new()), ("scripts/tidy.py".into(), Vec::new())],
+        }]);
+    }),
     ("set-activity", |app| {
         done(app);
+        learned(app);
         setting(app, Page::Activity);
+        app.unfolded = Some("Learned tasks");
     }),
     ("set-activity-none", |app| setting(app, Page::Activity)),
     ("chat", conversation),
@@ -197,6 +287,31 @@ pub const SCENES: &[Scene] = &[
     }),
     ("settings", |app| app.tab = Tab::Settings),
     ("set-assistant", |app| setting(app, Page::Assistant)),
+    ("set-helpers", |app| {
+        rivals(app);
+        setting(app, Page::Assistant);
+        app.unfolded = Some("Helper model");
+    }),
+    ("chat-helper", |app| {
+        conversation(app);
+        let step = |kind, label: &str, detail: &str| AgentStep::finished(kind, label, Some(detail.into()), true, Some(4_200));
+        let inside = |step| AgentStep { inner: true, ..step };
+        let message = &mut app.chat.messages[1];
+        message.body = "The **deposit** is 1,350 euros and either side can end the lease with **75 days** of notice.".into();
+        message.blocks.clear();
+        message.steps = vec![
+            step(StepKind::File, "Read the best matching parts", "lease.pdf"),
+            AgentStep {
+                output: Some("Deposit: 1,350 euros (clause 261). Notice: 75 days (clause 641).".into()),
+                ..step(StepKind::Helper, "Asked a helper", "Read all of lease.pdf and return the deposit and the notice period")
+            },
+            inside(step(StepKind::Tool, "Read lease.pdf", "All 7 parts")),
+            inside(step(StepKind::Web, "Read 4 of 5 sources", "usual notice period for a flat")),
+            step(StepKind::Tool, "Read your calendar", "3 events today"),
+        ];
+        message.steps_open = false;
+        message.opened.insert(1);
+    }),
     ("set-voice", |app| setting(app, Page::Voice)),
     ("set-replies", |app| setting(app, Page::Replies)),
     ("set-web", |app| setting(app, Page::Web)),
@@ -458,16 +573,64 @@ fn routines(app: &mut App) {
     ];
 }
 
-fn done(app: &mut App) {
-    let step = |kind, label: &str, detail: &str| AgentStep {
-        kind,
-        label: label.into(),
-        detail: Some(detail.into()),
-        status: StepStatus::Done,
-        elapsed_ms: Some(420),
-        output: None,
-        call: None,
+fn services(app: &mut App) {
+    use crate::mcp::{Phase, Rule, Server, Tool, Way, set};
+    let tool = |name: &str, about: &str, reads| Tool {
+        name: name.into(),
+        about: about.into(),
+        reads,
+        ..Tool::default()
     };
+    let one = |id: &str, name: &str, link: &str, tools: Vec<Tool>| {
+        let way = Way::Link { url: link.into(), headers: Default::default() };
+        Server { id: id.into(), tools, ..Server::new(name, way) }
+    };
+    let mut notion = one("notion", "Notion", "https://mcp.notion.com/mcp", vec![
+        tool("search", "Finds pages and databases by their words", true),
+        tool("fetch", "Reads one page", true),
+        tool("create_pages", "Makes one or more new pages in a place you choose", false),
+        tool("update_page", "Changes the text or the properties of a page", false),
+        tool("move_pages", "Moves pages to another place", false),
+    ]);
+    notion.set_rule("search", Rule::Allow);
+    notion.set_rule("fetch", Rule::Allow);
+    notion.set_rule("move_pages", Rule::Off);
+    let linear = one("linear", "Linear", "https://mcp.linear.app/mcp", Vec::new());
+    set("notion", Phase::Ready);
+    set("linear", Phase::SignIn);
+    app.state.write().servers = vec![notion, linear];
+}
+
+fn skills(app: &mut App) {
+    use crate::skills::{Origin, Skill};
+    let one = |name: &str, about: &str, origin, source: &str| Skill {
+        name: name.into(),
+        about: about.into(),
+        folder: Default::default(),
+        origin,
+        source: source.into(),
+    };
+    app.state.write().skills = vec![
+        one("weekly-report", "When I ask for my weekly report", Origin::Own, ""),
+        one("meeting-notes", "Turns rough meeting notes into decisions, owners and dates", Origin::Added, "github.com/example/skills"),
+        one("pdf", "Reads and fills PDF files", Origin::Other, "~/.claude/skills"),
+        one("slides", "Makes slides from an outline", Origin::Other, "~/.codex/skills"),
+    ];
+}
+
+fn learned(app: &mut App) {
+    use crate::screen::{learned::Task, steps};
+    for (asked, lines) in [
+        ("Play my workout list", ["open Music", "tap 'Library'", "tap 'Workout'"]),
+        ("Turn on dark theme", ["open Settings", "tap 'Display'", "tap 'Dark theme'"]),
+    ] {
+        let steps = lines.iter().filter_map(|line| steps::read(line)).collect();
+        app.state.write().tasks.push(Task { asked: asked.into(), steps, used: 2 });
+    }
+}
+
+fn done(app: &mut App) {
+    let step = |kind, label: &str, detail: &str| AgentStep::finished(kind, label, Some(detail.into()), true, Some(420));
     let message = crate::state::SavedMessage {
         id: 2,
         time: "09:41".into(),
@@ -661,15 +824,7 @@ fn sample_facts(app: &mut App) {
 
 fn conversation(app: &mut App) {
     sample_model(app);
-    let step = |kind, label: &str, detail: &str| AgentStep {
-        kind,
-        label: label.into(),
-        detail: Some(detail.into()),
-        status: StepStatus::Done,
-        elapsed_ms: Some(420),
-        output: None,
-        call: None,
-    };
+    let step = |kind, label: &str, detail: &str| AgentStep::finished(kind, label, Some(detail.into()), true, Some(420));
     app.chat.messages = vec![
         Message {
             id: 1,

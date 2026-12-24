@@ -94,19 +94,13 @@ const DEEP: usize = if cfg!(target_os = "android") {
 };
 
 impl Thinking {
-    pub fn next(self) -> Self {
-        match self {
-            Self::Auto => Self::On,
-            Self::On => Self::Off,
-            Self::Off => Self::Auto,
-        }
-    }
+    pub const ALL: [Self; 3] = [Self::Auto, Self::On, Self::Off];
 
-    pub fn label(self) -> &'static str {
+    pub fn about(self) -> &'static str {
         match self {
-            Self::Auto => "Auto",
-            Self::On => "On",
-            Self::Off => "Off",
+            Self::Auto => "Thinks only when a request needs more than a quick answer",
+            Self::On => "Slower, for hard questions",
+            Self::Off => "The fastest answers",
         }
     }
 

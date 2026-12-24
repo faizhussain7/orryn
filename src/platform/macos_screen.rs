@@ -8,13 +8,13 @@ use objc2::runtime::AnyObject;
 use objc2::{class, msg_send};
 use objc2_app_kit::{NSApplicationActivationPolicy, NSRunningApplication, NSWorkspace};
 use objc2_core_foundation::{
-    CFArray, CFBoolean, CFNumber, CFRetained, CFString, CFType, CGPoint, CGSize,
+    CFArray, CFBoolean, CFData, CFNumber, CFRetained, CFString, CFType, CGPoint, CGSize,
 };
 use objc2_foundation::{NSBundle, NSString};
 use parking_lot::Mutex;
 use serde_json::{Value, json};
 
-use super::desktop::{marked, settled};
+use super::desktop::{marked, moved, settled};
 use super::macos::on_main;
 
 const OPENING: Duration = Duration::from_secs(12);
@@ -23,7 +23,14 @@ const MOST: usize = 90;
 const NODES: usize = 3_000;
 const DEEPEST: usize = 70;
 const LABEL: usize = 140;
+const SHIFT: u64 = 1 << 17;
+const CONTROL: u64 = 1 << 18;
+const OPTION: u64 = 1 << 19;
 const COMMAND: u64 = 1 << 20;
+const ESCAPE: u16 = 53;
+const HARDWARE: i32 = 1;
+const ANY_INPUT: u32 = u32::MAX;
+const HOLD: Duration = Duration::from_millis(700);
 const AROUND: usize = 25;
 const BUSY: i32 = -25204;
 const CLICKS: u32 = 1;
@@ -87,6 +94,48 @@ unsafe extern "C" {
     fn CGEventSetFlags(event: *const CFType, flags: u64);
     fn CGEventSetIntegerValueField(event: *const CFType, field: u32, value: i64);
     fn CGEventPost(tap: u32, event: *const CFType);
+    fn CGEventSetLocation(event: *const CFType, at: CGPoint);
+    fn CGEventCreateScrollWheelEvent2(
+        source: *const c_void,
+        unit: u32,
+        wheels: u32,
+        one: i32,
+        two: i32,
+        three: i32,
+    ) -> *mut CFType;
+    fn CGEventSourceSecondsSinceLastEventType(source: i32, kind: u32) -> f64;
+    fn CGEventSourceKeyState(source: i32, key: u16) -> bool;
+    fn CGPreflightScreenCaptureAccess() -> bool;
+    fn CGRequestScreenCaptureAccess() -> bool;
+    fn AXUIElementCreateSystemWide() -> *mut CFType;
+    fn AXUIElementCopyElementAtPosition(
+        root: *const CFType,
+        x: f32,
+        y: f32,
+        found: *mut *mut CFType,
+    ) -> i32;
+    fn AXUIElementGetPid(element: *const CFType, pid: *mut i32) -> i32;
+}
+
+#[link(name = "Carbon", kind = "framework")]
+unsafe extern "C" {
+    static kTISPropertyUnicodeKeyLayoutData: *const CFString;
+    fn TISCopyCurrentASCIICapableKeyboardLayoutInputSource() -> *mut CFType;
+    fn TISGetInputSourceProperty(source: *const CFType, key: *const CFString) -> *const CFData;
+    fn LMGetKbdType() -> u8;
+    fn IsSecureEventInputEnabled() -> bool;
+    fn UCKeyTranslate(
+        layout: *const c_void,
+        code: u16,
+        action: u16,
+        held: u32,
+        keyboard: u32,
+        options: u32,
+        dead: *mut u32,
+        most: usize,
+        length: *mut usize,
+        text: *mut u16,
+    ) -> i32;
 }
 
 pub fn media_key(action: &str) -> bool {
@@ -140,6 +189,24 @@ struct Place {
     y: f64,
     wide: f64,
     high: f64,
+}
+
+impl Place {
+    fn share(self, inner: Place) -> Option<[i32; 4]> {
+        let part = |value: f64, whole: f64| (value / whole * 1000.0).round() as i32;
+        (self.wide > 0.0 && self.high > 0.0 && inner.wide > 0.0 && inner.high > 0.0).then(|| {
+            [
+                part(inner.x - self.x, self.wide),
+                part(inner.y - self.y, self.high),
+                part(inner.wide, self.wide),
+                part(inner.high, self.high),
+            ]
+        })
+    }
+
+    fn at(self, x: f64, y: f64) -> CGPoint {
+        CGPoint { x: self.x + self.wide * x / 1000.0, y: self.y + self.high * y / 1000.0 }
+    }
 }
 
 #[derive(Default)]
@@ -514,6 +581,7 @@ fn window(app: &Node) -> Option<Node> {
 struct Reader {
     items: Vec<(bool, Value, Seen)>,
     frame: Option<Place>,
+    whole: Option<Place>,
     browser: bool,
     page: usize,
     visited: usize,
@@ -559,6 +627,7 @@ impl Reader {
                 "tap": kind != "text",
                 "edit": kind == "field",
                 "tag": facts.tag,
+                "place": facts.place.zip(self.whole).and_then(|(place, whole)| whole.share(place)),
             }),
             Seen { node: node.clone(), label, edit, secret },
         ));
@@ -657,10 +726,12 @@ fn read(patient: bool) -> Result<Value, String> {
     let started = Instant::now();
     loop {
         let mut reader = Reader { browser, started: Some(Instant::now()), ..Reader::default() };
+        let front = window(&app);
+        reader.whole = front.as_ref().and_then(Node::place);
         let bar = reader.menus(&app);
         if reader.items.is_empty() {
-            if let Some(window) = window(&app) {
-                reader.frame = window.place();
+            if let Some(window) = front {
+                reader.frame = reader.whole;
                 reader.walk(&window, false, false, 0);
             }
             if patient && !reader.enough() && started.elapsed() < READING {
@@ -691,11 +762,15 @@ fn post(event: *mut CFType, flags: u64) {
             CGEventSetFlags(raw, flags);
             CGEventPost(0, raw);
         }
+        moved(false);
         std::thread::sleep(Duration::from_millis(12));
     }
 }
 
 fn key(code: u16, flags: u64) {
+    if code == ESCAPE {
+        moved(true);
+    }
     for down in [true, false] {
         post(
             unsafe { CGEventCreateKeyboardEvent(null(), code, down) },
@@ -726,24 +801,116 @@ pub fn insert(text: &str) -> bool {
     allowed
 }
 
-fn click(place: Place, how: &str) {
-    let at = CGPoint {
-        x: place.x + place.wide / 2.0,
-        y: place.y + place.high / 2.0,
-    };
-    let mouse = |kind: u32, button: u32, count: i64| {
-        let event = unsafe { CGEventCreateMouseEvent(null(), kind, at, button) };
-        if !event.is_null() {
-            unsafe { CGEventSetIntegerValueField(event, CLICKS, count) };
-        }
-        post(event, 0);
-    };
-    mouse(5, 0, 0);
+fn mouse(kind: u32, at: CGPoint, button: u32, count: i64) {
+    let event = unsafe { CGEventCreateMouseEvent(null(), kind, at, button) };
+    if !event.is_null() {
+        unsafe { CGEventSetIntegerValueField(event, CLICKS, count) };
+    }
+    post(event, 0);
+}
+
+fn click_at(at: CGPoint, how: &str) {
+    mouse(5, at, 0, 0);
     let (down, up, button) = if how == "menu" { (3, 4, 1) } else { (1, 2, 0) };
     for count in 1..=if how == "double" { 2 } else { 1 } {
-        mouse(down, button, count);
-        mouse(up, button, count);
+        mouse(down, at, button, count);
+        mouse(up, at, button, count);
     }
+}
+
+fn click(place: Place, how: &str) {
+    click_at(place.at(500.0, 500.0), how);
+}
+
+fn wheel(at: CGPoint, across: f64, down: f64) {
+    const PARTS: i32 = 8;
+    mouse(5, at, 0, 0);
+    let part = |whole: f64| -(whole / f64::from(PARTS)).round() as i32;
+    for _ in 0..PARTS {
+        let event = unsafe { CGEventCreateScrollWheelEvent2(null(), 0, 2, part(down), part(across), 0) };
+        if !event.is_null() {
+            unsafe { CGEventSetLocation(event, at) };
+        }
+        post(event, 0);
+    }
+}
+
+fn drag(from: CGPoint, to: CGPoint) {
+    const PARTS: i32 = 24;
+    mouse(5, from, 0, 0);
+    mouse(1, from, 0, 1);
+    std::thread::sleep(HOLD / 3);
+    for part in 1..=PARTS {
+        let share = f64::from(part) / f64::from(PARTS);
+        let at = CGPoint { x: from.x + (to.x - from.x) * share, y: from.y + (to.y - from.y) * share };
+        mouse(6, at, 0, 1);
+    }
+    std::thread::sleep(HOLD / 3);
+    mouse(2, to, 0, 1);
+}
+
+fn typed(letter: char) -> Option<(u16, u64)> {
+    let wanted = letter.to_string();
+    on_main(move |_| {
+        let source = owned(unsafe { TISCopyCurrentASCIICapableKeyboardLayoutInputSource() })?;
+        let raw = CFRetained::as_ptr(&source).as_ptr();
+        let layout = unsafe { TISGetInputSourceProperty(raw, kTISPropertyUnicodeKeyLayoutData).as_ref() }?;
+        let (layout, keyboard) = (layout.byte_ptr(), u32::from(unsafe { LMGetKbdType() }));
+        let written = |code: u16, held: u32| {
+            let (mut dead, mut length, mut text) = (0u32, 0usize, [0u16; 4]);
+            let outcome = unsafe {
+                UCKeyTranslate(
+                    layout.cast(), code, 3, held, keyboard, 1, &mut dead, text.len(), &mut length, text.as_mut_ptr(),
+                )
+            };
+            (outcome == 0).then(|| String::from_utf16_lossy(&text[..length.min(text.len())]))
+        };
+        [(0, 0), (2, SHIFT)].into_iter().find_map(|(held, flags)| {
+            (0..64u16).find(|code| written(*code, held).as_ref() == Some(&wanted)).map(|code| (code, flags))
+        })
+    })
+    .flatten()
+}
+
+fn combination(name: &str, held: &[Value]) -> Result<(), String> {
+    const NAMED: &[(&str, u16)] = &[
+        ("enter", 36), ("tab", 48), ("space", 49), ("delete", 51), ("escape", ESCAPE), ("left", 123), ("right", 124),
+        ("down", 125), ("up", 126), ("page_up", 116), ("page_down", 121), ("home", 115), ("end", 119), ("f1", 122),
+        ("f2", 120), ("f3", 99), ("f4", 118), ("f5", 96), ("f6", 97), ("f7", 98), ("f8", 100), ("f9", 101),
+        ("f10", 109), ("f11", 103), ("f12", 111),
+    ];
+    let flags = held.iter().filter_map(Value::as_str).fold(0, |flags, part| {
+        flags
+            | match part {
+                "cmd" => COMMAND,
+                "ctrl" => CONTROL,
+                "alt" => OPTION,
+                "shift" => SHIFT,
+                _ => 0,
+            }
+    });
+    if let Some((_, code)) = NAMED.iter().find(|(known, _)| *known == name) {
+        key(*code, flags);
+        return Ok(());
+    }
+    let letter = name.chars().next().ok_or("That key is not supported")?;
+    if flags & !SHIFT == 0 {
+        let upper = flags == SHIFT;
+        write(&if upper { letter.to_uppercase().to_string() } else { letter.to_string() });
+        return Ok(());
+    }
+    let (code, more) = typed(letter).ok_or("That key is not on this keyboard")?;
+    key(code, flags | more);
+    Ok(())
+}
+
+pub fn idle() -> Duration {
+    let seconds = unsafe { CGEventSourceSecondsSinceLastEventType(HARDWARE, ANY_INPUT) };
+    Duration::try_from_secs_f64(seconds).unwrap_or(Duration::MAX)
+}
+
+pub fn escape_down() -> bool {
+    unsafe { CGEventSourceKeyState(HARDWARE, ESCAPE) }
 }
 
 fn chosen(item: usize) -> Result<Seen, String> {
@@ -898,24 +1065,105 @@ fn largest(node: &Node, depth: usize, best: &mut Option<(f64, Node)>) {
     }
 }
 
+fn frame(now: &Front) -> Result<Place, String> {
+    owned(unsafe { AXUIElementCreateApplication(now.pid) })
+        .map(Node)
+        .and_then(|app| window(&app)?.place())
+        .filter(|place| place.wide > 0.0 && place.high > 0.0)
+        .ok_or_else(|| format!("{} has no open window", now.name))
+}
+
+fn belongs(now: &Front, at: CGPoint) -> Result<CGPoint, String> {
+    let mut found = null_mut();
+    let hit = owned(unsafe { AXUIElementCreateSystemWide() }).and_then(|root| {
+        let raw = CFRetained::as_ptr(&root).as_ptr();
+        let outcome = unsafe { AXUIElementCopyElementAtPosition(raw, at.x as f32, at.y as f32, &mut found) };
+        owned(found).filter(|_| outcome == 0)
+    });
+    let mut pid = now.pid;
+    if let Some(hit) = hit {
+        unsafe { AXUIElementGetPid(CFRetained::as_ptr(&hit).as_ptr(), &mut pid) };
+    }
+    if pid == now.pid { Ok(at) } else { Err("Something else covers that place".into()) }
+}
+
+pub fn real(id: &str, [x, y, wide, high]: [f64; 4]) -> Result<(f64, f64, f64, f64), String> {
+    let whole = frame(&ensure(id)?)?;
+    let at = whole.at(x, y);
+    Ok((at.x, at.y, whole.wide * wide / 1000.0, whole.high * high / 1000.0))
+}
+
+pub fn picture(id: &str, path: &str) -> Result<(), String> {
+    let whole = frame(&ensure(id)?)?;
+    if !unsafe { CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess() } {
+        return Err("Orryn may not take pictures of the screen yet. Switch it on in System Settings, Privacy & Security, Screen Recording".into());
+    }
+    let area = format!("{},{},{},{}", whole.x, whole.y, whole.wide, whole.high);
+    let taken = std::process::Command::new("/usr/sbin/screencapture")
+        .args(["-x", "-R", &area, "-t", "png", path])
+        .status()
+        .is_ok_and(|status| status.success());
+    if taken { Ok(()) } else { Err("The picture could not be taken".into()) }
+}
+
+fn into_focus(now: &Front, text: &str) -> Result<(), String> {
+    let focused = owned(unsafe { AXUIElementCreateApplication(now.pid) })
+        .and_then(|app| Node(app).get("AXFocusedUIElement").map(Node))
+        .ok_or("No field is in use. Tap one first")?;
+    let facts = focused.facts();
+    if facts.secret() || unsafe { IsSecureEventInputEnabled() } {
+        return Err("Orryn does not type into password fields".into());
+    }
+    if pressed(&facts.role) {
+        return Err("No field is in use. Tap one first".into());
+    }
+    write(text);
+    Ok(())
+}
+
+pub fn act(id: &str, act: &Value) -> Result<Value, String> {
+    let now = if id.is_empty() { front() } else { ensure(id)? };
+    if now.pid == std::process::id() as i32 {
+        return Err("Open an app first".into());
+    }
+    let word = |key: &str| act[key].as_str().unwrap_or_default();
+    let spot = |x: &str, y: &str| {
+        let number = |key: &str| act[key].as_f64().unwrap_or(500.0);
+        belongs(&now, frame(&now)?.at(number(x), number(y)))
+    };
+    let opposite = |way: &str| match way {
+        "up" => (0.0, 1.0),
+        "down" => (0.0, -1.0),
+        "left" => (1.0, 0.0),
+        _ => (-1.0, 0.0),
+    };
+    let roll = |(across, down): (f64, f64)| {
+        let room = frame(&now)?;
+        wheel(spot("x", "y")?, across * room.wide * 0.6, down * room.high * 0.6);
+        Ok::<(), String>(())
+    };
+    match word("op") {
+        "look" => return read(true),
+        "touch" => click_at(spot("x", "y")?, word("how")),
+        "key" => combination(word("key"), act["mods"].as_array().map_or(&[], Vec::as_slice))?,
+        "write" => into_focus(&now, word("text"))?,
+        "go" if word("to") == "back" => combination("[", &[json!("cmd")])?,
+        "scroll" => {
+            let (across, down) = opposite(word("way"));
+            roll((-across, -down))?;
+        }
+        "swipe" => roll(opposite(word("way")))?,
+        "drag" => drag(spot("x", "y")?, spot("to_x", "to_y")?),
+        "zoom" => combination(if act["closer"] == true { "=" } else { "-" }, &[json!("cmd")])?,
+        _ => return Err("That step is not supported here".into()),
+    }
+    after()
+}
+
 pub fn press(id: &str, name: &str) -> Result<Value, String> {
     let now = ensure(id)?;
     match name {
         "enter" => key(36, 0),
-        "back" | "escape" => key(53, 0),
-        "tab" => key(48, 0),
-        "space" => key(49, 0),
-        "left" => key(123, 0),
-        "right" => key(124, 0),
-        "down" => key(125, 0),
-        "up" => key(126, 0),
-        "copy" => key(8, COMMAND),
-        "paste" => key(9, COMMAND),
-        "select_all" => key(0, COMMAND),
-        "undo" => key(6, COMMAND),
-        "find" => key(3, COMMAND),
-        "new" => key(45, COMMAND),
-        "save" => key(1, COMMAND),
         "scroll_down" | "scroll_up" => {
             let down = name == "scroll_down";
             let app = owned(unsafe { AXUIElementCreateApplication(now.pid) }).map(Node);

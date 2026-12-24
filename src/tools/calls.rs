@@ -3,11 +3,19 @@ use serde_json::Value;
 use crate::controls::Setting;
 use crate::notify::{Design, Link};
 
+use crate::screen::steps;
+
 use super::registry::{COMPUTER_FACTS, FACTS, PHONE_FACTS, TOOLS, fact, tool_parameters_schema};
-use super::{DevicePerm, ToolCall, parse_event_draft};
+use super::{DevicePerm, ToolCall, added, parse_event_draft};
 
 pub type Read = (crate::llm::ToolCallRecord, Result<ToolCall, String>);
 
+const ON_SCREEN: &[&str] = &[
+    "tap", "click", "double_tap", "double_click", "long_press", "right_click", "type", "type_text", "input_text",
+    "press", "press_key", "key", "scroll", "scroll_down", "scroll_up", "swipe", "drag", "zoom", "look", "back",
+    "go_back", "home", "go_home", "wait", "point",
+];
+const LONGEST_JOB: usize = 3_000;
 const OPEN: &str = "<tool_call>";
 const CLOSE: &str = "</tool_call>";
 const MARKS: &[(&str, &str)] = &[
@@ -44,15 +52,21 @@ fn written_call(text: &str) -> Option<usize> {
             .trim_start()
             .strip_prefix('"')?;
         let (name, _) = value.split_once('"')?;
-        TOOLS
-            .iter()
-            .any(|spec| spec.name == name && super::offered_here(name))
-            .then_some(())
+        known(name).then_some(())
     };
     text.match_indices('{').map(|(at, _)| at).find(|&at| {
         let line = text[..at].rsplit('\n').next().unwrap_or_default();
         line.trim().is_empty() && names_a_tool(&text[at..]).is_some()
     })
+}
+
+fn known(name: &str) -> bool {
+    TOOLS.iter().any(|spec| spec.name == name && super::offered_here(name)) || added::knows(name)
+}
+
+fn every_name() -> Vec<String> {
+    let own = TOOLS.iter().filter(|spec| super::offered_here(spec.name)).map(|spec| spec.name.to_string());
+    own.chain(added::names()).collect()
 }
 
 fn first_json(text: &str) -> Option<Value> {
@@ -62,7 +76,7 @@ fn first_json(text: &str) -> Option<Value> {
         .ok()
 }
 
-fn loose_json(text: &str) -> Option<Value> {
+pub(super) fn loose_json(text: &str) -> Option<Value> {
     let text = &text[text.find(['{', '['])?..];
     let mut out = String::with_capacity(text.len() + 8);
     let mut open = Vec::new();
@@ -200,7 +214,7 @@ fn python_calls(text: &str) -> Vec<Value> {
             .unwrap_or_default();
         let mut args = serde_json::Map::new();
         let mut pieces = Vec::new();
-        let (mut quote, mut escaped, mut piece) = (None, false, String::new());
+        let (mut quote, mut escaped, mut deep, mut piece) = (None, false, 0usize, String::new());
         let mut end = inner.len();
         for (at, c) in inner.char_indices() {
             match quote {
@@ -217,14 +231,21 @@ fn python_calls(text: &str) -> Vec<Value> {
                     quote = Some(c);
                     piece.push('\u{1}');
                 }
-                None if c == ',' || c == ')' => {
+                None if deep == 0 && (c == ',' || c == ')') => {
                     pieces.push(std::mem::take(&mut piece));
                     if c == ')' {
                         end = at + 1;
                         break;
                     }
                 }
-                _ => piece.push(c),
+                _ => {
+                    match (quote, c) {
+                        (None, '[' | '{' | '(') => deep += 1,
+                        (None, ']' | '}' | ')') => deep = deep.saturating_sub(1),
+                        _ => {}
+                    }
+                    piece.push(c);
+                }
             }
         }
         for piece in pieces {
@@ -232,6 +253,7 @@ fn python_calls(text: &str) -> Vec<Value> {
                 let value = value.trim();
                 let found = match value.strip_prefix('\u{1}') {
                     Some(text) => Value::String(text.trim_end_matches('\u{1}').to_string()),
+                    None if value.starts_with("[\u{1}") => value.split('\u{1}').skip(1).step_by(2).collect(),
                     None => scalar(value),
                 };
                 args.insert(key.trim().to_string(), found);
@@ -301,12 +323,19 @@ pub fn extract_llm_tool_calls(text: &str) -> Vec<Read> {
             }
         }
         if calls.len() == before
-            && let Some(spec) = TOOLS.iter().find(|spec| btrim.contains(spec.name))
+            && let Some((steps, _)) = steps_so_far(&format!("{btrim}]")).filter(|(steps, _)| !steps.is_empty())
+        {
+            seq += 1;
+            let call = serde_json::json!({ "name": "control", "arguments": { "steps": steps } });
+            calls.extend(parse_tool_value(&call, seq));
+        }
+        if calls.len() == before
+            && let Some(name) = every_name().into_iter().find(|name| btrim.contains(name.as_str()))
         {
             seq += 1;
             let record = crate::llm::ToolCallRecord {
                 id: format!("call_{seq}"),
-                name: spec.name.to_string(),
+                name,
                 arguments: serde_json::json!({}),
             };
             calls.push((record, Err(unread_call(btrim))));
@@ -379,12 +408,7 @@ pub fn extract_llm_tool_calls(text: &str) -> Vec<Read> {
         let trimmed = trimmed.trim_end_matches("```").trim();
         if trimmed.starts_with('{') && trimmed.ends_with('}') {
             push_tool_json(trimmed, &mut seq, &mut calls);
-        } else if TOOLS.iter().any(|spec| {
-            trimmed
-                .trim_start_matches('[')
-                .strip_prefix(spec.name)
-                .is_some_and(|after| after.starts_with('('))
-        }) {
+        } else if trimmed.trim_start_matches('[').split_once('(').is_some_and(|(name, _)| known(name)) {
             for call in python_calls(trimmed) {
                 seq += 1;
                 calls.extend(parse_tool_value(&call, seq));
@@ -403,6 +427,24 @@ pub fn extract_llm_tool_calls(text: &str) -> Vec<Read> {
     }
 
     calls
+}
+
+pub fn steps_so_far(text: &str) -> Option<(Vec<String>, bool)> {
+    let plain = QUOTES[..2].iter().fold(canonical(text), |text, quote| text.replace(quote, "\""));
+    if !contains_tool_start(&plain) {
+        return None;
+    }
+    let (before, after) = plain.split_once("control")?;
+    if ["</tool_call>", "</function>", "}", ")"].iter().any(|end| before.contains(end)) {
+        return None;
+    }
+    let after = &after[after.find("steps")? + "steps".len()..];
+    let list = after.find('[')?;
+    let between = |c: char| c.is_whitespace() || "\":=>".contains(c);
+    if after.contains("control") || !after[..list].chars().all(between) {
+        return None;
+    }
+    Some(steps::complete(&after[list + 1..]))
 }
 
 fn parse_xml_function_call(raw: &str, seq: usize) -> Option<Read> {
@@ -526,12 +568,22 @@ fn parse_tool_value(val: &Value, seq: usize) -> Option<Read> {
     let given = ["arguments", "args", "parameters"]
         .iter()
         .find_map(|key| inner.get(key));
-    let args = fitted(&name, given, inner);
     let call_id = val
         .get("id")
         .and_then(|v| v.as_str())
         .map(ToString::to_string)
         .unwrap_or_else(|| format!("call_{seq}"));
+    let service = |read: Result<ToolCall, String>| {
+        let arguments = match &read {
+            Ok(ToolCall::Service(one)) if name != added::USE => one.arguments.clone(),
+            _ => fitted_to(None, given, inner),
+        };
+        Some((crate::llm::ToolCallRecord { id: call_id.clone(), name: raw_name.to_string(), arguments }, read))
+    };
+    if let Some(read) = added::read(&name, given, inner) {
+        return service(read);
+    }
+    let args = fitted(&name, given, inner);
 
     let arg_str = |k: &str| -> String {
         match args.get(k) {
@@ -652,19 +704,11 @@ fn parse_tool_value(val: &Value, seq: usize) -> Option<Read> {
                 }
             })
         }
-        "tap" | "click" => Some(ToolCall::Tap {
-            item: arg_i64("item", 0).max(0) as usize,
-            how: crate::screen::Press::named(&arg_str("how")),
-        }),
-        "type_text" => Some(ToolCall::TypeText {
-            item: arg_i64("item", 0).max(0) as usize,
-            text: match args.get("text") {
-                Some(Value::String(text)) => text.clone(),
-                Some(Value::Null) | None => String::new(),
-                Some(other) => other.to_string(),
-            },
-            enter: arg_yes("enter"),
-        }),
+        "control" => {
+            let given = ["steps", "step", "actions", "action"].iter().find_map(|key| args.get(*key));
+            let (steps, problem) = steps::read_all(given.unwrap_or(&Value::Null));
+            Some(ToolCall::Control { steps, problem })
+        }
         "browser" if crate::browse::READY => {
             let action = arg_str("action").to_ascii_lowercase();
             crate::browse::ACTIONS
@@ -678,9 +722,12 @@ fn parse_tool_value(val: &Value, seq: usize) -> Option<Read> {
                     seconds: arg_i64("seconds", 8).max(1) as u64,
                 })
         }
-        "press_key" => Some(ToolCall::PressKey {
-            key: arg_str("key").to_ascii_lowercase(),
-        }),
+        verb if ON_SCREEN.contains(&verb) => {
+            let mut step = args.clone();
+            step["action"] = verb.into();
+            let (steps, problem) = steps::read_all(&step);
+            Some(ToolCall::Control { steps, problem })
+        }
         "plan" | "update_plan" | "todo" | "todo_write" => Some(ToolCall::Plan {
             steps: args
                 .get("steps")
@@ -696,6 +743,13 @@ fn parse_tool_value(val: &Value, seq: usize) -> Option<Read> {
                 .collect(),
             done: arg_i64("done", 0).max(0) as usize,
         }),
+        "ask_helper" | "delegate" | "subagent" | "sub_agent" | "run_agent" | "spawn_agent" | "task" => {
+            let job = ["job", "task", "prompt", "question", "query", "description"]
+                .iter()
+                .map(|key| arg_str(key))
+                .find(|job| !job.is_empty());
+            job.map(|job| ToolCall::AskHelper { job: job.chars().take(LONGEST_JOB).collect() })
+        }
         "write_file" => {
             let path = arg_str("path");
             let text = args.get("text").and_then(Value::as_str).unwrap_or_default();
@@ -762,6 +816,7 @@ fn parse_tool_value(val: &Value, seq: usize) -> Option<Read> {
     };
     let tc = match tc {
         Some(call) => Ok(call),
+        None if !known(&name) && let Some(read) = added::near(&name, given, inner) => return service(read),
         None => match nearest(&name) {
             Some(meant) => {
                 let mut call = inner.clone();
@@ -797,7 +852,10 @@ fn properties(name: &str) -> Option<(Value, Vec<String>)> {
 }
 
 fn fitted(name: &str, given: Option<&Value>, whole: &Value) -> Value {
-    let shape = properties(name);
+    fitted_to(properties(name), given, whole)
+}
+
+pub(super) fn fitted_to(shape: Option<(Value, Vec<String>)>, given: Option<&Value>, whole: &Value) -> Value {
     let only = shape
         .as_ref()
         .and_then(|(_, required)| <&[String; 1]>::try_from(&required[..]).ok())
@@ -806,12 +864,14 @@ fn fitted(name: &str, given: Option<&Value>, whole: &Value) -> Value {
         Some(Value::Object(args)) => args.clone(),
         Some(Value::String(text)) => match loose_json(text) {
             Some(Value::Object(args)) => args,
+            Some(list @ Value::Array(_)) => only.iter().map(|key| (key.clone(), list.clone())).collect(),
             _ => only
                 .iter()
                 .filter(|_| !text.trim().is_empty())
                 .map(|key| (key.clone(), Value::from(text.trim())))
                 .collect(),
         },
+        Some(list @ Value::Array(_)) => only.iter().map(|key| (key.clone(), list.clone())).collect(),
         Some(_) => serde_json::Map::new(),
         None => whole
             .as_object()
@@ -915,12 +975,8 @@ fn only_opens(task: &str, app: &str) -> bool {
 }
 
 pub fn unread_call(text: &str) -> String {
-    let names: Vec<&str> = TOOLS
-        .iter()
-        .filter(|spec| super::offered_here(spec.name))
-        .map(|spec| spec.name)
-        .collect();
-    let known = names.iter().find(|name| text.contains(*name));
+    let names = every_name();
+    let known = names.iter().find(|name| text.contains(name.as_str()));
     match known {
         Some(name) => format!(
             "Nothing was done, because that {name} call was incomplete or not written correctly. Send it again with every required value."
@@ -945,7 +1001,9 @@ pub fn call_over(text: &str) -> bool {
     if text.len() - text.trim_end().len() > BLANK {
         return true;
     }
-    if text.len() > LONGEST && !LONG.iter().any(|name| text.contains(name)) {
+    if text.len() > LONGEST && !LONG.iter().any(|name| text.contains(name))
+        && !added::names().iter().any(|name| text.contains(name.as_str()))
+    {
         return true;
     }
     if let Some(call) = bare_call(text).or_else(|| written_call(text).map(|at| &text[at..])) {
@@ -1137,8 +1195,8 @@ mod tests {
             extract_llm_tool_calls(&text).remove(0).1
         };
         assert!(matches!(
-            read("press_key", "{\"key\":\"scroll_down\"}"),
-            Ok(ToolCall::PressKey { key }) if key == "scroll_down"
+            read("control", "{\"steps\":[\"scroll down\"]}"),
+            Ok(ToolCall::Control { steps, .. }) if steps[0].to_string() == "scroll down"
         ));
         if crate::browse::READY {
             assert!(matches!(

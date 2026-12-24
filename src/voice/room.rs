@@ -124,8 +124,6 @@ struct Talk {
     state: SharedState,
     chat: Chat,
     voice: Voice,
-    start: Instant,
-    stage: Option<Stage>,
 }
 
 impl Talk {
@@ -140,10 +138,6 @@ impl Talk {
         };
         desk.drive();
         let look = desk.sight().look();
-        if self.stage != Some(look.stage) {
-            self.stage = Some(look.stage);
-            eprintln!("{:6.2} {:?} {:?}", self.start.elapsed().as_secs_f32(), look.stage, self.voice.saying());
-        }
         std::thread::sleep(Duration::from_millis(20));
         look.stage
     }
@@ -166,8 +160,7 @@ impl Talk {
         }
     }
 
-    fn say(&mut self, text: &str, sound: &[f32]) {
-        eprintln!("{:6.2} -- {text}", self.start.elapsed().as_secs_f32());
+    fn say(&mut self, sound: &[f32]) {
         if let Some(room) = ROOM.lock().as_mut() {
             room.person.extend(sound);
         }
@@ -202,12 +195,12 @@ fn talk_through(leak: f32) {
     let state: SharedState = Arc::new(RwLock::new(OrrynState::ephemeral()));
     let _model = scripted::install(&state, &replies);
     let chat = Chat::restore(&state);
-    let mut talk = Talk { state, chat, voice: Voice::default(), start: Instant::now(), stage: None };
+    let mut talk = Talk { state, chat, voice: Voice::default() };
     talk.voice.open = true;
     talk.voice.listen(Mode::Talk, &(Arc::new(|| {}) as crate::agent::Wake));
     talk.wait(4000);
     for (at, sound) in sounds.iter().enumerate() {
-        talk.say(asks[at], sound);
+        talk.say(sound);
         talk.until("the question", 20, |talk, _| talk.asked().len() > at);
         talk.until("the answer", 20, |_, stage| stage == Stage::Speaking);
         if at == 1 && !drowned {
@@ -218,7 +211,6 @@ fn talk_through(leak: f32) {
         }
     }
     let asked = talk.asked();
-    eprintln!("{asked:#?}");
     assert_eq!(asked.len(), turns.len(), "leak {leak}: {asked:?}");
     talk.voice.let_go();
     *ROOM.lock() = None;

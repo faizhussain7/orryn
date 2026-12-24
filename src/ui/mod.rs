@@ -3,6 +3,7 @@ mod cards;
 mod chat;
 mod chats;
 mod compare;
+mod composer;
 mod desktop;
 mod home;
 mod icons;
@@ -147,6 +148,7 @@ pub struct App {
     pub recall: crate::meaning::Recall,
     pub tab: Tab,
     pub composer: TextEdit,
+    pub extras: composer::Extras,
     pub compare: crate::compare::Compare,
     pub versus: TextEdit,
     pub search: TextEdit,
@@ -195,6 +197,8 @@ pub struct App {
     pub coffee: u32,
     pub draft: Option<settings::Draft>,
     pub safe: settings::Safe,
+    pub services: settings::Services,
+    pub shelf: settings::Shelf,
     #[cfg(target_os = "android")]
     pub standing: crate::platform::assist::Standing,
     #[cfg(target_os = "android")]
@@ -232,6 +236,7 @@ impl App {
             recall: Default::default(),
             tab: Tab::Chat,
             composer: TextEdit::new(""),
+            extras: composer::Extras::default(),
             compare: Default::default(),
             versus: TextEdit::new(""),
             search: TextEdit::new(""),
@@ -280,6 +285,8 @@ impl App {
             coffee: crate::support::AMOUNTS[1],
             draft: None,
             safe: Default::default(),
+            services: Default::default(),
+            shelf: Default::default(),
             #[cfg(target_os = "android")]
             standing: Default::default(),
             #[cfg(target_os = "android")]
@@ -309,6 +316,7 @@ impl App {
             crate::update::tidy();
             crate::agent::prepare(&app.state);
             crate::browse::listen(app.wake());
+            crate::mcp::listen(app.wake());
         }
         app
     }
@@ -412,6 +420,7 @@ impl App {
         self.unfolded = None;
         self.turned = 0.0;
         self.sheet = None;
+        self.extras.open = false;
         tx.blur();
         match tab {
             Tab::Models => {
@@ -624,6 +633,7 @@ impl App {
         }
         let prompt = self.composer.text.clone();
         self.composer.clear();
+        self.extras = composer::Extras::default();
         if MOBILE {
             tx.blur();
         }
@@ -1007,6 +1017,7 @@ impl App {
         changed |= self.suggest.changed();
         changed |= self.compare.changed();
         changed |= self.update.changed();
+        changed |= crate::mcp::changed() | self.services.found.changed() | self.shelf.found.changed();
 
         self.save_frame(tx);
         if let Some(until) = self.splash {
@@ -1096,6 +1107,7 @@ impl App {
                     || self.menu.take().is_some()
                     || self.chat_menu.take().is_some()
                     || self.sheet.take().is_some()
+                    || self.tab == Tab::Chat && self.leave_extras()
                 {
                     true
                 } else if self.close_compare() || self.tab == Tab::Settings && self.close_setting() {

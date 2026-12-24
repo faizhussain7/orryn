@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -22,7 +23,14 @@ struct Live {
     started: i64,
 }
 
+struct Wait {
+    title: String,
+    stop: Arc<AtomicBool>,
+    started: i64,
+}
+
 static LIVE: Mutex<Vec<Live>> = Mutex::new(Vec::new());
+static WAITS: Mutex<Vec<Wait>> = Mutex::new(Vec::new());
 static WATCHED: AtomicBool = AtomicBool::new(false);
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -61,6 +69,16 @@ pub fn hold(session: &str, reply: u64, prompt: &str, turn: &Turn) -> Held {
         turn: turn.clone(),
         started: chrono::Utc::now().timestamp_millis(),
     });
+    follow();
+    Held {
+        session: session.to_string(),
+        reply,
+        title,
+        turn: turn.clone(),
+    }
+}
+
+fn follow() {
     #[cfg(target_os = "android")]
     crate::platform::replies::start();
     if !WATCHED.swap(true, Ordering::AcqRel) {
@@ -71,11 +89,27 @@ pub fn hold(session: &str, reply: u64, prompt: &str, turn: &Turn) -> Held {
             WATCHED.store(false, Ordering::Release);
         }
     }
-    Held {
-        session: session.to_string(),
-        reply,
-        title,
-        turn: turn.clone(),
+}
+
+pub struct Stay(Arc<AtomicBool>);
+
+pub fn stay(title: &str, stop: &Arc<AtomicBool>) -> Stay {
+    if cfg!(target_os = "android") {
+        let started = chrono::Utc::now().timestamp_millis();
+        WAITS.lock().push(Wait { title: title.to_string(), stop: stop.clone(), started });
+        follow();
+    }
+    Stay(stop.clone())
+}
+
+impl Drop for Stay {
+    fn drop(&mut self) {
+        let mut waits = WAITS.lock();
+        let before = waits.len();
+        waits.retain(|wait| !Arc::ptr_eq(&wait.stop, &self.0));
+        if waits.len() < before && waits.is_empty() && LIVE.lock().is_empty() {
+            crate::notify::finished("", "", "");
+        }
     }
 }
 
@@ -87,10 +121,13 @@ pub fn find(session: &str) -> Option<(u64, Turn)> {
         .map(|live| (live.reply, live.turn.clone()))
 }
 
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", target_os = "macos", target_os = "windows"))]
 pub fn stop_all() {
     for live in LIVE.lock().iter() {
         live.turn.cancel();
+    }
+    for wait in WAITS.lock().iter() {
+        wait.stop.store(true, Ordering::Relaxed);
     }
 }
 
@@ -270,19 +307,31 @@ fn view(live: &Live) -> View {
     }
 }
 
+fn waiting(wait: &Wait) -> View {
+    View {
+        title: wait.title.clone(),
+        status: "Finish in your browser".into(),
+        chip: "Sign in",
+        started: wait.started,
+        ..View::default()
+    }
+}
+
 fn watch() {
     let mut last = View::default();
     let mut sent = Instant::now();
     loop {
         std::thread::sleep(BEAT);
         let now = {
+            let waits = WAITS.lock();
             let live = LIVE.lock();
             let shown = live
                 .iter()
                 .rev()
                 .find(|live| live.turn.snapshot().ask.is_some())
                 .or_else(|| live.last())
-                .map(view);
+                .map(view)
+                .or_else(|| waits.last().map(waiting));
             if shown.is_none() {
                 WATCHED.store(false, Ordering::Release);
             }
@@ -303,12 +352,13 @@ fn watch() {
 
 impl Drop for Held {
     fn drop(&mut self) {
+        let waits = WAITS.lock();
         let mut live = LIVE.lock();
         live.retain(|live| live.session != self.session || live.reply != self.reply);
-        if !live.is_empty() {
+        if !live.is_empty() || !waits.is_empty() {
             return;
         }
-        drop(live);
+        drop((waits, live));
         if self.turn.cancelled() {
             return crate::notify::finished("", "", "");
         }

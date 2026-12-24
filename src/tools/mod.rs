@@ -10,8 +10,10 @@ use crate::controls::Setting;
 use crate::device::human_bytes;
 use crate::genui::{MetricItem, NativeAction, ProgressItem, UiBlock};
 use crate::notify::Design;
+use crate::screen::steps::Step;
 use crate::state::SharedState;
 
+pub mod added;
 mod calls;
 pub mod rating;
 #[cfg(test)]
@@ -19,17 +21,25 @@ mod regression;
 mod registry;
 
 pub use calls::{
-    call_over, contains_tool_start, extract_llm_tool_calls, strip_tool_blocks, unread_call,
-    without_calls,
+    call_over, contains_tool_start, extract_llm_tool_calls, steps_so_far, strip_tool_blocks,
+    unread_call, without_calls,
 };
 use registry::{ON_PHONE, ONLINE, TOOLS, offered_here, works_here};
-pub use registry::{about_device, example, guide, openai_tool_schemas, page_guide};
+pub use registry::{about_device, example, guide, control_guide, helper_schemas, openai_tool_schemas, page_guide};
+
+pub fn nothing_done(why: &str) -> ToolOutput {
+    let why = if why.is_empty() { "No step was given." } else { why };
+    plain_output("Nothing was done", false, format!("Nothing was done. {why}"))
+}
 
 pub fn may_repeat(tool: &str, arguments: &serde_json::Value) -> bool {
     let call = serde_json::json!({ "name": tool, "arguments": arguments }).to_string();
     extract_llm_tool_calls(&call)
         .first()
-        .is_some_and(|(_, call)| call.as_ref().is_ok_and(|call| !call.private() && !call.online()))
+        .is_some_and(|(_, call)| {
+            call.as_ref()
+                .is_ok_and(|call| !call.private() && !call.online() && !matches!(call, ToolCall::AskHelper { .. }))
+        })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
@@ -407,18 +417,11 @@ pub enum ToolCall {
         app: String,
         task: String,
     },
-    Tap {
-        item: usize,
-        how: crate::screen::Press,
+    Control {
+        steps: Vec<Step>,
+        problem: String,
     },
-    TypeText {
-        item: usize,
-        text: String,
-        enter: bool,
-    },
-    PressKey {
-        key: String,
-    },
+    Step(Step),
     Browser {
         action: String,
         item: usize,
@@ -437,6 +440,9 @@ pub enum ToolCall {
     Plan {
         steps: Vec<String>,
         done: usize,
+    },
+    AskHelper {
+        job: String,
     },
     SaveMemory {
         fact: String,
@@ -464,6 +470,14 @@ pub enum ToolCall {
         about: String,
         count: usize,
     },
+    FindTools {
+        about: String,
+    },
+    Skill {
+        name: String,
+        file: String,
+    },
+    Service(Box<added::Use>),
 }
 
 impl ToolCall {
@@ -472,15 +486,14 @@ impl ToolCall {
             self,
             Self::UseApp { .. }
                 | Self::Browse { .. }
-                | Self::Tap { .. }
-                | Self::TypeText { .. }
-                | Self::PressKey { .. }
+                | Self::Control { .. }
+                | Self::Step(_)
                 | Self::Browser { .. }
         )
     }
 
     pub fn reads_contents(&self) -> bool {
-        self.on_screen() || matches!(self, Self::ReadFile { .. })
+        self.on_screen() || matches!(self, Self::ReadFile { .. } | Self::Service(_))
     }
 
     pub fn safe_after_contents(&self) -> bool {
@@ -500,7 +513,39 @@ impl ToolCall {
                     | Self::DeviceStatus
                     | Self::ListPermissions
                     | Self::ListTools
+                    | Self::AskHelper { .. }
+                    | Self::FindTools { .. }
+                    | Self::Skill { .. }
+                    | Self::Service(_)
             )
+    }
+
+    pub fn only_looks(&self) -> bool {
+        match self {
+            Self::RunCommand { command } => registry::only_lists(command),
+            _ => matches!(
+                self,
+                Self::DeviceStatus
+                    | Self::SearchContacts { .. }
+                    | Self::ListCalendar { .. }
+                    | Self::GetLocation
+                    | Self::ListPhotos { .. }
+                    | Self::BluetoothStatus
+                    | Self::PhoneStatus
+                    | Self::SensorsStatus
+                    | Self::HardwareStatus
+                    | Self::ReadClipboard
+                    | Self::FindFiles { .. }
+                    | Self::ListFolder { .. }
+                    | Self::ReadFile { .. }
+                    | Self::ListMemories
+                    | Self::SearchChats { .. }
+                    | Self::ListPermissions
+                    | Self::Browse { .. }
+                    | Self::WebSearch { .. }
+                    | Self::ReadPage { .. }
+            ),
+        }
     }
 
     pub fn online(&self) -> bool {
@@ -568,13 +613,13 @@ impl ToolCall {
             Self::ChangeSetting { setting, value } => setting.doing(value),
             Self::UseApp { .. }
             | Self::Browse { .. }
-            | Self::Tap { .. }
-            | Self::TypeText { .. }
-            | Self::PressKey { .. }
+            | Self::Control { .. }
+            | Self::Step(_)
             | Self::Browser { .. } => crate::screen::doing(self),
             Self::RunCommand { .. } => "Using the terminal…".into(),
             Self::WriteFile { path, .. } => format!("Writing \"{path}\"…"),
             Self::Plan { .. } => "Planning…".into(),
+            Self::AskHelper { .. } => "Asking a helper…".into(),
             Self::SaveMemory { .. } => "Saving to Memory…".into(),
             Self::ListMemories => "Reading Memory…".into(),
             Self::SearchChats { about } => format!("Looking through earlier chats for \"{about}\"…"),
@@ -584,6 +629,10 @@ impl ToolCall {
             Self::WebSearch { .. } => "Searching the web…".into(),
             Self::ReadPage { .. } => "Reading the page…".into(),
             Self::FindPictures { .. } => "Finding pictures…".into(),
+            Self::FindTools { .. } => "Looking for the right tool…".into(),
+            Self::Skill { name, file } if file.is_empty() => format!("Reading the skill {name}…"),
+            Self::Skill { file, .. } => format!("Reading \"{file}\"…"),
+            Self::Service(one) => format!("{}…", one.label()),
         }
     }
 }
@@ -773,18 +822,19 @@ pub fn run_tool(call: &ToolCall, state: &SharedState, chat: &str) -> ToolOutput 
         ToolCall::OpenMaps { query } => run_open_maps(query),
         ToolCall::FindFiles { query } => with_files(|| run_find_files(query)),
         ToolCall::ListFolder { path } => with_files(|| run_list_folder(path)),
-        ToolCall::ReadFile { path } => with_files(|| run_read_file(path)),
+        ToolCall::ReadFile { path } => with_files(|| run_read_file(path, state.read().settings.helpers)),
         ToolCall::OpenFile { path } => with_files(|| run_open_file(path)),
         ToolCall::OpenApp { name } => run_open_app(name),
         ToolCall::ChangeSetting { setting, value } => setting.run(value),
         ToolCall::RunCommand { .. }
+        | ToolCall::AskHelper { .. }
         | ToolCall::Plan { .. }
         | ToolCall::WriteFile { .. }
         | ToolCall::UseApp { .. }
         | ToolCall::Browse { .. }
-        | ToolCall::Tap { .. }
-        | ToolCall::TypeText { .. }
-        | ToolCall::PressKey { .. }
+        | ToolCall::Control { .. }
+        | ToolCall::Step(_)
+        | ToolCall::Service(_)
         | ToolCall::Browser { .. } => {
             plain_output("Needs your OK", false, "Nothing was done.".into())
         }
@@ -794,6 +844,8 @@ pub fn run_tool(call: &ToolCall, state: &SharedState, chat: &str) -> ToolOutput 
         ToolCall::ListPermissions => run_list_permissions(),
         ToolCall::RequestPermission { perm } => run_request_permission(*perm),
         ToolCall::ListTools => run_list_tools(),
+        ToolCall::FindTools { about } => added::find(about),
+        ToolCall::Skill { name, file } => added::open_skill(name, file, state),
         ToolCall::WebSearch { .. } | ToolCall::ReadPage { .. } | ToolCall::FindPictures { .. } => {
             ToolOutput {
                 summary_label: "Web is off".into(),
@@ -919,7 +971,7 @@ fn run_open_app(name: &str) -> ToolOutput {
     }
 }
 
-fn hidden(c: char) -> bool {
+pub(crate) fn hidden(c: char) -> bool {
     (c.is_control() && c != '\n' && c != '\t')
         || matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
 }
@@ -935,6 +987,34 @@ pub(crate) fn plain_output(label: &str, ok: bool, text: String) -> ToolOutput {
     }
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub enum Always {
+    Mode(Access),
+    Tool { server: String, tool: String },
+}
+
+impl Always {
+    pub fn label(&self, accept: &str) -> String {
+        match self {
+            Self::Mode(access) => format!("{accept}, then {}", access.label().to_lowercase()),
+            Self::Tool { .. } => "Always allow this tool".into(),
+        }
+    }
+
+    pub fn set(&self, state: &SharedState) {
+        let mut state = state.write();
+        match self {
+            Self::Mode(access) => {
+                state.settings.access = *access;
+                state.save_settings();
+            }
+            Self::Tool { server, tool } => {
+                state.change_server(server, |server| server.set_rule(tool, crate::mcp::Rule::Allow));
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Approval {
     pub id: u64,
@@ -942,7 +1022,7 @@ pub struct Approval {
     pub text: String,
     pub note: Option<String>,
     pub accept: &'static str,
-    pub always: Option<Access>,
+    pub always: Option<Always>,
     pub rest: bool,
 }
 
@@ -993,7 +1073,7 @@ pub fn check_action(call: &ToolCall, access: Access, outside: bool) -> Check {
                     unsure.then(|| after.into())
                 },
                 accept: "Run",
-                always: (!risky && !unsure && access != Access::Run).then_some(Access::Run),
+                always: (!risky && !unsure && access != Access::Run).then_some(Always::Mode(Access::Run)),
                 rest: !ruins,
             })
         }
@@ -1035,7 +1115,7 @@ pub fn check_action(call: &ToolCall, access: Access, outside: bool) -> Check {
                     outside.then(|| after.into())
                 },
                 accept: if exists { "Replace" } else { "Save" },
-                always: (!exists && !outside).then_some(Access::Edits),
+                always: (!exists && !outside).then_some(Always::Mode(Access::Edits)),
                 rest: true,
             })
         }
@@ -1207,12 +1287,12 @@ fn run_list_folder(path: &str) -> Result<ToolOutput, String> {
     Ok(files_output(title, &found, &note))
 }
 
-fn run_read_file(path: &str) -> Result<ToolOutput, String> {
+fn run_read_file(path: &str, helped: bool) -> Result<ToolOutput, String> {
     let text = crate::files::read(path)?;
-    let cut = if text.cut {
-        " Only the first part is shown."
-    } else {
-        ""
+    let cut = match (text.cut, helped) {
+        (true, true) => " Only the first part is shown. ask_helper can read all of it.",
+        (true, false) => " Only the first part is shown.",
+        _ => "",
     };
     Ok(ToolOutput {
         summary_label: format!("Read {}", text.path),
@@ -1225,6 +1305,16 @@ fn run_read_file(path: &str) -> Result<ToolOutput, String> {
         fallback_reply: format!("Here is **{}**:\n\n{}", text.path, text.body),
         ui_blocks: Vec::new(),
     })
+}
+
+pub fn whole_file(path: &str) -> Result<(String, String), Box<ToolOutput>> {
+    let mut found = None;
+    let out = with_files(|| {
+        let text = crate::files::read_whole(path)?;
+        found = Some((text.path, text.body));
+        Ok(plain_output("Read", true, String::new()))
+    });
+    found.ok_or_else(|| Box::new(out))
 }
 
 fn run_request_permission(perm: DevicePerm) -> ToolOutput {

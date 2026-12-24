@@ -132,12 +132,21 @@ pub fn relevant_by(
     question: &str,
     closeness: impl FnOnce(&[String]) -> Option<Vec<f32>>,
 ) -> (String, bool) {
-    if text.chars().count() <= SHARE {
+    relevant_within(text, question, SHARE, closeness)
+}
+
+pub fn relevant_within(
+    text: &str,
+    question: &str,
+    share: usize,
+    closeness: impl FnOnce(&[String]) -> Option<Vec<f32>>,
+) -> (String, bool) {
+    if text.chars().count() <= share {
         return (text.to_string(), false);
     }
     let passages = passages(text);
     let close = closeness(&passages);
-    let room = SHARE / PASSAGE;
+    let room = share / PASSAGE;
     let question = question.to_lowercase();
     let words: HashSet<&str> = question
         .split(|c: char| !c.is_alphanumeric())

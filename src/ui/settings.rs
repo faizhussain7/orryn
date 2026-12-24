@@ -1,9 +1,12 @@
 mod about;
 mod activity;
 mod backup;
+mod fetch;
+mod mcp;
 mod pages;
 mod routines;
 pub(super) mod rows;
+mod skills;
 
 use std::sync::atomic::Ordering;
 
@@ -16,8 +19,10 @@ use crate::device::human_bytes;
 use crate::update::supported;
 use crate::voice::Setup;
 pub use backup::Safe;
+pub use mcp::Services;
 pub use routines::Draft;
 use rows::card;
+pub use skills::Shelf;
 
 const SPLIT_AT: f32 = 700.0;
 const LIST_W: f32 = 236.0;
@@ -27,6 +32,8 @@ pub enum Page {
     Assistant,
     Voice,
     Routines,
+    Mcp,
+    Skills,
     Activity,
     Replies,
     Web,
@@ -42,7 +49,16 @@ pub enum Page {
 }
 
 const GROUPS: [&[Page]; 3] = [
-    &[Page::Assistant, Page::Voice, Page::Routines, Page::Activity, Page::Replies, Page::Web],
+    &[
+        Page::Assistant,
+        Page::Voice,
+        Page::Routines,
+        Page::Mcp,
+        Page::Skills,
+        Page::Activity,
+        Page::Replies,
+        Page::Web,
+    ],
     &[Page::General, Page::Alerts, Page::Permissions, Page::Backup, Page::Storage, Page::Updates],
     &[Page::Help, Page::Support],
 ];
@@ -53,6 +69,8 @@ impl Page {
             Page::Assistant => "Assistant",
             Page::Voice => "Voice",
             Page::Routines => "Routines",
+            Page::Mcp => "MCP",
+            Page::Skills => "Skills",
             Page::Activity => "Activity",
             Page::Replies => "Replies",
             Page::Web => "Web",
@@ -73,6 +91,8 @@ impl Page {
             Page::Assistant => &icons::TOOL,
             Page::Voice => &icons::MIC,
             Page::Routines => &icons::ROUTINE,
+            Page::Mcp => &icons::PLUG,
+            Page::Skills => &icons::BOOK,
             Page::Activity => &icons::ACTIVITY,
             Page::Replies => &icons::CHAT,
             Page::Web => &icons::WEB,
@@ -103,10 +123,9 @@ impl Page {
                 Setup::Getting(part) => format!("{}%", (part * 100.0) as u32),
                 _ => "Off".into(),
             },
-            Page::Routines => match settings.routines.len() {
-                0 => String::new(),
-                some => some.to_string(),
-            },
+            Page::Routines => counted(settings.routines.len()),
+            Page::Mcp => counted(state.servers.iter().filter(|server| server.on).count()),
+            Page::Skills => counted(state.skills.iter().filter(|skill| state.skill_on(skill)).count()),
             Page::Activity => match activity::today(app) {
                 0 => String::new(),
                 some => format!("{some} today"),
@@ -130,12 +149,17 @@ impl Page {
     }
 }
 
+fn counted(some: usize) -> String {
+    if some == 0 { String::new() } else { some.to_string() }
+}
+
 const FIND: &[(&str, Page, &str)] = &[
     ("Memory", Page::Assistant, "vault facts remember"),
     ("Search by meaning", Page::Assistant, "find chats files similar semantic history"),
     ("Device tools", Page::Assistant, "apps files phone computer"),
     ("When Orryn acts", Page::Assistant, "ask first auto run edits full approve"),
     ("Thinking", Page::Assistant, "reasoning time limit"),
+    ("Helpers", Page::Assistant, "second model agent subagent delegate separate job"),
     ("Voice", Page::Voice, "talk speak sound preview listen microphone"),
     ("Speed", Page::Voice, "voice slower faster pace"),
     ("Languages", Page::Voice, "speak detect automatic hindi urdu arabic persian pack"),
@@ -146,6 +170,10 @@ const FIND: &[(&str, Page, &str)] = &[
     ("Dictate into any app", Page::Voice, "voice typing write insert keyboard"),
     ("Orryn in other apps", Page::Voice, "assistant power button corner panel quick settings tile"),
     ("Routines", Page::Routines, "good morning schedule automatic time daily"),
+    ("MCP services", Page::Mcp, "connect server tools link notion github linear connector app sign in key"),
+    ("Tool permissions of a service", Page::Mcp, "allow ask off approve"),
+    ("Skills", Page::Skills, "add skill file folder link github slash teach instructions"),
+    ("Write a skill", Page::Skills, "make create new instructions"),
     ("Activity", Page::Activity, "done history undo tools files log"),
     ("Rich replies", Page::Replies, "tables charts cards interface"),
     ("Stream replies", Page::Replies, "tokens live"),
@@ -193,15 +221,28 @@ impl App {
         }
         self.turned = 1.0;
         self.setting = Some(page);
-        self.unfolded = None;
+        self.leave_pages();
         self.draft = None;
+        if page == Page::Skills && !self.frozen {
+            let (state, wake) = (self.state.clone(), self.wake());
+            std::thread::spawn(move || {
+                crate::state::refresh_skills(&state);
+                wake();
+            });
+        }
         tx.blur();
         tx.request_poll();
     }
 
+    fn leave_pages(&mut self) {
+        self.unfolded = None;
+        self.services.leave();
+        self.shelf.leave();
+    }
+
     pub fn close_setting(&mut self) -> bool {
         self.turned = -1.0;
-        self.unfolded = None;
+        self.leave_pages();
         let open = self.setting.take().is_some();
         open && !self.split.load(Ordering::Relaxed)
     }
@@ -455,6 +496,14 @@ pub fn view(app: &App, pal: &Pal, kit: &Kit, layout: Layout) -> El {
 
 fn heading(pal: &Pal, title: &str) -> El {
     strong(title, 13.0, pal.secondary).w_full().px(4.0)
+}
+
+fn without_tools(pal: &Pal) -> El {
+    card(
+        pal,
+        [rows::leads(pal, "Device tools are off", "Turn them on in Assistant, so Orryn can use what you add here")
+            .on_press(|app: &mut App, tx: &mut Tx| app.open_setting(Page::Assistant, tx))],
+    )
 }
 
 fn mobile(phone: &'static str, computer: &'static str) -> &'static str {

@@ -66,7 +66,7 @@ pub(super) const TOOLS: &[ToolSpec] = &[
     tool(
         "use_app",
         None,
-        "Open an app. Give a task to also do it there, such as messaging someone by name or playing a song, then go on with tap, type_text and press_key",
+        "Open an app. Give a task to also do it there, such as messaging someone by name or playing a song, then go on with control",
     ),
     tool(
         "change_setting",
@@ -80,31 +80,36 @@ pub(super) const TOOLS: &[ToolSpec] = &[
         None,
         "Show your own progress as a live checklist, for work that takes you three or more steps",
     ),
+    tool(
+        "ask_helper",
+        None,
+        "Give one separate job to a helper that looks things up in files or on the web by itself and returns a short result, such as reading a whole long file or comparing several pages. Not for steps that need each other",
+    ),
     tool("save_memory", None, "Remember a fact about the user"),
     tool("search_chats", None, "Search the user's earlier chats"),
     tool("browse", None, "Search the web, or open a site or link, in Orryn's browser"),
     tool("find_pictures", None, "Show pictures from the web in the chat"),
-    tool(
-        "tap",
-        Some(DevicePerm::Control),
-        "Tap a numbered item on the open screen or page. Returns the new screen",
-    ),
-    tool(
-        "type_text",
-        Some(DevicePerm::Control),
-        "Put text in a numbered field. It is only sent or searched when enter is set",
-    ),
-    tool(
-        "press_key",
-        Some(DevicePerm::Control),
-        "Press one key, such as to scroll, go back or press Enter",
-    ),
+    tool("control", Some(DevicePerm::Control), CONTROL),
     tool("browser", None, "More for the page browse opened, such as extract for its exact links or tables"),
 ];
 
 pub(super) const ONLINE: &[&str] = &["browse", "browser", "find_pictures"];
+const LOOKS: &[&str] = &[
+    "device_info",
+    "find_contacts",
+    "list_events",
+    "find_files",
+    "list_folder",
+    "read_file",
+    "search_chats",
+    "browse",
+];
 
-const STEPS: &[&str] = &["tap", "type_text", "press_key"];
+const CONTROL: &str = if ON_PHONE {
+    "Use any app or the phone itself: tap, hold, type, scroll, swipe, back, home, notifications. Runs the steps in order and returns the new screen"
+} else {
+    "Use any app or web page: tap, type, scroll, drag, press keys. Runs the steps in order and returns the new screen"
+};
 
 const DEVICE: &str = if cfg!(target_os = "android") {
     "Android phone"
@@ -114,7 +119,7 @@ const DEVICE: &str = if cfg!(target_os = "android") {
     "Mac"
 };
 
-const PAGE_GUIDE: &str = "Browser actions for this page: extract with text links, table, list, headings, text or section:Name; wait with text; wait_idle; wait_url with text; select with item and text; check with item, text off to untick; hover with item; drag with item and to; tab_open with text; tab_switch and tab_close with item; tab_list; download with item; upload with item and a file path in text; run_script with code in text that returns its result; screenshot; console; network; storage. To read further down, use press_key with scroll_down.";
+const PAGE_GUIDE: &str = "Browser actions for this page: extract with text links, table, list, headings, text or section:Name; wait with text; wait_idle; wait_url with text; select with item and text; check with item, text off to untick; hover with item; drag with item and to; tab_open with text; tab_switch and tab_close with item; tab_list; download with item; upload with item and a file path in text; run_script with code in text that returns its result; screenshot; console; network; storage. To read further down, use control with scroll down.";
 
 pub fn page_guide(told: impl Fn(&str) -> bool) -> Option<&'static str> {
     (offered_here("browser") && !told(PAGE_GUIDE)).then_some(PAGE_GUIDE)
@@ -146,6 +151,11 @@ card "Title"
   button "Label" > message to send next
 ```
 progress and rating work like ring, and share like chart. There are also check "Task", timer "Tea" 5m, countdown "Trip" 2027-01-31, link "Name" https://address and deck, which holds cards to swipe. A * after a table value marks the best one. Write numbers and names exactly as given. For a game, or a picture of your own that a ui block cannot show, write one complete ```html page with its CSS, SVG and JavaScript inside and nothing loaded from the internet."#;
+
+pub fn control_guide(sees: bool, told: impl Fn(&str) -> bool) -> Option<String> {
+    let guide = crate::screen::steps::help(sees);
+    (!told(&guide)).then_some(guide)
+}
 
 pub fn example(prompt: &str) -> Option<&'static str> {
     let lower = prompt.to_lowercase();
@@ -320,17 +330,37 @@ pub fn about_device(prompt: &str) -> bool {
     file || crate::files::wanted(prompt) || (mine && named) || request
 }
 
-pub fn openai_tool_schemas(device: bool, web: bool) -> Vec<Value> {
+pub fn helper_schemas(device: bool, web: bool, attached: bool) -> Vec<Value> {
+    let mut tools = openai_tool_schemas(true, web, false);
+    tools.retain(|tool| {
+        let name = tool["function"]["name"].as_str().unwrap_or_default();
+        LOOKS.contains(&name) && (device || ONLINE.contains(&name) || attached && name == "read_file")
+    });
+    for tool in &mut tools {
+        let tool = &mut tool["function"];
+        if tool["name"] == "browse" {
+            tool["description"] = "Search the web, or read a page by its link".into();
+            if let Some(fields) = tool["parameters"]["properties"].as_object_mut() {
+                fields.retain(|field, _| field == "target");
+            }
+        }
+    }
+    tools
+}
+
+pub fn openai_tool_schemas(device: bool, web: bool, helper: bool) -> Vec<Value> {
     TOOLS
         .iter()
         .filter(|spec| offered_here(spec.name))
         .filter(|spec| {
             if ONLINE.contains(&spec.name) {
                 web
-            } else if STEPS.contains(&spec.name) {
+            } else if spec.name == "control" {
                 device || web && crate::browse::READY
             } else if spec.name == "plan" {
                 device || web
+            } else if spec.name == "ask_helper" {
+                helper && (device || web)
             } else {
                 device
             }
@@ -418,24 +448,15 @@ pub(super) fn tool_parameters_schema(name: &str) -> Value {
             }),
             vec!["app"],
         ),
-        "tap" => (
+        "control" => (
             serde_json::json!({
-                "item": { "type": "integer" },
-                "how": { "type": "string", "enum": crate::screen::Press::NAMES },
+                "steps": {
+                    "type": "array",
+                    "items": { "type": "string" },
+                    "description": "One action each, with the item's number, such as tap 4, type 2 'hello' enter, scroll down",
+                },
             }),
-            vec!["item"],
-        ),
-        "type_text" => (
-            serde_json::json!({
-                "item": { "type": "integer" },
-                "text": { "type": "string" },
-                "enter": { "type": "boolean" },
-            }),
-            vec!["item", "text"],
-        ),
-        "press_key" => (
-            serde_json::json!({ "key": { "type": "string", "enum": crate::screen::KEYS } }),
-            vec!["key"],
+            vec!["steps"],
         ),
         "browser" => (
             serde_json::json!({
@@ -470,6 +491,10 @@ pub(super) fn tool_parameters_schema(name: &str) -> Value {
             }),
             vec!["done"],
         ),
+        "ask_helper" => (
+            serde_json::json!({ "job": text("All it needs to know, as it cannot see this chat: the file, link or subject, and what to return") }),
+            vec!["job"],
+        ),
         "run_command" => (
             serde_json::json!({ "command": { "type": "string" } }),
             vec!["command"],
@@ -498,7 +523,7 @@ pub(super) const HAS_PEOPLE: bool = ON_PHONE || cfg!(target_os = "macos");
 pub(super) fn offered_here(name: &str) -> bool {
     match name {
         "find_contacts" | "list_events" | "add_event" => HAS_PEOPLE,
-        "use_app" | "tap" | "type_text" | "press_key" | "browser" | "change_setting" => HAS_SCREENS,
+        "use_app" | "control" | "browser" | "change_setting" => HAS_SCREENS,
         "open_file" | "run_command" | "open_app" | "show_notification" => ON_PHONE || ON_COMPUTER,
         _ => true,
     }
@@ -513,9 +538,8 @@ pub(super) fn works_here(call: &ToolCall) -> bool {
         ToolCall::UseApp { .. }
         | ToolCall::ChangeSetting { .. }
         | ToolCall::Browse { .. }
-        | ToolCall::Tap { .. }
-        | ToolCall::TypeText { .. }
-        | ToolCall::PressKey { .. }
+        | ToolCall::Control { .. }
+        | ToolCall::Step(_)
         | ToolCall::Browser { .. } => HAS_SCREENS,
         ToolCall::OpenFile { .. }
         | ToolCall::RunCommand { .. }

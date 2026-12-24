@@ -1,8 +1,10 @@
+mod helpers;
 mod live;
 mod pages;
 mod prompts;
 mod reading;
 mod screens;
+mod services;
 mod surfaces;
 mod turns;
 
@@ -11,14 +13,18 @@ use std::time::{Duration, Instant};
 
 use parking_lot::RwLock;
 
+use crate::agent::Answer;
 use crate::chat::Chat;
 use crate::llm::scripted::{self, Install};
 use crate::state::{OrrynState, SharedState};
+use crate::tools::Approval;
 
 pub struct Run {
     pub state: SharedState,
     pub chat: Chat,
     pub model: Install,
+    pub answers: Vec<Answer>,
+    pub asked: Vec<Approval>,
 }
 
 impl Run {
@@ -26,7 +32,7 @@ impl Run {
         let state: SharedState = Arc::new(RwLock::new(OrrynState::ephemeral()));
         let model = scripted::install(&state, replies);
         let chat = Chat::restore(&state);
-        Self { state, chat, model }
+        Self { state, chat, model, answers: Vec::new(), asked: Vec::new() }
     }
 
     pub fn ask(&mut self, prompt: &str) -> &str {
@@ -54,6 +60,17 @@ impl Run {
         while self.chat.pending() {
             assert!(Instant::now() < deadline, "the turn did not finish");
             self.chat.sync(&self.state);
+            if let Some(ask) = self.chat.messages.last().and_then(|message| message.ask.clone())
+                && self.asked.last().is_none_or(|before| before.id != ask.id || before.text != ask.text)
+                && !self.answers.is_empty()
+            {
+                let answer = self.answers.remove(0);
+                if let (Some(always), Answer::Yes) = (&ask.always, answer) {
+                    always.set(&self.state);
+                }
+                self.chat.answer(ask.id, answer);
+                self.asked.push(ask);
+            }
             std::thread::sleep(Duration::from_millis(5));
         }
         self.chat.sync(&self.state);
