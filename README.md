@@ -20,7 +20,7 @@
 <p align="center">
   <a href="https://github.com/faizhussain7/orryn/releases/latest"><b>Download</b></a> &nbsp;|&nbsp;
   <a href="#what-orryn-is">What it is</a> &nbsp;|&nbsp;
-  <a href="#new-in-500">What's new</a> &nbsp;|&nbsp;
+  <a href="#new-in-510">What's new</a> &nbsp;|&nbsp;
   <a href="#private-by-design">Privacy</a> &nbsp;|&nbsp;
   <a href="#how-it-compares">Compare</a> &nbsp;|&nbsp;
   <a href="#what-it-is-built-with">Built with</a> &nbsp;|&nbsp;
@@ -62,14 +62,14 @@ The part that thinks is an open model you choose and download once. It runs on y
 <table>
   <tr>
     <td width="68%" align="center" valign="middle">
-      <a href="docs/media/orryn-launch.mp4"><img src="docs/media/preview.webp" alt="Widescreen preview of the Orryn film: nine other AI apps and their drawbacks, the Orryn reveal, one request carried out across two apps with an approval before sending, where each app keeps its browser, and a side by side comparison."></a>
+      <a href="docs/media/orryn-launch.mp4"><img src="docs/media/preview.webp" alt="Widescreen preview of the Orryn film: one amber line starts as a voice and links every feature, from changing settings by asking and using two apps, to languages, photos, search by meaning, folders and the encrypted vault."></a>
     </td>
     <td width="32%" align="center" valign="middle">
       <a href="docs/media/orryn-launch-4x5.mp4"><img src="docs/media/preview-4x5.webp" alt="Vertical preview of the same film"></a>
     </td>
   </tr>
   <tr>
-    <td align="center"><a href="docs/media/orryn-launch.mp4"><b>Full film with sound</b></a> (2 min 4 s, 16:9)</td>
+    <td align="center"><a href="docs/media/orryn-launch.mp4"><b>Full film with sound</b></a> (1 min 58 s, 16:9)</td>
     <td align="center"><a href="docs/media/orryn-launch-4x5.mp4"><b>Vertical cut</b></a> (4:5)</td>
   </tr>
 </table>
