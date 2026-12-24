@@ -24,6 +24,8 @@ pub mod graphics {
 #[cfg(test)]
 pub mod scripted;
 
+#[cfg(all(test, feature = "llm"))]
+mod acting;
 #[cfg(feature = "llm")]
 mod llama;
 #[cfg(feature = "llm")]
@@ -109,7 +111,7 @@ impl ChatMsg {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct GenerationStats {
     pub model_name: String,
     pub tokens: usize,
@@ -199,9 +201,18 @@ pub fn unload_cached_model(path: Option<&std::path::Path>) {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Shape {
+    #[default]
+    Free,
+    Call,
+    Verdict,
+}
+
 #[derive(Clone, Copy, Default)]
 #[cfg_attr(not(feature = "llm"), allow(dead_code))]
 pub struct Wish {
+    shape: Shape,
     think: Option<usize>,
     page: bool,
     steady: bool,
@@ -221,13 +232,17 @@ pub fn build_step_engine(state: &SharedState, think: Option<usize>) -> Box<dyn I
     engine(state, Wish { think, steady: true, ..Wish::default() })
 }
 
+pub fn build_shaped_engine(state: &SharedState, shape: Shape) -> Box<dyn InferenceEngine> {
+    engine(state, Wish { shape, steady: true, ..Wish::default() })
+}
+
 pub fn build_quiet_engine(state: &SharedState) -> Box<dyn InferenceEngine> {
     engine(state, Wish::default())
 }
 
 fn engine(state: &SharedState, wish: Wish) -> Box<dyn InferenceEngine> {
     #[cfg(test)]
-    if let Some(engine) = scripted::engine(state) {
+    if let Some(engine) = scripted::engine(state, wish.shape) {
         return engine;
     }
     let guard = state.read();
@@ -264,7 +279,7 @@ fn engine(state: &SharedState, wish: Wish) -> Box<dyn InferenceEngine> {
 
 pub fn open_engine(state: &SharedState, info: &ModelInfo) -> Result<Box<dyn InferenceEngine>, String> {
     #[cfg(test)]
-    if let Some(engine) = scripted::engine(state) {
+    if let Some(engine) = scripted::engine(state, Shape::Free) {
         return Ok(engine);
     }
     open(state, info, Wish::default())

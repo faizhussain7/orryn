@@ -133,18 +133,34 @@ pub fn clipboard() -> Result<String, String> {
         .map_err(|e| e.to_string())
 }
 
-pub fn volume(action: &str, level: usize) -> bool {
-    use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
+fn speaker<T>(
+    work: impl FnOnce(&windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume) -> Outcome<T>,
+) -> Outcome<T> {
     use windows::Win32::Media::Audio::{IMMDeviceEnumerator, MMDeviceEnumerator, eConsole, eRender};
     use windows::Win32::System::Com::{
         CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
     };
-    let change = || -> Outcome<()> {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let all: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+        let device = all.GetDefaultAudioEndpoint(eRender, eConsole)?;
+        work(&device.Activate(CLSCTX_ALL, None)?)
+    }
+}
+
+pub fn level() -> Option<String> {
+    speaker(|sound| unsafe {
+        if sound.GetMute()?.as_bool() {
+            return Ok("mute".to_string());
+        }
+        Ok(format!("{:.0}", sound.GetMasterVolumeLevelScalar()? * 100.0))
+    })
+    .ok()
+}
+
+pub fn volume(action: &str, level: usize) -> bool {
+    speaker(|sound| {
         unsafe {
-            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-            let all: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
-            let device = all.GetDefaultAudioEndpoint(eRender, eConsole)?;
-            let sound: IAudioEndpointVolume = device.Activate(CLSCTX_ALL, None)?;
             let none = std::ptr::null();
             let now = sound.GetMasterVolumeLevelScalar()?;
             match action {
@@ -162,8 +178,8 @@ pub fn volume(action: &str, level: usize) -> bool {
             }
             sound.SetMasterVolumeLevelScalar(next.clamp(0.0, 1.0), none)
         }
-    };
-    change().is_ok()
+    })
+    .is_ok()
 }
 
 pub fn media(action: &str) -> bool {

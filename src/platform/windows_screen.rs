@@ -25,15 +25,20 @@ use windows::Win32::UI::Accessibility::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP,
-    KEYEVENTF_UNICODE, MOUSE_EVENT_FLAGS, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEINPUT,
-    SendInput, VIRTUAL_KEY, VK_A, VK_CONTROL, VK_DELETE, VK_ESCAPE, VK_NEXT, VK_PRIOR, VK_RETURN,
+    KEYEVENTF_UNICODE, MOUSE_EVENT_FLAGS, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
+    MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEINPUT, SendInput, VIRTUAL_KEY, VK_CONTROL,
+    VK_DELETE, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SPACE, VK_TAB,
+    VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
-    IsWindowVisible, SW_RESTORE, SetCursorPos, SetForegroundWindow, ShowWindow,
+    EnumWindows, FindWindowW, GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId,
+    IsIconic, IsWindowVisible, SPI_GETWORKAREA, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SWP_NOZORDER,
+    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetCursorPos, SetForegroundWindow, SetWindowPos, ShowWindow,
+    SystemParametersInfoW,
 };
-use windows::core::{BOOL, BSTR, PWSTR};
+use windows::core::{BOOL, BSTR, PWSTR, w};
 
+use super::desktop::{marked, settled};
 use super::windows::powershell;
 
 const OPENING: Duration = Duration::from_secs(12);
@@ -221,7 +226,8 @@ pub fn open(id: &str, name: &str) -> Result<Value, String> {
             std::thread::sleep(Duration::from_millis(250));
         }
     }
-    settled()
+    read(true)?;
+    after()
 }
 
 fn ensure(id: &str) -> Result<HWND, String> {
@@ -256,6 +262,21 @@ struct Found {
     value: String,
     tag: String,
     place: RECT,
+}
+
+fn toggled(element: &IUIAutomationElement) -> Option<bool> {
+    unsafe {
+        element
+            .GetCurrentPatternAs::<IUIAutomationTogglePattern>(UIA_TogglePatternId)
+            .and_then(|pattern| pattern.CurrentToggleState())
+            .ok()
+            .map(|state| state == ToggleState_On)
+    }
+}
+
+fn menu(pid: u32) -> Option<HWND> {
+    let menu = unsafe { FindWindowW(w!("#32768"), None) }.ok()?;
+    (owner(menu) == pid && unsafe { IsWindowVisible(menu) }.as_bool()).then_some(menu)
 }
 
 fn gathered(window: HWND) -> Result<Vec<Found>, String> {
@@ -309,17 +330,14 @@ fn gathered(window: HWND) -> Result<Vec<Found>, String> {
                 .and_then(|pattern| pattern.CurrentIsReadOnly())
                 .is_ok_and(|locked| !locked.as_bool())
         };
+        let switch = (kind == UIA_CheckBoxControlTypeId || kind == UIA_ButtonControlTypeId)
+            .then(|| toggled(&element))
+            .flatten();
         let kind = if kind == UIA_TextControlTypeId {
             "text"
         } else if kind == UIA_EditControlTypeId || kind == UIA_DocumentControlTypeId && writable() {
             if secret { "password" } else { "field" }
-        } else if kind == UIA_CheckBoxControlTypeId {
-            let on = unsafe {
-                element
-                    .GetCurrentPatternAs::<IUIAutomationTogglePattern>(UIA_TogglePatternId)
-                    .and_then(|pattern| pattern.CurrentToggleState())
-                    .is_ok_and(|state| state == ToggleState_On)
-            };
+        } else if let Some(on) = switch {
             if on { "on" } else { "off" }
         } else if [
             UIA_ButtonControlTypeId,
@@ -377,7 +395,7 @@ fn gathered(window: HWND) -> Result<Vec<Found>, String> {
     Ok(found)
 }
 
-fn read() -> Result<Value, String> {
+fn read(patient: bool) -> Result<Value, String> {
     let window = unsafe { GetForegroundWindow() };
     let (id, name) = identity(window);
     if window.is_invalid() {
@@ -388,12 +406,13 @@ fn read() -> Result<Value, String> {
     }
     *USED.lock() = Some((id.clone(), window.0 as isize, owner(window)));
     let started = Instant::now();
+    let shown = menu(owner(window)).unwrap_or(window);
     let found = loop {
-        let found = gathered(window)?;
-        if found.len() >= 6 || started.elapsed() > READING {
+        let found = gathered(shown)?;
+        if !patient || found.len() >= 6 || started.elapsed() > READING {
             break found;
         }
-        std::thread::sleep(Duration::from_millis(400));
+        std::thread::sleep(Duration::from_millis(300));
     };
     let items: Vec<Value> = found
         .iter()
@@ -417,12 +436,11 @@ fn read() -> Result<Value, String> {
             label: item.label,
         })
         .collect();
-    Ok(json!({ "id": id, "name": name, "items": items }))
+    Ok(marked(json!({ "id": id, "name": name, "items": items })))
 }
 
-fn settled() -> Result<Value, String> {
-    std::thread::sleep(Duration::from_millis(700));
-    read()
+fn after() -> Result<Value, String> {
+    settled(|| read(false))
 }
 
 fn stroke(key: VIRTUAL_KEY, unit: u16, flags: KEYBD_EVENT_FLAGS) -> INPUT {
@@ -452,6 +470,50 @@ fn key(code: VIRTUAL_KEY) {
     ]);
 }
 
+fn shortcut(letter: u8) {
+    let letter = VIRTUAL_KEY(letter.into());
+    send(&[
+        stroke(VK_CONTROL, 0, KEYBD_EVENT_FLAGS(0)),
+        stroke(letter, 0, KEYBD_EVENT_FLAGS(0)),
+        stroke(letter, 0, KEYEVENTF_KEYUP),
+        stroke(VK_CONTROL, 0, KEYEVENTF_KEYUP),
+    ]);
+}
+
+pub fn arrange(how: &str) -> Result<bool, String> {
+    let window = unsafe { GetForegroundWindow() };
+    if window.is_invalid() || owner(window) == std::process::id() {
+        return Err("Bring the window to move to the front first".into());
+    }
+    let show = match how {
+        "minimize" => Some(SW_MINIMIZE),
+        "full" => Some(SW_MAXIMIZE),
+        _ => None,
+    };
+    if let Some(show) = show {
+        let _ = unsafe { ShowWindow(window, show) };
+        return Ok(true);
+    }
+    let mut room = RECT::default();
+    unsafe {
+        SystemParametersInfoW(
+            SPI_GETWORKAREA,
+            0,
+            Some((&raw mut room).cast()),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+        .map_err(said)?;
+        let _ = ShowWindow(window, SW_RESTORE);
+    }
+    let (wide, high) = (room.right - room.left, room.bottom - room.top);
+    let (x, y, wide, high) = match how {
+        "left" => (room.left, room.top, wide / 2, high),
+        "right" => (room.left + wide / 2, room.top, wide / 2, high),
+        _ => (room.left + wide * 15 / 100, room.top + high / 10, wide * 7 / 10, high * 8 / 10),
+    };
+    Ok(unsafe { SetWindowPos(window, None, x, y, wide, high, SWP_NOZORDER) }.is_ok())
+}
+
 pub fn media_key(action: &str) -> bool {
     use windows::Win32::UI::Input::KeyboardAndMouse::{
         VK_MEDIA_NEXT_TRACK, VK_MEDIA_PLAY_PAUSE, VK_MEDIA_PREV_TRACK,
@@ -479,7 +541,7 @@ pub fn insert(text: &str) -> bool {
     true
 }
 
-fn click(place: RECT) {
+fn click(place: RECT, how: &str) {
     let _ = unsafe {
         SetCursorPos(
             (place.left + place.right) / 2,
@@ -495,7 +557,14 @@ fn click(place: RECT) {
             },
         },
     };
-    send(&[button(MOUSEEVENTF_LEFTDOWN), button(MOUSEEVENTF_LEFTUP)]);
+    let (down, up) = if how == "menu" {
+        (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP)
+    } else {
+        (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP)
+    };
+    for _ in 0..if how == "double" { 2 } else { 1 } {
+        send(&[button(down), button(up)]);
+    }
 }
 
 fn chosen(item: usize) -> Result<Seen, String> {
@@ -512,10 +581,10 @@ fn chosen(item: usize) -> Result<Seen, String> {
 }
 
 pub fn look() -> Result<Value, String> {
-    read()
+    read(true)
 }
 
-pub fn tap(id: &str, item: usize, label: &str) -> Result<Value, String> {
+pub fn tap(id: &str, item: usize, label: &str, how: &str) -> Result<Value, String> {
     ensure(id)?;
     let found = chosen(item)?;
     let element = &found.element;
@@ -529,7 +598,7 @@ pub fn tap(id: &str, item: usize, label: &str) -> Result<Value, String> {
     if found.label != label || !name.is_empty() && name != label {
         return Err("The screen changed before the tap".into());
     }
-    let done = unsafe {
+    let done = how == "press" && unsafe {
         if found.edit || found.secret {
             element.SetFocus().is_ok()
         } else {
@@ -559,9 +628,9 @@ pub fn tap(id: &str, item: usize, label: &str) -> Result<Value, String> {
         }
     };
     if !done {
-        click(place);
+        click(place, how);
     }
-    settled()
+    after()
 }
 
 pub fn type_text(id: &str, item: usize, text: &str) -> Result<Value, String> {
@@ -587,19 +656,14 @@ pub fn type_text(id: &str, item: usize, text: &str) -> Result<Value, String> {
     if !set {
         if !focused {
             let place = unsafe { element.CurrentBoundingRectangle() }.map_err(said)?;
-            click(place);
+            click(place, "press");
         }
         ensure(id)?;
-        send(&[
-            stroke(VK_CONTROL, 0, KEYBD_EVENT_FLAGS(0)),
-            stroke(VK_A, 0, KEYBD_EVENT_FLAGS(0)),
-            stroke(VK_A, 0, KEYEVENTF_KEYUP),
-            stroke(VK_CONTROL, 0, KEYEVENTF_KEYUP),
-        ]);
+        shortcut(b'A');
         key(VK_DELETE);
         write(text);
     }
-    settled()
+    after()
 }
 
 fn scrolled(window: HWND, down: bool) -> Result<bool, String> {
@@ -650,7 +714,20 @@ pub fn press(id: &str, name: &str) -> Result<Value, String> {
     let window = ensure(id)?;
     match name {
         "enter" => key(VK_RETURN),
-        "back" => key(VK_ESCAPE),
+        "back" | "escape" => key(VK_ESCAPE),
+        "tab" => key(VK_TAB),
+        "space" => key(VK_SPACE),
+        "left" => key(VK_LEFT),
+        "right" => key(VK_RIGHT),
+        "up" => key(VK_UP),
+        "down" => key(VK_DOWN),
+        "copy" => shortcut(b'C'),
+        "paste" => shortcut(b'V'),
+        "select_all" => shortcut(b'A'),
+        "undo" => shortcut(b'Z'),
+        "find" => shortcut(b'F'),
+        "new" => shortcut(b'N'),
+        "save" => shortcut(b'S'),
         "scroll_down" | "scroll_up" => {
             let down = name == "scroll_down";
             if !scrolled(window, down).unwrap_or(false) {
@@ -659,5 +736,5 @@ pub fn press(id: &str, name: &str) -> Result<Value, String> {
         }
         _ => return Err("That key is not supported".into()),
     }
-    settled()
+    after()
 }

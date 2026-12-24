@@ -13,7 +13,7 @@ use crate::agent::{Answer, Wake};
 use crate::assistant::{Desk, Effect, Sight};
 use crate::chat::Chat;
 use crate::platform::assist;
-use crate::state::shared_state;
+use crate::state::{SharedState, shared_state};
 use crate::voice::{ASIDE, Event, Levels, Mode, Setup, Voice};
 
 enum Order {
@@ -29,6 +29,7 @@ enum Order {
     LookAway,
     Unpair,
     Languages,
+    Speaker,
     Insert,
     Answer(u64, bool),
     App,
@@ -71,8 +72,9 @@ fn send(order: Order) {
         .spawn(move || run(&orders, &again));
 }
 
-fn picture(voice: &Voice, chat: &Chat) -> Value {
-    let look = Sight { voice, chat }.look();
+fn picture(voice: &Voice, chat: &Chat, state: &SharedState) -> Value {
+    let aloud = state.read().settings.speak_answers;
+    let look = Sight { voice, chat, aloud }.look();
     let mut shown = json!(look);
     shown["answer"] = crate::background::readable(&look.answer).into();
     shown["floating"] = voice.floating.into();
@@ -134,6 +136,10 @@ fn run(orders: &Receiver<Order>, again: &Sender<Order>) {
             Order::LookAway => desk.look_away(),
             Order::Unpair => desk.translate(None),
             Order::Languages => desk.voice.pack.get(desk.wake.clone()),
+            Order::Speaker => {
+                let on = desk.sight().look().aloud;
+                desk.speaker(!on);
+            }
             Order::Type(text) => {
                 desk.voice.typing = false;
                 desk.typed(&text);
@@ -173,7 +179,7 @@ fn run(orders: &Receiver<Order>, again: &Sender<Order>) {
             assist::hide();
             assist::open_app(if has { &chat.session_id } else { "" }, talk);
         }
-        let look = picture(&voice, &chat);
+        let look = picture(&voice, &chat, &state);
         if look != shown {
             if voice.floating {
                 assist::show(look.clone());
@@ -221,6 +227,7 @@ pub extern "system" fn Java_com_mfhapps_orryn_OrrynAssist_nativeDo(mut env: JNIE
         "unsee" => Order::LookAway,
         "unpair" => Order::Unpair,
         "languages" => Order::Languages,
+        "speaker" => Order::Speaker,
         "insert" => Order::Insert,
         "app" => Order::App,
         _ => return,

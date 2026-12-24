@@ -242,7 +242,6 @@ impl Listener {
     fn open(&self, kind: Kind) -> Option<Sound> {
         use crate::platform::permissions;
         if kind == Kind::Both
-            && self.mouth.rate.load(Ordering::Acquire) == 0
             && !permissions::check("microphone")
             && !permissions::request("microphone")
         {
@@ -258,7 +257,11 @@ impl Listener {
             self.levels.clone(),
         ) {
             Ok(sound) => {
-                self.mouth.rate.store(sound.rate(), Ordering::Release);
+                let rate = sound.rate();
+                if rate > 0 {
+                    self.mouth.queue.lock().tune(rate);
+                }
+                self.mouth.rate.store(rate, Ordering::Release);
                 Some(sound)
             }
             Err(problem) => {
@@ -325,7 +328,7 @@ impl Listener {
 
             let need = match mode {
                 Mode::Hold | Mode::Talk => Some(Kind::Both),
-                _ if spoke.is_some_and(|at| at.elapsed() < LINGER) => Some(Kind::Both),
+                _ if spoke.is_some_and(|at| at.elapsed() < LINGER) => Some(Kind::Speaker),
                 Mode::Wake => Some(Kind::Microphone),
                 Mode::Off => None,
             };

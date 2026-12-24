@@ -160,6 +160,14 @@ fn voice(app: &App, pal: &Pal, kit: &Kit, settings: &AppSettings, width: f32) ->
         "Orryn's voice",
         "",
         [
+            switch(
+                pal,
+                kit,
+                "Speak answers",
+                "In the assistant, answers are spoken as well as written",
+                settings.speak_answers,
+                |s| s.speak_answers = !s.speak_answers,
+            ),
             voices(app, pal, settings, width),
             choice(
                 app,

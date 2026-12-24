@@ -64,6 +64,10 @@ pub struct AppSettings {
     pub hey_orryn: bool,
     #[serde(default)]
     pub voice_reminders: bool,
+    #[serde(default = "enabled")]
+    pub speak_answers: bool,
+    #[serde(default)]
+    pub panel_at: Option<(i32, i32)>,
     #[serde(default)]
     pub voice_number: u8,
     #[serde(default)]
@@ -129,6 +133,8 @@ impl Default for AppSettings {
             tool_ratings: HashMap::new(),
             hey_orryn: false,
             voice_reminders: false,
+            speak_answers: true,
+            panel_at: None,
             voice_number: 0,
             voice_pace: 0,
             languages: Vec::new(),

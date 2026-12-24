@@ -2,9 +2,9 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 use rune::{
-    Align, AppHandle, Cx, DisplayTarget, El, ElementShader, Key, KeyPolicy, OverlayHandle,
-    OverlayInput, OverlayLevel, OverlayOptions, OverlaySpec, ScreenEdge, ScrollSpec, ShaderSpec,
-    TextEdit, Transition, Tx, col, el, icon, row,
+    Align, AppHandle, Cx, DisplayTarget, Drag, El, ElementShader, Key, KeyPolicy, OverlayHandle,
+    OverlayInput, OverlayLevel, OverlayOptions, OverlayPlacement, OverlaySpec, Phase, ScreenEdge,
+    ScrollSpec, ShaderSpec, TextEdit, Transition, Tx, col, displays, el, icon, row,
 };
 use rune_kit::{Kit, Markdown};
 
@@ -12,7 +12,7 @@ use super::motion::{self, arrive};
 use super::theme::{Kind, Pal, TALL, button, entry, field, icon_button, label, strong};
 use super::{App, SUMMON, icons, logo};
 use crate::agent::Answer;
-use crate::assistant::{Ask, Look};
+use crate::assistant::{Ask, Look, Step};
 use crate::timers::{Timer, clock, now};
 use crate::voice::{Levels, Stage};
 
@@ -25,6 +25,8 @@ const SIZE: (f32, f32) = (WIDTH + ROOM * 2.0, 620.0);
 const TOP: f32 = if cfg!(target_os = "macos") { 18.0 } else { 0.0 };
 const ASK: &str = "Ask Orryn";
 const FADE: Duration = Duration::from_millis(160);
+const SLIP: f32 = 3.0;
+const HANDLE: f32 = 120.0;
 
 const WAVE: &str = r#"
 @fragment
@@ -71,6 +73,16 @@ pub struct Panel {
     timers: Vec<Timer>,
     field: TextEdit,
     typing: bool,
+    corner: Option<(f32, f32)>,
+    grip: Option<Grip>,
+}
+
+#[derive(Clone, Copy)]
+struct Grip {
+    pointer: (i32, i32),
+    corner: (f32, f32),
+    scale: f32,
+    moved: bool,
 }
 
 #[derive(Clone, PartialEq)]
@@ -121,6 +133,101 @@ fn write(panel: &mut Panel, tx: &mut Tx) {
     tell(move |app, tx| app.voice_write(typing, tx));
 }
 
+fn areas() -> Vec<[f32; 4]> {
+    displays()
+        .iter()
+        .map(|display| {
+            let ((x, y), (wide, high)) = display.work_area();
+            let scale = display.scale.max(0.1) as f32;
+            [x as f32 / scale, y as f32 / scale, wide as f32 / scale, high as f32 / scale]
+        })
+        .collect()
+}
+
+fn scale_at((x, y): (i32, i32)) -> f32 {
+    let holds = |display: &&rune::Display| {
+        let ((left, top), (wide, high)) = (display.position, display.size);
+        (left..left + wide as i32).contains(&x) && (top..top + high as i32).contains(&y)
+    };
+    displays().iter().find(holds).map_or(1.0, |display| display.scale.max(0.1) as f32)
+}
+
+pub(super) fn kept((x, y): (f32, f32), areas: &[[f32; 4]]) -> (f32, f32) {
+    let (middle, top) = (x + SIZE.0 / 2.0, y + ROOM);
+    let away = |area: &[f32; 4]| {
+        let side = (area[0] - middle).max(middle - area[0] - area[2]).max(0.0);
+        let along = (area[1] - top).max(top - area[1] - area[3]).max(0.0);
+        side + along
+    };
+    let Some(area) = areas.iter().min_by(|a, b| away(a).total_cmp(&away(b))) else {
+        return (x, y);
+    };
+    let (left, right) = (area[0] - ROOM, area[0] + area[2] - WIDTH - ROOM);
+    let (high, low) = (area[1] - ROOM, area[1] + area[3] - HANDLE - ROOM);
+    (x.clamp(left, right.max(left)), y.clamp(high, low.max(high)))
+}
+
+fn put(corner: Option<(f32, f32)>) {
+    let Some(panel) = PANEL.get() else {
+        return;
+    };
+    match corner.map(|corner| kept(corner, &areas())) {
+        Some((x, y)) => {
+            panel.set_display(DisplayTarget::Primary);
+            panel.set_placement(Some(OverlayPlacement::Rect { x, y, width: SIZE.0, height: SIZE.1 }));
+        }
+        None => {
+            panel.set_placement(None);
+            panel.set_display(DisplayTarget::UnderPointer);
+        }
+    }
+}
+
+fn keep(corner: Option<(f32, f32)>) {
+    tell(move |app, _| {
+        let mut state = app.state.write();
+        state.settings.panel_at = corner.map(|(x, y)| (x as i32, y as i32));
+        state.save_settings();
+    });
+}
+
+fn slide(panel: &mut Panel, drag: &mut Drag, _: &mut Tx) {
+    let Some(pointer) = drag.screen_point() else {
+        return;
+    };
+    if drag.phase == Phase::Down {
+        let scale = scale_at(pointer);
+        panel.grip = panel.corner.map(|corner| Grip { pointer, corner, scale, moved: false });
+        return;
+    }
+    let Some(grip) = &mut panel.grip else {
+        return;
+    };
+    let far = |from: i32, to: i32| (to - from) as f32 / grip.scale;
+    let (dx, dy) = (far(grip.pointer.0, pointer.0), far(grip.pointer.1, pointer.1));
+    let corner = (grip.corner.0 + dx, grip.corner.1 + dy);
+    grip.moved |= dx.abs().max(dy.abs()) > SLIP;
+    let (moved, start) = (grip.moved, grip.corner);
+    if drag.phase == Phase::Move {
+        if moved {
+            put(Some(corner));
+        }
+        return;
+    }
+    panel.grip = None;
+    if drag.cancelled() {
+        if moved {
+            put(Some(start));
+        }
+    } else if moved {
+        put(Some(corner));
+        keep(Some(kept(corner, &areas())));
+    } else if drag.clicks == 2 {
+        put(None);
+        keep(None);
+    }
+}
+
 pub fn show(app: &App) {
     let Some(panel) = PANEL.get() else {
         return;
@@ -138,6 +245,10 @@ pub fn show(app: &App) {
         (before, Some(Shown { look, dark, timers })) => {
             let levels = app.voice.levels.clone();
             let first = before.is_none();
+            if first {
+                let at = app.state.read().settings.panel_at;
+                put(at.map(|(x, y)| (x as f32, y as f32)));
+            }
             panel.update(move |panel, tx| {
                 panel.look = look;
                 panel.timers = timers;
@@ -230,7 +341,6 @@ fn head(look: &Look, pal: &Pal, still: bool) -> El {
         .pr(10.0)
         .gap(10.0)
         .center_y()
-        .window_drag()
         .child(logo::mark(pal, "panel-mark", 20.0, look.stage == Stage::Thinking && !still))
         .child(
             label(look.title.clone(), 13.5, pal.secondary)
@@ -240,6 +350,16 @@ fn head(look: &Look, pal: &Pal, still: bool) -> El {
                 .grow(1.0)
                 .min_w(0.0),
         )
+        .child({
+            let aloud = look.aloud;
+            let (glyph, name) = if aloud {
+                (&icons::SOUND, "Answers are spoken. Press to stop speaking them")
+            } else {
+                (&icons::SOUND_OFF, "Answers are only written. Press to hear them")
+            };
+            round(pal, "panel-speaker", glyph, name)
+                .on_press(move |_: &mut Panel| tell(move |app, tx| app.voice_speaker(!aloud, tx)))
+        })
         .child(round(pal, "panel-open", &icons::OPEN, "Open in Orryn").on_press(|_: &mut Panel| {
             tell(|app, tx| app.leave_panel(tx));
             if let Some(summon) = SUMMON.get() {
@@ -398,6 +518,39 @@ fn actions(look: &Look, pal: &Pal) -> El {
     line
 }
 
+fn progress(pal: &Pal, steps: &[Step]) -> El {
+    col().key("panel-steps").w_full().gap(8.0).transition(arrive()).children(steps.iter().enumerate().map(
+        |(at, step)| {
+            let (glyph, ink, words) = match step {
+                Step { failed: true, .. } => (&icons::CLOSE, pal.danger, pal.muted),
+                Step { done: true, .. } => (&icons::CHECK, pal.accent, pal.muted),
+                _ => (&icons::MORE, pal.accent, pal.text),
+            };
+            row()
+                .key(format!("panel-step{at}"))
+                .w_full()
+                .gap(10.0)
+                .center_y()
+                .child(icon(glyph, 14.0).color(ink).shrink())
+                .child(label(step.label.clone(), 13.5, words).truncate().grow(1.0).min_w(0.0))
+        },
+    ))
+}
+
+fn ideas(pal: &Pal, look: &Look) -> El {
+    row().key("panel-ideas").w_full().gap(8.0).flex_wrap().transition(arrive()).children(
+        look.ideas.iter().enumerate().map(|(at, idea)| {
+            let asked = idea.clone();
+            button(pal, format!("panel-idea{at}"), idea.clone(), Kind::Secondary).hit().on_press(
+                move |_: &mut Panel| {
+                    let asked = asked.clone();
+                    tell(move |app, tx| app.voice_ask(&asked, tx));
+                },
+            )
+        }),
+    )
+}
+
 fn decide(pal: &Pal, ask: &Ask) -> El {
     let id = ask.id;
     let choice = |name: &str, title: String, kind: Kind, answer: Answer| {
@@ -463,6 +616,7 @@ pub fn still(app: &App, pal: &Pal, kit: &Kit) -> El {
         timers: app.spoken_timers(),
         field: app.composer.clone(),
         typing: app.voice.typing,
+        ..Panel::default()
     };
     card(&panel, pal, kit, true)
 }
@@ -493,8 +647,13 @@ fn card(panel: &Panel, pal: &Pal, kit: &Kit, still: bool) -> El {
                 label("This device has no voice for this language yet", 12.0, pal.muted).w_full().wrap(),
             );
         }
+    } else if !look.steps.is_empty() {
+        body = body.child(progress(pal, &look.steps));
     } else if !look.doing.is_empty() {
         body = body.child(label(look.doing.clone(), 13.5, pal.secondary).w_full().wrap().max_lines(2));
+    }
+    if !look.ideas.is_empty() && !panel.typing {
+        body = body.child(ideas(pal, look));
     }
     if !look.offer.is_empty() {
         let get = look.offers.then(|| {
@@ -511,7 +670,7 @@ fn card(panel: &Panel, pal: &Pal, kit: &Kit, still: bool) -> El {
     if look.ask.is_none() {
         body = body.child(actions(look, pal));
     }
-    col()
+    let card = col()
         .key("panel")
         .role("dialog")
         .label("Orryn")
@@ -525,5 +684,26 @@ fn card(panel: &Panel, pal: &Pal, kit: &Kit, still: bool) -> El {
         .motion(motion::MOVE)
         .child(head(look, pal, still))
         .child(body)
-        .child(dock(panel, pal, kit, still))
+        .child(dock(panel, pal, kit, still));
+    if still {
+        return card;
+    }
+    card.on_drag(slide)
+        .on_screen_layout(|panel: &mut Panel, [x, y, _, _]| panel.corner = Some((x - ROOM, y - ROOM)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ROOM, WIDTH, kept};
+
+    #[test]
+    fn a_dragged_panel_always_stays_in_reach() {
+        let areas = [[0.0, 25.0, 1440.0, 800.0], [1440.0, 0.0, 1920.0, 1080.0]];
+        assert_eq!(kept((300.0, 200.0), &areas), (300.0, 200.0));
+        assert_eq!(kept((-900.0, -900.0), &areas), (-ROOM, 25.0 - ROOM));
+        let (x, y) = kept((9000.0, 9000.0), &areas);
+        assert!(x + ROOM + WIDTH <= 3360.0 && y < 1080.0, "{x} {y}");
+        assert_eq!(kept((2000.0, 300.0), &areas), (2000.0, 300.0));
+        assert_eq!(kept((5.0, 5.0), &[]), (5.0, 5.0));
+    }
 }

@@ -132,17 +132,21 @@ fn removes_echo(client: &IAudioClient2) -> bool {
 }
 
 struct Lines {
-    microphone: Line,
-    capture: IAudioCaptureClient,
+    microphone: Option<(Line, IAudioCaptureClient)>,
     speaker: Option<(Line, IAudioRenderClient, u32)>,
 }
 
 fn open(kind: Kind) -> windows::core::Result<Lines> {
     let call = kind == Kind::Both;
     unsafe {
-        let microphone = line(eCapture, call)?;
-        let capture = microphone.client.GetService()?;
-        let speaker = if call {
+        let microphone = if kind.hears() {
+            let microphone = line(eCapture, call)?;
+            let capture = microphone.client.GetService()?;
+            Some((microphone, capture))
+        } else {
+            None
+        };
+        let speaker = if kind.speaks() {
             let speaker = line(eRender, call)?;
             let (render, size) = (speaker.client.GetService()?, speaker.client.GetBufferSize()?);
             speaker.client.Start()?;
@@ -150,8 +154,10 @@ fn open(kind: Kind) -> windows::core::Result<Lines> {
         } else {
             None
         };
-        microphone.client.Start()?;
-        Ok(Lines { microphone, capture, speaker })
+        if let Some((microphone, _)) = &microphone {
+            microphone.client.Start()?;
+        }
+        Ok(Lines { microphone, speaker })
     }
 }
 
@@ -165,21 +171,23 @@ impl Lines {
     ) -> windows::core::Result<()> {
         const WAIT: u32 = 200;
         unsafe {
-            let mut events = vec![self.microphone.ready.0];
-            events.extend(self.speaker.iter().map(|(speaker, _, _)| speaker.ready.0));
+            let microphone = self.microphone.iter().map(|(line, _)| line.ready.0);
+            let speaker = self.speaker.iter().map(|(line, _, _)| line.ready.0);
+            let events: Vec<HANDLE> = microphone.chain(speaker).collect();
             WaitForMultipleObjects(&events, false, WAIT);
-            while self.capture.GetNextPacketSize()? > 0 {
-                let (mut data, mut count, mut flags) = (std::ptr::null_mut(), 0, 0);
-                self.capture
-                    .GetBuffer(&mut data, &mut count, &mut flags, None, None)?;
-                let silent = flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0;
-                let samples = if silent || data.is_null() {
-                    vec![0.0; count as usize]
-                } else {
-                    std::slice::from_raw_parts(data.cast::<f32>(), count as usize).to_vec()
-                };
-                self.capture.ReleaseBuffer(count)?;
-                let _ = heard.send(Input::Sound(lower.resample(&samples, false)));
+            if let Some((_, capture)) = &self.microphone {
+                while capture.GetNextPacketSize()? > 0 {
+                    let (mut data, mut count, mut flags) = (std::ptr::null_mut(), 0, 0);
+                    capture.GetBuffer(&mut data, &mut count, &mut flags, None, None)?;
+                    let silent = flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0;
+                    let samples = if silent || data.is_null() {
+                        vec![0.0; count as usize]
+                    } else {
+                        std::slice::from_raw_parts(data.cast::<f32>(), count as usize).to_vec()
+                    };
+                    capture.ReleaseBuffer(count)?;
+                    let _ = heard.send(Input::Sound(lower.resample(&samples, false)));
+                }
             }
             if let Some((speaker, render, size)) = &self.speaker {
                 let ahead = (SPEAKER as u32 / 25).min(*size);
@@ -196,7 +204,7 @@ impl Lines {
 
     fn changed(&self, call: bool) -> bool {
         let other = |flow, line: &Line| device(flow, call).is_ok_and(|(_, name)| name != line.name);
-        other(eCapture, &self.microphone)
+        self.microphone.as_ref().is_some_and(|(line, _)| other(eCapture, line))
             || self.speaker.as_ref().is_some_and(|(line, _, _)| other(eRender, line))
     }
 }
@@ -204,7 +212,9 @@ impl Lines {
 impl Drop for Lines {
     fn drop(&mut self) {
         unsafe {
-            let _ = self.microphone.client.Stop();
+            if let Some((microphone, _)) = &self.microphone {
+                let _ = microphone.client.Stop();
+            }
             if let Some((speaker, _, _)) = &self.speaker {
                 let _ = speaker.client.Stop();
             }
@@ -222,7 +232,7 @@ impl Sound {
     }
 
     pub fn rate(&self) -> i32 {
-        if self.kind == Kind::Both { SPEAKER } else { 0 }
+        if self.kind.speaks() { SPEAKER } else { 0 }
     }
 
     pub fn stale(&self) -> bool {
@@ -256,7 +266,8 @@ impl Sound {
                         return;
                     }
                 };
-                let _ = tell.send(Ok(removes_echo(&lines.microphone.client)));
+                let clean = lines.microphone.as_ref().is_some_and(|(line, _)| removes_echo(&line.client));
+                let _ = tell.send(Ok(clean));
                 let mut checked = std::time::Instant::now();
                 while !stopped.load(Ordering::Acquire) {
                     let broken = lines.turn(&lower, &heard, &queue, &levels).is_err();
@@ -274,7 +285,10 @@ impl Sound {
         let clean = opened
             .recv()
             .unwrap_or_else(|_| Err("Windows sound is not available".into()))
-            .map_err(|e| format!("The microphone could not be opened: {e}"))?;
+            .map_err(|e| {
+                let what = if kind.hears() { "microphone" } else { "speaker" };
+                format!("The {what} could not be opened: {e}")
+            })?;
         Ok(Self {
             kind,
             clean: clean && kind == Kind::Both,

@@ -45,7 +45,12 @@ Only the latest release on `main` receives security fixes.
   asks before it uses each app in a reply. In every mode it asks before pressing
   Enter or a button whose name looks like it sends, buys or deletes. That check
   reads button names, so it can miss one.
-- Orryn refuses system settings, installers, terminals, password apps and known
+- Orryn can change a few settings directly when you ask, such as the theme, volume
+  or brightness, and asks before it turns Wi-Fi or Bluetooth on or off, except in
+  Auto run and Full auto. In the system's Settings app it asks before each switch,
+  except in those two modes, and refuses parts whose name is about security,
+  privacy, passwords, accounts or permissions.
+- Orryn refuses installers, terminals, password apps and known
   banking and payment apps by name, and does not type into password fields. The
   list cannot name every such app. What it reads from a screen goes only to the
   model on your device, and the web is blocked for the rest of that reply.

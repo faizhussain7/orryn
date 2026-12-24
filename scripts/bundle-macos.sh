@@ -52,6 +52,7 @@ cat >"$APP/Contents/Info.plist" <<PLIST
   <key>NSLocationWhenInUseUsageDescription</key><string>Orryn reads where you are when you ask.</string>
   <key>NSPhotoLibraryUsageDescription</key><string>Orryn lists your recent photos when you ask. Photos stay on this Mac.</string>
   <key>NSMicrophoneUsageDescription</key><string>Orryn listens when you talk to it. What you say stays on this Mac.</string>
+  <key>NSBluetoothAlwaysUsageDescription</key><string>Orryn turns Bluetooth on or off when you ask it to.</string>
   <key>NSAppleEventsUsageDescription</key><string>Commands you approve in Orryn can control other apps.</string>
   <key>UTImportedTypeDeclarations</key>
   <array><dict>

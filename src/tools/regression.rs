@@ -158,11 +158,12 @@ fn commands_and_file_writes_ask_unless_the_user_allowed_them() {
 #[test]
 fn the_opening_prompt_stays_small() {
     let guide = super::guide(true, true, true);
-    let tools: usize = everything()
+    let each: Vec<(String, usize)> = everything()
         .iter()
-        .map(|tool| tool["function"].to_string().len())
-        .sum();
-    assert!(guide.len() + tools < 9_000, "guide {} and tools {tools} letters", guide.len());
+        .map(|tool| (tool["function"]["name"].to_string(), tool["function"].to_string().len()))
+        .collect();
+    let tools: usize = each.iter().map(|(_, letters)| letters).sum();
+    assert!(guide.len() + tools < 9_000, "guide {} and tools {tools} letters: {each:?}", guide.len());
 }
 
 #[test]
@@ -180,5 +181,46 @@ fn the_guide_never_says_the_opposite_of_the_tools() {
     assert!(!guide.contains("cannot download"));
     for old in ["web_search", "read_page", "open_app"] {
         assert!(!guide.contains(old), "{old}");
+    }
+}
+
+#[test]
+fn a_setting_is_changed_by_its_own_tool() {
+    use crate::controls::Setting;
+    for (written, setting, value) in [
+        (r#"{"setting":"theme","value":"light"}"#, Setting::Theme, "light"),
+        (r#"{"setting":"dark mode","value":true}"#, Setting::Theme, "dark"),
+        (r#"{"setting":"volume","value":30}"#, Setting::Volume, "30"),
+        (r#"{"setting":"wifi","value":"off"}"#, Setting::Wifi, "off"),
+        (r#"{"setting":"page","value":"display"}"#, Setting::Page, "display"),
+    ] {
+        let text = format!("<tool_call>{{\"name\":\"change_setting\",\"arguments\":{written}}}</tool_call>");
+        match &super::extract_llm_tool_calls(&text)[0].1 {
+            Ok(super::ToolCall::ChangeSetting { setting: found, value: to }) => {
+                assert_eq!((*found, to.as_str()), (setting, value), "{written}");
+            }
+            other => panic!("{written}: {other:?}"),
+        }
+    }
+    let wrong = "<tool_call>{\"name\":\"change_setting\",\"arguments\":{\"setting\":\"password\",\"value\":\"1\"}}</tool_call>";
+    assert!(super::extract_llm_tool_calls(wrong)[0].1.is_err());
+    let blue = "```json\n{\"name\":\"change_setting\",\"arguments\":{\"setting\":\"theme\",\"value\":\"blue\"}}\n```";
+    let error = super::extract_llm_tool_calls(blue)[0].1.clone().unwrap_err();
+    assert!(error.contains("dark, light or toggle"), "{error}");
+}
+
+#[test]
+fn notification_buttons_are_read_from_lines_and_objects() {
+    for written in [r#"["Call Ana: tel:123"]"#, r#"[{"label":"Call Ana","link":"tel:123"}]"#] {
+        let text = format!(
+            "<tool_call>{{\"name\":\"show_notification\",\"arguments\":{{\"title\":\"Ana\",\"body\":\"Late\",\"buttons\":{written}}}}}</tool_call>"
+        );
+        match &super::extract_llm_tool_calls(&text)[0].1 {
+            Ok(super::ToolCall::SendReminder { design }) => {
+                assert_eq!(design.buttons[0].label, "Call Ana", "{written}");
+                assert_eq!(design.buttons[0].link, "tel:123", "{written}");
+            }
+            other => panic!("{written}: {other:?}"),
+        }
     }
 }

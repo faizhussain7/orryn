@@ -19,10 +19,10 @@ use crate::care::Pace;
 
 use super::eyes::{self, Eyes, Look, SIGHT};
 use super::graphics::{self, Place};
-use super::template::Template;
+use super::template::{Calls, Template};
 use super::thoughts::Follow;
 use super::loops;
-use super::{ChatMsg, GenerationStats, InferenceEngine, Photo, Wish};
+use super::{ChatMsg, GenerationStats, InferenceEngine, Photo, Shape, Wish};
 
 const START_CTX: u32 = if cfg!(target_os = "android") {
     6144
@@ -1042,9 +1042,10 @@ impl InferenceEngine for LlamaEngine {
             _ => (messages, ""),
         };
         let vocab = model.vocab();
-        let Wish { think, page, steady, settled, gentle } = self.wish;
+        let Wish { shape, think, page, steady, settled, gentle } = self.wish;
         let kept = settled && rt.thinks && rt.template.profile.switch_moves_start;
-        let budget = think.unwrap_or(SETTLED_THOUGHT);
+        let brief = if shape == Shape::Verdict { 1 } else { SETTLED_THOUGHT };
+        let budget = think.unwrap_or(brief);
         let think = think.is_some() || kept;
         rt.thinks = think;
         rt.pace = Pace::new(gentle);
@@ -1111,17 +1112,22 @@ impl InferenceEngine for LlamaEngine {
             .unwrap_or(42);
 
         let profile = &rt.template.profile;
-        let grammar = profile
-            .calls
-            .as_ref()
-            .filter(|_| profile.tools && !tools.is_empty() && !page)
-            .and_then(|calls| {
+        let calls = profile.calls.as_ref().filter(|_| profile.tools && !tools.is_empty() && !page);
+        let grammar = match shape {
+            Shape::Verdict => LlamaSampler::grammar(model, super::grammar::VERDICT, "root").ok(),
+            Shape::Call => {
+                let own = calls.cloned().unwrap_or_else(Calls::plain);
+                super::grammar::tool_calls(&own, tools)
+                    .and_then(|text| LlamaSampler::grammar(model, &text, "root").ok())
+            }
+            Shape::Free => calls.and_then(|calls| {
                 let &[open] = &vocab.tokenize(calls.open.as_bytes(), false, true)[..] else {
                     return None;
                 };
                 let text = super::grammar::tool_calls(calls, tools)?;
                 LlamaSampler::grammar_lazy_patterns(model, &text, "root", &[], &[open]).ok()
-            });
+            }),
+        };
         let mut musing = sampler(model, seed, page, steady, None);
         let mut answering = sampler(model, seed, page, steady, grammar);
         let marks = profile.thoughts.clone();

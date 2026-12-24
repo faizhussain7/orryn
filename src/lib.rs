@@ -9,6 +9,7 @@ mod browser;
 pub mod care;
 pub mod chat;
 pub mod compare;
+pub mod controls;
 pub mod crypto;
 pub mod device;
 mod documents;

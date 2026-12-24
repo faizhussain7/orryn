@@ -51,6 +51,19 @@ pub struct Calls {
     pub quote: String,
 }
 
+impl Calls {
+    pub fn plain() -> Self {
+        Self {
+            style: Style::Json,
+            open: "<tool_call>".into(),
+            close: "</tool_call>".into(),
+            before: "\n{\"name\": \"".into(),
+            between: "\", \"arguments\": ".into(),
+            quote: "\"".into(),
+        }
+    }
+}
+
 impl Default for Thoughts {
     fn default() -> Self {
         Self {

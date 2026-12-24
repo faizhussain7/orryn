@@ -1,5 +1,6 @@
 use serde_json::Value;
 
+use crate::controls::Setting;
 use crate::notify::{Design, Link};
 
 use super::registry::{COMPUTER_FACTS, FACTS, PHONE_FACTS, TOOLS, fact, tool_parameters_schema};
@@ -499,9 +500,15 @@ fn design(args: &Value) -> Design {
         pinned: yes("pinned"),
         buttons: items("buttons")
             .iter()
-            .map(|button| Link {
-                label: text(button, "label"),
-                link: text(button, "link"),
+            .map(|button| match button.as_str().and_then(|line| line.split_once(':')) {
+                Some((label, link)) => Link {
+                    label: label.trim().into(),
+                    link: link.trim().into(),
+                },
+                None => Link {
+                    label: text(button, "label"),
+                    link: text(button, "link"),
+                },
             })
             .collect(),
         tag: text(args, "tag"),
@@ -618,6 +625,17 @@ fn parse_tool_value(val: &Value, seq: usize) -> Option<Read> {
             let name = arg_str("name");
             (!name.is_empty()).then_some(ToolCall::OpenApp { name })
         }
+        "change_setting" | "set_setting" => {
+            let value = match args.get("value") {
+                Some(Value::String(value)) => value.clone(),
+                Some(Value::Null) | None => String::new(),
+                Some(other) => other.to_string(),
+            };
+            Setting::named(&arg_str("setting")).and_then(|setting| {
+                let value = setting.value(&value)?;
+                Some(ToolCall::ChangeSetting { setting, value })
+            })
+        }
         "use_app" => {
             let app = [arg_str("app"), arg_str("name")].concat();
             let task = arg_str("task");
@@ -636,6 +654,7 @@ fn parse_tool_value(val: &Value, seq: usize) -> Option<Read> {
         }
         "tap" | "click" => Some(ToolCall::Tap {
             item: arg_i64("item", 0).max(0) as usize,
+            how: crate::screen::Press::named(&arg_str("how")),
         }),
         "type_text" => Some(ToolCall::TypeText {
             item: arg_i64("item", 0).max(0) as usize,
@@ -859,11 +878,18 @@ fn unfit_call(name: &str, args: &Value) -> String {
     let Some((known, required)) = properties(name) else {
         return unread_call("");
     };
+    let setting = args["setting"].as_str().and_then(Setting::named).map(Setting::takes);
     let needs: Vec<String> = required
         .iter()
-        .map(|key| match known[key]["description"].as_str() {
-            Some(hint) => format!("{key} ({hint})"),
-            None => key.clone(),
+        .map(|key| {
+            let hint = match &setting {
+                Some(takes) if key == "value" => Some(takes.as_str()),
+                _ => known[key]["description"].as_str(),
+            };
+            match hint {
+                Some(hint) => format!("{key} ({hint})"),
+                None => key.clone(),
+            }
         })
         .collect();
     format!(

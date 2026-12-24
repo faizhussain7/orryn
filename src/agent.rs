@@ -256,7 +256,15 @@ pub struct Spoken {
     pub reply: bool,
 }
 
-const SPOKEN: &str = "\n\n(Spoken aloud. Answer in one to three short sentences. No lists, tables or cards.";
+pub(crate) const SPOKEN: &str = "\n\n(Spoken aloud. If this asks for something to be done, do it with your tools first, one step after another. Then answer in one to three short sentences. No lists, tables or cards.";
+pub(crate) const ANNOUNCED: &str = "Check only the reply above. Does it say that something is being done, will be done or was done on this device or the web, or that you cannot do it? Answer yes or no.";
+pub(crate) const DO_IT: &str = "Nothing has been done yet. Saying it does not do it. Call the tool that takes the first step now.";
+const GOING_ON: &str = "Check only the reply above. Does it say that another step is being done now or will be done next? Answer yes or no.";
+const NEXT_STEP: &str = "That step has not been done yet. Call the tool that does it now.";
+const RAMBLING: &str = "Do not explain or plan. Use the first tool now, or answer me directly in one or two sentences.";
+const NOTHING_DONE: &str = "\n\n*Nothing was done on this device in this reply.*";
+const PRESSES: usize = 2;
+const TALK: usize = 600;
 const REPLY: &str = " Write only the reply itself, as the person would send it.";
 const UNSURE: &str = " The words were written down by ear and may be misspelled, so read them by their sound. If they still make no sense, ask the person to say it again.";
 
@@ -597,7 +605,13 @@ impl Worker {
                 None,
             ));
         });
-        let engine = llm::build_engine(&self.state, think, page);
+        let translating = spoken.as_ref().is_some_and(|spoken| spoken.from.is_some());
+        let writing = page || translating || spoken.as_ref().is_some_and(|spoken| spoken.reply);
+        let engine = if spoken.is_some() && !writing {
+            llm::build_step_engine(&self.state, think)
+        } else {
+            llm::build_engine(&self.state, think, page)
+        };
         let load_ms = load_start.elapsed().as_millis() as u64;
         let label = engine.label().to_string();
         let usable = engine.supports_tools();
@@ -628,7 +642,6 @@ impl Worker {
                 )
             });
         }
-        let translating = spoken.as_ref().is_some_and(|spoken| spoken.from.is_some());
         let shapes = !page && !translating && self.state.read().settings.show_cards;
         let context = system_prompt(&memory_context, device_tools, web_tools, shapes);
         let example = tools::example(&prompt)
@@ -746,6 +759,9 @@ impl Worker {
             .any(|m| matches!(m, ChatMsg::User { text, .. } if text.starts_with(tools::RAN)));
         let mut truncated = false;
         let mut acted = false;
+        let mut worked = false;
+        let mut pressed = 0usize;
+        let mut must_call = false;
         if let Some(url) = first.filter(|_| web_tools && !private && !self.cancelled()) {
             let call = ToolCall::Browse {
                 url: url.clone(),
@@ -753,6 +769,7 @@ impl Worker {
             };
             let out = self.explore(&call, &prompt, &mut asked, false, &mut work, &mut cited);
             acted = out.ok;
+            worked = out.ok;
             stepping = out.ok;
             web_read = true;
             let record = llm::ToolCallRecord {
@@ -809,8 +826,13 @@ impl Worker {
             let mut saw_tool_tag = false;
             let mut last_wake = Instant::now();
             let mut last_save = Instant::now();
-            let stepper = (stepping || force_synthesis)
-                .then(|| llm::build_step_engine(&self.state, quick.filter(|_| !force_synthesis)));
+            let stepper = if std::mem::take(&mut must_call) && allow_tools {
+                Some(llm::build_shaped_engine(&self.state, llm::Shape::Call))
+            } else {
+                (stepping || force_synthesis).then(|| {
+                    llm::build_step_engine(&self.state, quick.filter(|_| !force_synthesis))
+                })
+            };
             let outcome = stepper.as_ref().unwrap_or(&engine).generate_stream(
                 &messages,
                 if allow_tools { &schemas } else { &[] },
@@ -985,6 +1007,7 @@ impl Worker {
                     .then(|| screen::unsent(&work))
                     .flatten();
                 let mut about_reply = true;
+                let mut only_talk = false;
                 let push = if garbled {
                     unread += 1;
                     Some(tools::unread_call(reasoning::answer(&raw)))
@@ -1001,13 +1024,25 @@ impl Worker {
                 {
                     figured = true;
                     Some(note)
-                } else if nudged {
-                    None
-                } else {
-                    let push = stalled(answer, seen_calls.is_empty() && !stepping);
-                    nudged = push.is_some();
+                } else if !nudged && answer.split_whitespace().count() > MUSING / 2 && musing(answer) {
+                    nudged = true;
                     about_reply = false;
-                    push.map(str::to_string)
+                    Some(RAMBLING.to_string())
+                } else {
+                    let (check, order) = if worked { (GOING_ON, NEXT_STEP) } else { (ANNOUNCED, DO_IT) };
+                    only_talk = !writing
+                        && !declined
+                        && turned_down.is_empty()
+                        && (pressed < PRESSES || !worked)
+                        && (1..TALK).contains(&answer.chars().count())
+                        && self.agrees(&messages, answer, check, &schemas, &context);
+                    let press = only_talk && pressed < PRESSES;
+                    if press {
+                        pressed += 1;
+                        must_call = true;
+                        about_reply = false;
+                    }
+                    press.then(|| order.to_string())
                 };
                 if let Some(push) = push {
                     keep(false);
@@ -1027,11 +1062,10 @@ impl Worker {
                     continue;
                 }
                 if !answer.is_empty() {
-                    let untrue = !acted && claims(answer);
                     self.publish(|p| {
                         p.text = cleaned.clone();
-                        if untrue {
-                            p.text.push_str("\n\n*Orryn did not open, download or install anything in this reply.*");
+                        if only_talk && !worked {
+                            p.text.push_str(NOTHING_DONE);
                         }
                     });
                     break;
@@ -1163,6 +1197,14 @@ impl Worker {
                     });
                     web_allowed = Some(allowed);
                     (!allowed).then_some(DECLINED)
+                } else if !alone && call.interrupts() {
+                    let note = "This can cut off a call, a download or headphones that are in use.";
+                    if self.permit(&call, "Change this setting?", note, &mut asked) {
+                        None
+                    } else {
+                        turned_down.insert(key.clone());
+                        Some(DECLINED)
+                    }
                 } else {
                     None
                 };
@@ -1192,6 +1234,7 @@ impl Worker {
                         _ => {}
                     }
                     web_read = true;
+                    worked = true;
                     self.remember(&record);
                     results.push(ChatMsg::Tool {
                         call_id: record.id.clone(),
@@ -1249,6 +1292,10 @@ impl Worker {
                 } else {
                     self.run_tool_step(&call, None, false)
                 };
+                if let ToolCall::ChangeSetting { setting, .. } = &call {
+                    let same = format!("ChangeSetting {{ setting: {setting:?},");
+                    seen_calls.retain(|seen| *seen == key || !seen.starts_with(&same));
+                }
                 self.remember(&record);
                 if !out.ok {
                     let failed = failures.entry(key.clone()).or_default();
@@ -1257,11 +1304,17 @@ impl Worker {
                         seen_calls.remove(&key);
                     }
                 }
+                worked |= out.ok;
                 acted |= out.ok
                     && (acts
                         || on_web
                         || call.on_screen()
-                        || matches!(call, ToolCall::OpenApp { .. } | ToolCall::OpenFile { .. }));
+                        || matches!(
+                            call,
+                            ToolCall::OpenApp { .. }
+                                | ToolCall::OpenFile { .. }
+                                | ToolCall::ChangeSetting { .. }
+                        ));
                 if on_web {
                     web_read = true;
                 } else {
@@ -1366,6 +1419,32 @@ impl Worker {
                 looped: false,
             }),
         })
+    }
+
+    fn agrees(
+        &self,
+        messages: &[ChatMsg],
+        answer: &str,
+        check: &str,
+        schemas: &[serde_json::Value],
+        context: &str,
+    ) -> bool {
+        let mut asked = messages.to_vec();
+        asked.push(ChatMsg::Assistant {
+            thought: String::new(),
+            content: answer.to_string(),
+            tool_calls: Vec::new(),
+        });
+        asked.push(ChatMsg::user(check));
+        let mut verdict = String::new();
+        llm::build_shaped_engine(&self.state, llm::Shape::Verdict)
+            .generate_stream(&asked, schemas, context, &self.turn.cancel, &mut |piece| {
+                verdict.push_str(piece);
+                true
+            })
+            .is_ok()
+            && !self.cancelled()
+            && reasoning::answer(&verdict).trim() == "yes"
     }
 
     fn source(&self, url: &str, title: &str, snippet: &str) {
@@ -2135,110 +2214,6 @@ fn cite(cited: &mut Vec<String>, opened: bool) {
     }
 }
 
-fn claims(answer: &str) -> bool {
-    const DONE: &[&str] = &[
-        "downloaded",
-        "installed",
-        "opened",
-        "completed the install",
-        "completed the download",
-    ];
-    let lower = answer.to_lowercase().replace('\u{2019}', "'");
-    let says = DONE.iter().any(|done| {
-        [
-            "i ",
-            "i've ",
-            "i have ",
-            "i just ",
-            "i've just ",
-            "i have just ",
-        ]
-        .iter()
-        .any(|who| {
-            let said = format!("{who}{done}");
-            lower
-                .match_indices(&said)
-                .any(|(at, _)| !lower[..at].ends_with(|c: char| c.is_alphanumeric()))
-        })
-    });
-    says || [
-        "found and installed",
-        "found and downloaded",
-        "(i completed)",
-        "\u{2705} downloaded",
-        "\u{2705} installed",
-    ]
-    .iter()
-    .any(|said| lower.contains(said))
-}
-
-fn stalled(answer: &str, untried: bool) -> Option<&'static str> {
-    if answer.split_whitespace().count() > MUSING / 2 && musing(answer) {
-        return Some(
-            "Do not explain or plan. Use the first tool now, or answer me directly in one or two sentences.",
-        );
-    }
-    const REFUSALS: &[&str] = &[
-        "can't access",
-        "cannot access",
-        "can't browse",
-        "cannot browse",
-        "cannot directly",
-        "can't directly",
-        "don't have access",
-        "do not have access",
-        "do not have the ability",
-        "don't have the ability",
-        "unable to access",
-        "can't show",
-        "cannot show",
-        "can't display",
-        "cannot display",
-        "can't send",
-        "cannot send",
-        "can't control",
-        "cannot control",
-        "can't interact",
-        "cannot interact",
-        "directly interact",
-        "unable to interact",
-        "unable to send",
-        "not able to send",
-        "don't have a tool",
-        "do not have a tool",
-    ];
-    const PROMISES: &[&str] = &[
-        "let me check",
-        "let me find",
-        "let me list",
-        "let me look",
-        "let me open",
-        "let me read",
-        "let me search",
-        "let me try",
-        "i'll check",
-        "i'll look",
-        "i'll open",
-        "i'll read",
-        "i'll search",
-        "i will check",
-        "i will look",
-        "i will open",
-        "i will read",
-        "i will search",
-    ];
-    let lower = answer.to_lowercase().replace('\u{2019}', "'");
-    let ending: String = lower
-        .chars()
-        .skip(lower.chars().count().saturating_sub(160))
-        .collect();
-    if lower.len() < 600 && PROMISES.iter().any(|words| ending.contains(words)) {
-        return Some("Do it now with a tool, then answer.");
-    }
-    (untried && REFUSALS.iter().any(|words| lower.contains(words)))
-        .then_some("You have tools for this. If my request needs one, use it now, then answer.")
-}
-
 fn evidence(messages: &[ChatMsg], example: &str) -> String {
     let mut text = String::new();
     for message in messages {
@@ -2271,18 +2246,4 @@ fn append(context: &mut String, more: &str) {
         context.push_str("\n\n");
     }
     context.push_str(more);
-}
-
-#[cfg(test)]
-mod tests {
-    use super::claims;
-
-    #[test]
-    fn claims_of_finished_work_are_noticed() {
-        assert!(claims("Here's what I found and installed:"));
-        assert!(claims("- \u{2705} Downloaded Alfred from a site"));
-        assert!(claims("I\u{2019}ve downloaded the file."));
-        assert!(!claims("Once you have installed it, open Settings."));
-        assert!(!claims("Wiki downloaded pages are stored on disk."));
-    }
 }

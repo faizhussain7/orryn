@@ -141,6 +141,18 @@ icon!(
     "o-screen",
     r#"<rect x="4" y="5" width="16" height="11" rx="2"/><path d="M9 20h6"/>"#
 );
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+icon!(
+    SOUND,
+    "o-sound",
+    r#"<path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5z"/><path d="M15.5 9a4.2 4.2 0 0 1 0 6M18 6.5a7.8 7.8 0 0 1 0 11"/>"#
+);
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+icon!(
+    SOUND_OFF,
+    "o-sound-off",
+    r#"<path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5z"/><path d="M16 10l4.5 4.5M20.5 10L16 14.5"/>"#
+);
 icon!(CLOSE, "o-close", r#"<path d="M6 6l12 12M18 6L6 18"/>"#);
 icon!(FILE, "o-file", r#"<path d="M7 3h7l5 5v13H7zM14 3v5h5"/>"#);
 icon!(

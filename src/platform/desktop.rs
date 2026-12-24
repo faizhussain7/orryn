@@ -1,20 +1,29 @@
 #[cfg(target_os = "macos")]
 use std::process::{Command, Stdio};
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::channel;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
 #[cfg(target_os = "macos")]
 use super::macos as system;
 #[cfg(target_os = "macos")]
+use super::macos_controls as controls;
+#[cfg(target_os = "macos")]
 use super::macos_screen as screen;
 #[cfg(target_os = "windows")]
 use super::windows as system;
 #[cfg(target_os = "windows")]
+use super::windows_controls as controls;
+#[cfg(target_os = "windows")]
 use super::windows_screen as screen;
 
 const ANSWER: Duration = Duration::from_secs(120);
+const PAUSE: Duration = Duration::from_millis(150);
+const PATIENCE: Duration = Duration::from_millis(900);
+const SETTLING: Duration = Duration::from_secs(3);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Status {
@@ -128,6 +137,30 @@ fn photos(limit: usize) -> String {
     out
 }
 
+static MARK: AtomicU64 = AtomicU64::new(0);
+
+pub fn marked(screen: Value) -> Value {
+    let mut hash = DefaultHasher::new();
+    screen.to_string().hash(&mut hash);
+    MARK.store(hash.finish(), Ordering::Relaxed);
+    screen
+}
+
+pub fn settled(read: impl Fn() -> Result<Value, String>) -> Result<Value, String> {
+    let (began, before) = (Instant::now(), MARK.load(Ordering::Relaxed));
+    let mut last = None;
+    loop {
+        std::thread::sleep(PAUSE);
+        let screen = read()?;
+        let mark = MARK.load(Ordering::Relaxed);
+        let quiet = last == Some(mark) && (mark != before || began.elapsed() > PATIENCE);
+        if quiet || began.elapsed() > SETTLING {
+            return Ok(screen);
+        }
+        last = Some(mark);
+    }
+}
+
 fn connected() -> bool {
     std::net::UdpSocket::bind("0.0.0.0:0").is_ok_and(|s| s.connect("1.1.1.1:53").is_ok())
 }
@@ -158,13 +191,16 @@ pub fn call(method: &str, args: &str) -> Result<String, String> {
         "screenFind" => screen::find(text("app"))?,
         "screenOpen" => screen::open(text("id"), text("name"))?,
         "screenLook" => screen::look()?,
-        "screenTap" => screen::tap(text("id"), number("item"), text("label"))?,
+        "screenTap" => screen::tap(text("id"), number("item"), text("label"), text("how"))?,
         "screenType" => screen::type_text(text("id"), number("item"), text("text"))?,
         "screenPress" => screen::press(text("id"), text("key"))?,
         "insert" => json!(screen::insert(text("text"))),
         "openApp" => json!(system::open_app(text("name"))),
         "media" => json!(system::media(text("action"))),
         "volume" => json!(system::volume(text("action"), number("level"))),
+        "controlState" => json!(controls::state(text("name"))),
+        "controlSet" => json!(controls::set(text("name"), text("value"))?),
+        "controlPage" => json!(controls::page(text("name"))),
         #[cfg(target_os = "macos")]
         "listPhotos" => json!(system::photos(limit)),
         #[cfg(target_os = "windows")]
