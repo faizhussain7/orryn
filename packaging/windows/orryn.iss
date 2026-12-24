@@ -93,6 +93,7 @@ begin
   Desktop.Height := ScaleY(20);
   Desktop.Caption := 'Add Orryn to the desktop too';
   Desktop.Checked := True;
+  WizardForm.FilenameLabel.Visible := False;
 end;
 
 function OnDesktop: Boolean;

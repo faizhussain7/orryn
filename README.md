@@ -362,8 +362,6 @@ Install the Visual Studio C++ build tools, CMake, [Ninja](https://ninja-build.or
 $env:CMAKE_GENERATOR = "Ninja"
 cargo run --release
 ```
-
-With [Inno Setup 6.7](https://jrsoftware.org/isdl.php) installed, `scripts/package-windows.ps1` turns a release build, together with the built-in browser described below, into the setup in `dist`.
 </details>
 
 <details>

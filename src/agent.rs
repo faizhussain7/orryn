@@ -256,9 +256,9 @@ pub struct Spoken {
     pub reply: bool,
 }
 
-pub(crate) const SPOKEN: &str = "\n\n(Spoken aloud. If this asks for something to be done, do it with your tools first, one step after another. Then answer in one to three short sentences. No lists, tables or cards.";
-pub(crate) const ANNOUNCED: &str = "Check only the reply above. Does it say that something is being done, will be done or was done on this device or the web, or that you cannot do it? Answer yes or no.";
-pub(crate) const DO_IT: &str = "Nothing has been done yet. Saying it does not do it. Call the tool that takes the first step now.";
+const SPOKEN: &str = "\n\n(Spoken aloud. If this asks for something to be done, do it with your tools first, one step after another. Then answer in one to three short sentences. No lists, tables or cards.";
+const ANNOUNCED: &str = "Check only the reply above. Does it say that something is being done, will be done or was done on this device or the web, or that you cannot do it? Answer yes or no.";
+const DO_IT: &str = "Nothing has been done yet. Saying it does not do it. Call the tool that takes the first step now.";
 const GOING_ON: &str = "Check only the reply above. Does it say that another step is being done now or will be done next? Answer yes or no.";
 const NEXT_STEP: &str = "That step has not been done yet. Call the tool that does it now.";
 const RAMBLING: &str = "Do not explain or plan. Use the first tool now, or answer me directly in one or two sentences.";

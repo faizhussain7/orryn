@@ -88,4 +88,11 @@ if [[ -n "${ORRYN_SIGN_IDENTITY:-}" ]]; then
 fi
 
 echo "Built $APP"
-scripts/dmg-macos.sh "$APP" "$ROOT/dist/Orryn-$VERSION-macos-$(uname -m).dmg"
+
+TOOLS="$ROOT/dist/dmg-tools"
+DMG="$ROOT/dist/Orryn-$VERSION-macos-$(uname -m).dmg"
+rm -rf "$DMG"
+python3 -m venv "$TOOLS"
+"$TOOLS/bin/pip" install --quiet --disable-pip-version-check dmgbuild==2.0.0 ds_store==1.3.4 mac_alias==2.2.4
+"$TOOLS/bin/dmgbuild" -s packaging/macos/disk.py -D app="$APP" -D here="$ROOT/packaging/macos" Orryn "$DMG" >/dev/null
+echo "Built $DMG"

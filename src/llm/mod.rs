@@ -24,8 +24,6 @@ pub mod graphics {
 #[cfg(test)]
 pub mod scripted;
 
-#[cfg(all(test, feature = "llm"))]
-mod acting;
 #[cfg(feature = "llm")]
 mod llama;
 #[cfg(feature = "llm")]
