@@ -204,6 +204,7 @@ public final class OrrynBridge {
             case "locationEnabled": return locationEnabled();
             case "location": return location();
             case "battery": return battery();
+            case "heat": return heat();
             case "connectivity": return connectivity();
             case "deviceInfo":
                 return new JSONObject()
@@ -642,6 +643,15 @@ public final class OrrynBridge {
                 .put("longitude", best.getLongitude())
                 .put("altitude", best.getAltitude())
                 .put("accuracy", best.getAccuracy());
+    }
+
+    private static int heat() {
+        PowerManager power = app.getSystemService(PowerManager.class);
+        int status = power == null ? PowerManager.THERMAL_STATUS_NONE : power.getCurrentThermalStatus();
+        if (status >= PowerManager.THERMAL_STATUS_SEVERE) {
+            return 2;
+        }
+        return status == PowerManager.THERMAL_STATUS_MODERATE ? 1 : 0;
     }
 
     private static JSONObject battery() throws JSONException {

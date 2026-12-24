@@ -626,6 +626,14 @@ fn general(app: &App, pal: &Pal, kit: &Kit, settings: &AppSettings, width: f32) 
     let mut parts = vec![
         group(pal, "Theme", "", [themes(pal, settings, width)]),
         group(pal, "Text size", "Buttons and pictures grow with the text.", [sizes(pal, settings, width)]),
+        group(pal, "Heat and battery", "", [switch(
+            pal,
+            kit,
+            "Go easier when needed",
+            "Answers slow down a little when this device is hot or its battery is low",
+            settings.go_easy,
+            |s| s.go_easy = !s.go_easy,
+        )]),
     ];
     if MOBILE {
         parts.push(group(

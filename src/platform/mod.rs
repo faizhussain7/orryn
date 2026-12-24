@@ -410,6 +410,10 @@ pub mod status {
         call("battery", json!({})).ok()
     }
 
+    pub fn heat() -> u8 {
+        call("heat", json!({})).unwrap_or(0)
+    }
+
     pub fn connectivity() -> String {
         call("connectivity", json!({})).unwrap_or_else(|_| "Unknown".into())
     }

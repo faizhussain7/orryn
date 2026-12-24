@@ -149,6 +149,7 @@ const FIND: &[(&str, Page, &str)] = &[
     ("Keep browser sign-ins", Page::Web, "login cookies"),
     ("Theme", Page::General, "dark light system colour color appearance"),
     ("Text size", Page::General, "font bigger larger smaller zoom scale"),
+    ("Heat and battery", Page::General, "hot warm slow power saver performance care"),
     ("Haptics", Page::General, "vibration touch"),
     ("Open at login", Page::General, "start startup"),
     ("Keyboard shortcuts", Page::General, "keys"),

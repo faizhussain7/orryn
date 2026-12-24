@@ -15,10 +15,12 @@ use llama_cpp_2::sampling::LlamaSampler;
 use llama_cpp_2::token::LlamaToken;
 use serde_json::{Value, json};
 
+use crate::care::Pace;
+
 use super::template::Template;
 use super::thoughts::Follow;
 use super::loops;
-use super::{ChatMsg, GenerationStats, InferenceEngine};
+use super::{ChatMsg, GenerationStats, InferenceEngine, Wish};
 
 const START_CTX: u32 = if cfg!(target_os = "android") {
     6144
@@ -73,6 +75,7 @@ struct CachedRuntime {
     window: Option<usize>,
     template: Template,
     thinks: bool,
+    pace: Pace,
 }
 
 unsafe impl Send for CachedRuntime {}
@@ -356,6 +359,7 @@ fn ensure_runtime<'a>(
             window: attention_window(model_ref),
             template,
             thinks: false,
+            pace: Pace::new(false),
         });
     }
     guard
@@ -411,22 +415,11 @@ fn sampler(
 pub struct LlamaEngine {
     label: String,
     path: PathBuf,
-    think: bool,
-    page: bool,
-    steady: bool,
-    budget: usize,
-    settled: bool,
+    wish: Wish,
 }
 
 impl LlamaEngine {
-    pub fn load(
-        path: &Path,
-        name: &str,
-        think: Option<usize>,
-        page: bool,
-        steady: bool,
-        settled: bool,
-    ) -> Result<Self, String> {
+    pub fn load(path: &Path, name: &str, wish: Wish) -> Result<Self, String> {
         if !path.exists() {
             return Err(format!("Missing model file: {}", path.display()));
         }
@@ -438,11 +431,7 @@ impl LlamaEngine {
         Ok(Self {
             label: name.to_string(),
             path: path.to_path_buf(),
-            think: think.is_some(),
-            page,
-            steady,
-            budget: think.unwrap_or(0),
-            settled,
+            wish,
         })
     }
 
@@ -716,6 +705,7 @@ fn read_steps(
         ctx.decode(batch)
             .map_err(|e| format!("Prompt decode failed: {e}"))?;
         rt.cached_tokens.extend_from_slice(&tokens[from..to]);
+        rt.pace.beat();
     }
     Ok(true)
 }
@@ -780,7 +770,7 @@ impl InferenceEngine for LlamaEngine {
             [("a", context), ("1", context), ("1", common)].map(|(text, context)| {
                 let messages = [ChatMsg::User(text.into())];
                 let (prompt, add_bos) =
-                    Self::render_prompt(rt, model, &messages, tools, context, self.think);
+                    Self::render_prompt(rt, model, &messages, tools, context, self.wish.think.is_some());
                 model.vocab().tokenize(prompt.as_bytes(), add_bos, true)
             });
         let same = |other: &[LlamaToken]| one.iter().zip(other).take_while(|(a, b)| a == b).count();
@@ -854,10 +844,12 @@ impl InferenceEngine for LlamaEngine {
             _ => (messages, ""),
         };
         let vocab = model.vocab();
-        let kept = self.settled && rt.thinks && rt.template.profile.switch_moves_start;
-        let think = self.think || kept;
-        let budget = if self.think { self.budget } else { SETTLED_THOUGHT };
+        let Wish { think, page, steady, settled, gentle } = self.wish;
+        let kept = settled && rt.thinks && rt.template.profile.switch_moves_start;
+        let budget = think.unwrap_or(SETTLED_THOUGHT);
+        let think = think.is_some() || kept;
         rt.thinks = think;
+        rt.pace = Pace::new(gentle);
         let reserve = REPLY_RESERVE.min(rt.ctx_limit as usize / 4);
         let mut first = 0;
         let (tokens, thought_opened) = loop {
@@ -923,7 +915,7 @@ impl InferenceEngine for LlamaEngine {
         let grammar = profile
             .calls
             .as_ref()
-            .filter(|_| profile.tools && !tools.is_empty() && !self.page)
+            .filter(|_| profile.tools && !tools.is_empty() && !page)
             .and_then(|calls| {
                 let &[open] = &vocab.tokenize(calls.open.as_bytes(), false, true)[..] else {
                     return None;
@@ -931,8 +923,8 @@ impl InferenceEngine for LlamaEngine {
                 let text = super::grammar::tool_calls(calls, tools)?;
                 LlamaSampler::grammar_lazy_patterns(model, &text, "root", &[], &[open]).ok()
             });
-        let mut musing = sampler(model, seed, self.page, self.steady, None);
-        let mut answering = sampler(model, seed, self.page, self.steady, grammar);
+        let mut musing = sampler(model, seed, page, steady, None);
+        let mut answering = sampler(model, seed, page, steady, grammar);
         let marks = profile.thoughts.clone();
         let leave: VecDeque<LlamaToken> =
             vocab.tokenize(marks.leave.as_bytes(), false, true).into();
@@ -1029,7 +1021,7 @@ impl InferenceEngine for LlamaEngine {
             }
             if !follow.thinking() {
                 answer.push_str(text);
-                looped = generated % 32 == 0 && loops::stuck(&answer, self.page);
+                looped = generated % 32 == 0 && loops::stuck(&answer, page);
             }
 
             generated += 1;
@@ -1048,6 +1040,7 @@ impl InferenceEngine for LlamaEngine {
             ctx.decode(&mut batch)
                 .map_err(|e| format!("Token decode failed: {e}"))?;
             rt.cached_tokens.push(token);
+            rt.pace.beat();
             pos += 1;
         }
 

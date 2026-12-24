@@ -258,6 +258,9 @@ fn publish(job: &Job, text: &str, wake: &Wake) {
 }
 
 fn generate(job: &Job, state: &SharedState, prompt: String, wake: &Wake) {
+    if state.read().settings.go_easy && crate::care::check().is_some() {
+        return;
+    }
     let engine = llm::build_quiet_engine(state);
     if !engine.ready() || job.stop.load(Ordering::Relaxed) {
         return;

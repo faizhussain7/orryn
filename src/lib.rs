@@ -5,6 +5,7 @@ pub mod background;
 mod browse;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod browser;
+pub mod care;
 pub mod chat;
 pub mod compare;
 pub mod crypto;

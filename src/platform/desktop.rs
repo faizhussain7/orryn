@@ -147,6 +147,7 @@ pub fn call(method: &str, args: &str) -> Result<String, String> {
         "location" => system::location()?,
         "bluetoothInfo" => json!(system::bluetooth()?),
         "battery" => system::battery().ok_or("This computer has no battery")?,
+        "heat" => json!(system::heat()),
         "connectivity" => json!(if connected() { "Connected" } else { "Offline" }),
         "clipboardText" => json!(system::clipboard()?),
         "notifyDesign" => {

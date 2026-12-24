@@ -101,7 +101,25 @@ fn dock(app: &App, pal: &Pal, kit: &Kit, width: f32) -> El {
     if let Some((name, _)) = &app.chat.attachment {
         footer = footer.child(attachment_chip(pal, name));
     }
-    footer.child(composer(app, pal, kit, width)).children(super::toast_line(app, pal, width))
+    footer
+        .children(easing(app, pal))
+        .child(composer(app, pal, kit, width))
+        .children(super::toast_line(app, pal, width))
+}
+
+fn easing(app: &App, pal: &Pal) -> Option<El> {
+    let reason = crate::care::known().filter(|_| app.chat.pending() && app.state.read().settings.go_easy)?;
+    Some(
+        row()
+            .key("easing")
+            .w_full()
+            .px(12.0)
+            .gap(8.0)
+            .center_y()
+            .transition(arrive())
+            .child(icon(&icons::HEAT, 15.0).color(pal.muted).shrink())
+            .child(label(reason.note(), 12.5, pal.muted).min_w(0.0).truncate().role("status")),
+    )
 }
 
 fn versions(app: &App, pal: &Pal, key: &str, id: u64) -> Option<El> {

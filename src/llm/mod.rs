@@ -135,34 +135,38 @@ pub fn unload_cached_model(path: Option<&std::path::Path>) {
     }
 }
 
+#[derive(Clone, Copy, Default)]
+#[cfg_attr(not(feature = "llm"), allow(dead_code))]
+pub struct Wish {
+    think: Option<usize>,
+    page: bool,
+    steady: bool,
+    settled: bool,
+    gentle: bool,
+}
+
 pub fn build_engine(
     state: &SharedState,
     think: Option<usize>,
     page: bool,
 ) -> Box<dyn InferenceEngine> {
-    engine(state, think, page, false)
+    engine(state, Wish { think, page, ..Wish::default() })
 }
 
 pub fn build_step_engine(state: &SharedState, think: Option<usize>) -> Box<dyn InferenceEngine> {
-    engine(state, think, false, true)
+    engine(state, Wish { think, steady: true, ..Wish::default() })
 }
 
 pub fn build_quiet_engine(state: &SharedState) -> Box<dyn InferenceEngine> {
-    engine(state, None, false, false)
+    engine(state, Wish::default())
 }
 
-fn engine(
-    state: &SharedState,
-    think: Option<usize>,
-    page: bool,
-    steady: bool,
-) -> Box<dyn InferenceEngine> {
+fn engine(state: &SharedState, wish: Wish) -> Box<dyn InferenceEngine> {
     #[cfg(test)]
     if let Some(engine) = scripted::engine(state) {
         return engine;
     }
     let guard = state.read();
-    let settled = guard.settings.thinking == crate::thinking::Thinking::Auto;
     let active = guard.settings.active_model.clone();
     let info = active.as_ref().and_then(|id| guard.find_model(id));
     let ready = active
@@ -190,8 +194,7 @@ fn engine(
     let Some(info) = info else {
         return Box::new(EchoEngine::unavailable(downloading_name));
     };
-
-    open(&info, think, page, steady, settled)
+    open(state, &info, wish)
         .unwrap_or_else(|problem| Box::new(EchoEngine::download_only(&info.name, &problem)))
 }
 
@@ -200,24 +203,25 @@ pub fn open_engine(state: &SharedState, info: &ModelInfo) -> Result<Box<dyn Infe
     if let Some(engine) = scripted::engine(state) {
         return Ok(engine);
     }
-    let settled = state.read().settings.thinking == crate::thinking::Thinking::Auto;
-    open(info, None, false, false, settled)
+    open(state, info, Wish::default())
 }
 
 #[cfg(feature = "llm")]
-fn open(
-    info: &ModelInfo,
-    think: Option<usize>,
-    page: bool,
-    steady: bool,
-    settled: bool,
-) -> Result<Box<dyn InferenceEngine>, String> {
-    llama::LlamaEngine::load(&local_path(info), &info.name, think, page, steady, settled)
+fn open(state: &SharedState, info: &ModelInfo, wish: Wish) -> Result<Box<dyn InferenceEngine>, String> {
+    let wish = {
+        let settings = &state.read().settings;
+        Wish {
+            settled: settings.thinking == crate::thinking::Thinking::Auto,
+            gentle: settings.go_easy,
+            ..wish
+        }
+    };
+    llama::LlamaEngine::load(&local_path(info), &info.name, wish)
         .map(|engine| Box::new(engine) as Box<dyn InferenceEngine>)
 }
 
 #[cfg(not(feature = "llm"))]
-fn open(_: &ModelInfo, _: Option<usize>, _: bool, _: bool, _: bool) -> Result<Box<dyn InferenceEngine>, String> {
+fn open(_: &SharedState, _: &ModelInfo, _: Wish) -> Result<Box<dyn InferenceEngine>, String> {
     Err("Model file is on disk, but this build was compiled without the `llm` feature.".into())
 }
 
