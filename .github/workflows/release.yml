@@ -11,8 +11,8 @@ on:
         description: Include the macOS app
         type: boolean
         default: true
-      run:
-        description: Publish the apps of this finished build (its run number) instead of building again
+      runs:
+        description: Publish the apps of these finished builds (run numbers with spaces between) instead of building again
         type: string
         default: ''
 
@@ -21,7 +21,7 @@ permissions:
 
 jobs:
   build:
-    if: inputs.run == ''
+    if: inputs.runs == ''
     uses: ./.github/workflows/build.yml
     with:
       platform: ${{ inputs.macos && 'all' || 'no-macos' }}
@@ -30,7 +30,7 @@ jobs:
   publish:
     name: Publish the release
     needs: build
-    if: ${{ !cancelled() && (inputs.run != '' || needs.build.result == 'success') }}
+    if: ${{ !cancelled() && (inputs.runs != '' || needs.build.result == 'success') }}
     runs-on: ubuntu-latest
     permissions:
       actions: read
@@ -39,21 +39,28 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - name: Check that the finished build is of this code
-        if: inputs.run != ''
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RUN: ${{ inputs.run }}
-        run: |
-          set -euo pipefail
-          BUILT="$(gh run view "$RUN" --json headSha -q .headSha)"
-          git fetch -q origin "$BUILT"
-          git diff --exit-code --stat "$BUILT" HEAD -- . ':!README.md' ':!docs' ':!.github'
-      - uses: actions/download-artifact@v8
+      - name: Take the apps built just now
+        if: inputs.runs == ''
+        uses: actions/download-artifact@v8
         with:
           path: artifacts
-          run-id: ${{ inputs.run || github.run_id }}
-          github-token: ${{ github.token }}
+      - name: Take the apps of finished builds of this same code
+        if: inputs.runs != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUNS: ${{ inputs.runs }}
+        run: |
+          set -euo pipefail
+          for run in $RUNS; do
+            built="$(gh run view "$run" --json headSha -q .headSha)"
+            git fetch -q origin "$built"
+            git diff --exit-code --stat "$built" HEAD -- . ':!README.md' ':!docs' ':!.github'
+            mkdir "from-$run"
+            gh run download "$run" --dir "from-$run"
+            mkdir -p artifacts
+            cp -R "from-$run/." artifacts/
+          done
+          ls artifacts
       - name: Package the files
         run: |
           set -euo pipefail
@@ -102,7 +109,7 @@ jobs:
           printf '\nFound a problem? [Report it](https://github.com/faizhussain7/orryn/issues).\n' >>notes.md
           if [ "${{ inputs.macos }}" != true ]; then
             sed -i '/macos-arm64.dmg/d; /^\*\*macOS\./d' notes.md
-            printf '\nThe macOS app for this version is not part of this release yet.\n' >>notes.md
+            printf '\nThe macOS app for this version is not part of this release yet. On a Mac, use the newest version that has one from [all releases](https://github.com/faizhussain7/orryn/releases)..\n' >>notes.md
           fi
           sed -i "s/@VERSION@/$VERSION/g" notes.md
       - name: Publish
