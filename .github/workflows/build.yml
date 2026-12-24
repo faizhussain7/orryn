@@ -70,6 +70,8 @@ jobs:
     name: Windows app
     if: inputs.platform == 'all' || inputs.platform == 'no-macos' || inputs.platform == 'windows'
     runs-on: windows-latest
+    env:
+      CMAKE_GENERATOR: Ninja
     steps:
       - uses: actions/checkout@v7
       - uses: Swatinem/rust-cache@v2

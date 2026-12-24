@@ -344,9 +344,10 @@ Writes `dist/Orryn.app`, signed ad hoc for local use.
 <details>
 <summary><b>Windows</b></summary>
 
-Install the Visual Studio C++ build tools, CMake, LLVM and the [Vulkan SDK](https://vulkan.lunarg.com/sdk/home#windows), then:
+Install the Visual Studio C++ build tools, CMake, [Ninja](https://ninja-build.org), LLVM and the [Vulkan SDK](https://vulkan.lunarg.com/sdk/home#windows), then:
 
 ```powershell
+$env:CMAKE_GENERATOR = "Ninja"
 cargo run --release
 ```
 </details>
