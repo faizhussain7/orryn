@@ -82,7 +82,7 @@
 - **Replies you can use**: quizzes that keep score, timers that ring, cards to flip through, charts and sliders.
 - **A new Home, an Activity page** that lists what Orryn did and can undo saved files, and **Settings** sorted into short pages with a search.
 
-Voice needs one download of about 426 MB. A second one of about 292 MB, used only for Hindi, Urdu, Arabic, Persian and other Indian languages, makes those clearer. [Every part is listed below](#what-it-is-built-with). Hearing, speaking and translating happen on your device. From a locked phone Orryn does not use your memories or device tools. [Full release notes](docs/releases/4.0.0.md)
+Voice needs one download of about 407 MB. A second one of about 279 MB, used only for Hindi, Urdu, Arabic, Persian and other Indian languages, makes those clearer. [Every part is listed below](#what-it-is-built-with). Hearing, speaking and translating happen on your device. From a locked phone Orryn does not use your memories or device tools. [Full release notes](docs/releases/4.0.0.md)
 
 ## New in 1.5.0
 
@@ -220,11 +220,11 @@ Orryn is one Rust app on every platform. The models are open, and all of them ru
 
 | Part | Model | Runs with | Download |
 |---|---|---|---|
-| **Hearing** | OpenAI's Whisper small, 8-bit | [whisper.cpp](https://github.com/ggml-org/whisper.cpp) | 264 MB |
-| **Speaking** | Supertonic 3, ten voices, 31 languages | [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) | 129 MB |
-| **"Hey Orryn"** | A small Zipformer wake word model | sherpa-onnx | 33 MB |
+| **Hearing** | OpenAI's Whisper small, 8-bit | [whisper.cpp](https://github.com/ggml-org/whisper.cpp) | 252 MB |
+| **Speaking** | Supertonic 3, ten voices, 31 languages | [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) | 123 MB |
+| **"Hey Orryn"** | A small Zipformer wake word model | sherpa-onnx | 31 MB |
 | **Noticing speech** | Silero VAD | sherpa-onnx | 0.2 MB |
-| **Clearer Hindi, Urdu, Arabic, Persian and other Indian languages**, only if you use them | Meta Omnilingual ASR | sherpa-onnx | 292 MB |
+| **Clearer Hindi, Urdu, Arabic, Persian and other Indian languages**, only if you use them | Meta Omnilingual ASR | sherpa-onnx | 279 MB |
 
 Languages Supertonic does not speak use the voices your device already has. The voice files are downloaded only when you turn voice on, and checked against known SHA-256 sums.
 
@@ -371,7 +371,7 @@ cargo test --no-default-features
 - Android needs version 12 or later, and running a model needs a processor with dot-product instructions.
 - In the macOS browser, pages cannot show their own pop-up messages.
 - Voice is an early version. Hearing was tested on recordings (200 clips in English and 216 in 18 other languages), not with many real people, rooms or microphones. Very short phone calls and noisy recordings are still hard for it.
-- Voice keeps its hearing and speaking models in memory while you talk, and the hearing model alone is 264 MB. Phones with little free memory may be slow.
+- Voice keeps its hearing and speaking models in memory while you talk, and the hearing model alone is about 250 MB. Phones with little free memory may be slow.
 - Routines with a set time start only while Orryn is running, and on Android only while it is open.
 - The Windows build is opened on a build server before each release, but has not been tried on an everyday Windows PC yet.
 
