@@ -13,12 +13,14 @@ use crate::browse;
 use crate::chat;
 use crate::genui::{Picture, SourceItem, UiBlock};
 use crate::llm::{self, ChatMsg, GenerationStats};
+use crate::mcp::Rule;
 use crate::reader;
 use crate::reasoning;
 use crate::screen::{self, steps::Step};
+use crate::skills::Origin;
 use crate::state::SharedState;
 use crate::thinking::Thinking;
-use crate::tools::{self, Approval, Check, DevicePerm, ToolCall, ToolOutput};
+use crate::tools::{self, Approval, Check, DevicePerm, ToolCall, ToolOutput, added::Added};
 use crate::web;
 
 const PHONE: bool = cfg!(any(target_os = "android", target_os = "ios"));
@@ -248,6 +250,8 @@ pub struct Request {
     pub partial: String,
     pub steps: Vec<AgentStep>,
     pub spoken: Option<Spoken>,
+    pub added: bool,
+    pub skill: Option<String>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -277,7 +281,8 @@ const CHECKPOINT: Duration = Duration::from_secs(2);
 pub fn opening(state: &SharedState) -> (Vec<serde_json::Value>, String) {
     let state = state.read();
     let (device, web) = (state.settings.use_tools, state.settings.web_search);
-    let tools = tools::openai_tool_schemas(device, web);
+    let mut tools = tools::openai_tool_schemas(device, web);
+    tools.extend(Added::of(&state).schemas());
     let shapes = state.settings.show_cards;
     let context = system_prompt(&chat::remembered(&state).0, device, web, shapes);
     (tools, context)
@@ -455,8 +460,17 @@ impl Worker {
             screen,
             partial,
             spoken,
+            added,
+            skill,
             ..
         } = request;
+        let offered = Arc::new(if added {
+            crate::state::refresh_skills(&self.state);
+            Added::of(&self.state.read())
+        } else {
+            Added::default()
+        });
+        let _offer = tools::added::offer(&offered);
         let (think, quick) = {
             let state = self.state.read();
             let settings = &state.settings;
@@ -521,6 +535,7 @@ impl Worker {
             }));
         }
 
+        let guided = skill.and_then(|name| self.open_skill(&name, &prompt, &mut material));
         let mut web_read = false;
         let mut contents = ran || screen.is_some() || history.iter().any(|message| !message.photos().is_empty());
         if photos > 0 {
@@ -655,6 +670,9 @@ impl Worker {
                 )
             });
         }
+        if usable && !page && !translating {
+            schemas.extend(offered.schemas());
+        }
         let shapes = !page && !translating && self.state.read().settings.show_cards;
         let context = if translating {
             String::new()
@@ -688,7 +706,13 @@ impl Worker {
             });
         }
         if let Some(ChatMsg::User { text, .. }) = messages.last_mut() {
+            if let Some((_, asked)) = &guided {
+                text.clone_from(asked);
+            }
             text.push_str(example);
+            if usable && !writing {
+                text.push_str(&offered.hint(&prompt));
+            }
         }
         if !material.is_empty()
             && let Some(ChatMsg::User { text, .. }) = messages.last_mut()
@@ -747,7 +771,10 @@ impl Worker {
         let mut force_synthesis = false;
         let mut private = contents || known;
         let mut secret = contents || known;
-        let mut outside = contents && !ran;
+        let mut outside = contents && !ran || guided.is_some_and(|(foreign, _)| foreign);
+        let mut elsewhere = private || outside;
+        let mut served: HashSet<String> = HashSet::new();
+        let mut cleared: HashSet<String> = HashSet::new();
         let mut asked = 0u64;
         let mut work = screen::Work::toward(&prompt, self.turn.cancel.clone());
         work.sees = engine.sees();
@@ -820,7 +847,7 @@ impl Worker {
                 self.state.write().forget_task(&prompt);
             }
             (acted, worked, stepping) = (out.ok, out.ok, out.ok);
-            (contents, private, secret, outside) = (true, true, true, true);
+            (contents, private, secret, outside, elsewhere) = (true, true, true, true, true);
             let record = written_steps(&steps);
             self.remember(&record);
             messages.push(ChatMsg::Assistant {
@@ -1330,6 +1357,7 @@ impl Worker {
                         _ => {}
                     }
                     web_read = true;
+                    elsewhere = true;
                     worked = true;
                     self.remember(&record);
                     results.push(ChatMsg::Tool {
@@ -1342,7 +1370,7 @@ impl Worker {
                 }
                 let acts = matches!(
                     call,
-                    ToolCall::RunCommand { .. } | ToolCall::WriteFile { .. }
+                    ToolCall::RunCommand { .. } | ToolCall::WriteFile { .. } | ToolCall::Service(_)
                 );
                 let out = if call.on_screen() {
                     moved = true;
@@ -1383,11 +1411,28 @@ impl Worker {
                 } else if acts {
                     work.trail.fumble();
                     asked += 1;
-                    let out = self.act(&call, asked, outside || web_read);
+                    let service = match &call {
+                        ToolCall::Service(one) => Some(one),
+                        _ => None,
+                    };
+                    let mixed = match service {
+                        Some(one) => {
+                            !cleared.contains(&one.server)
+                                && (elsewhere || web_read || served.iter().any(|known| *known != one.server))
+                        }
+                        None => outside || web_read,
+                    };
+                    let out = self.act(&call, asked, mixed);
+                    if let Some(one) = service.filter(|_| out.summary_label != tools::SKIPPED) {
+                        served.insert(one.server.clone());
+                        if mixed {
+                            cleared.insert(one.server.clone());
+                        }
+                    }
                     if out.summary_label == tools::SKIPPED {
                         turned_down.insert(key.clone());
                     }
-                    if out.ok {
+                    if out.ok && service.is_none_or(|one| !one.reads) {
                         seen_calls.clear();
                         seen_calls.insert(key.clone());
                     }
@@ -1419,6 +1464,8 @@ impl Worker {
                                 | ToolCall::OpenFile { .. }
                                 | ToolCall::ChangeSetting { .. }
                         ));
+                outside |= tools::added::foreign(&call, &self.state.read());
+                elsewhere |= on_web || call.private() && !matches!(call, ToolCall::Service(_));
                 if on_web {
                     web_read = true;
                 } else {
@@ -1707,15 +1754,44 @@ impl Worker {
         answer != Answer::No
     }
 
+    fn open_skill(&self, name: &str, prompt: &str, material: &mut String) -> Option<(bool, String)> {
+        let skill = self.state.read().skills.iter().find(|skill| skill.name == name).cloned()?;
+        let asked = prompt.trim_start().split_once(char::is_whitespace).map_or("", |(_, asked)| asked.trim());
+        let start = Instant::now();
+        let read = tools::added::skill_text(&skill, asked);
+        self.publish(|p| {
+            p.steps.push(AgentStep {
+                kind: StepKind::File,
+                label: if read.is_ok() { format!("Using the skill {name}") } else { format!("The skill {name} could not be read") },
+                detail: Some(read.as_ref().map_or_else(Clone::clone, |_| skill.about.clone())),
+                status: if read.is_ok() { StepStatus::Done } else { StepStatus::Failed },
+                elapsed_ms: Some(start.elapsed().as_millis() as u64),
+                output: None,
+                call: None,
+            })
+        });
+        append(material, &format!("The user chose the skill \"{name}\". Follow its instructions:\n\n{}", read.ok()?));
+        let asked = if asked.is_empty() { "Do what the skill says.".to_string() } else { asked.to_string() };
+        Some((skill.origin != Origin::Own, asked))
+    }
+
     fn act(&self, call: &ToolCall, id: u64, outside: bool) -> ToolOutput {
         let detail = match call {
             ToolCall::RunCommand { command } => command.trim().to_string(),
             ToolCall::WriteFile { path, .. } => path.clone(),
+            ToolCall::Service(one) => one.words(),
             _ => String::new(),
         };
         let show = |label: String| self.show_step(label, detail.clone());
         let access = self.access();
-        let refused = match tools::check_action(call, access, outside) {
+        let verdict = match call {
+            ToolCall::Service(one) => {
+                let rule = self.state.read().server(&one.server).map_or(Rule::Off, |server| server.rule(&one.tool));
+                tools::added::check(one, rule, access, outside)
+            }
+            _ => tools::check_action(call, access, outside),
+        };
+        let refused = match verdict {
             Check::Go => None,
             Check::Refuse(out) => Some(out),
             Check::Ask(approval) => {
@@ -1728,7 +1804,10 @@ impl Worker {
             Some(out) => out,
             None => {
                 show(call.step_label());
-                tools::run_action(call, &self.turn.cancel)
+                match call {
+                    ToolCall::Service(one) => tools::added::run(one, &self.state, &self.turn.cancel),
+                    _ => tools::run_action(call, &self.turn.cancel),
+                }
             }
         };
         self.close_step(call, &mut out, start);
@@ -2294,7 +2373,7 @@ fn trim_results(messages: &mut [ChatMsg], most: usize, work: &mut screen::Work) 
     let mut results: Vec<&mut String> = messages
         .iter_mut()
         .filter_map(|message| match message {
-            ChatMsg::Tool { content, .. } => Some(content),
+            ChatMsg::Tool { name, content, .. } if name != tools::added::SKILL => Some(content),
             _ => None,
         })
         .collect();

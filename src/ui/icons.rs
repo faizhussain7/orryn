@@ -183,6 +183,8 @@ icon!(CUP, "o-cup", r#"<path d="M5 9h11.500v5.500a5 5 0 0 1-5 5H10a5 5 0 0 1-5-5
 icon!(TRANSLATE, "o-translate", r#"<path d="M3.500 6.500h9M8 4.500v2M10.700 6.500c-.700 3.700-3 6.300-6.700 8M5.500 9.500c1 2.300 2.700 4 5 5M11.500 20l4.200-10 4.300 10M13 16.700h5.600"/>"#);
 icon!(SUN, "o-sun", r#"<circle cx="12" cy="12" r="4"/><path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.600 5.600L7 7M17 17l1.400 1.400M5.600 18.400L7 17M17 7l1.400-1.400"/>"#);
 icon!(ROUTINE, "o-routine", r#"<circle cx="12" cy="12" r="8.500"/><path d="M12 7.500V12l3 2"/>"#);
+icon!(PLUG, "o-plug", r#"<path d="M9 3.500v5M15 3.500v5M6.500 8.500h11v3a5.500 5.500 0 0 1-11 0zM12 17v3.500"/>"#);
+icon!(BOOK, "o-book", r#"<path d="M5 18.500V6a2.500 2.500 0 0 1 2.500-2.500H19v17H7a2 2 0 0 1 0-4h12M9 8h6"/>"#);
 icon!(ACTIVITY, "o-activity", r#"<path d="M9.500 6.500H20M9.500 12H20M9.500 17.500H20M4 6.500l1 1 1.800-2M4 12l1 1 1.800-2M4 17.500l1 1 1.800-2"/>"#);
 icon!(MORE, "o-more", r#"<path d="M6 12h.01M12 12h.01M18 12h.01" stroke-width="2.600"/>"#);
 icon!(PIN, "o-pin", r#"<path d="M9 4h6l-.700 6 2.700 3H7l2.700-3zM12 13v7"/>"#);

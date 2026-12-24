@@ -195,6 +195,8 @@ pub struct App {
     pub coffee: u32,
     pub draft: Option<settings::Draft>,
     pub safe: settings::Safe,
+    pub services: settings::Services,
+    pub shelf: settings::Shelf,
     #[cfg(target_os = "android")]
     pub standing: crate::platform::assist::Standing,
     #[cfg(target_os = "android")]
@@ -280,6 +282,8 @@ impl App {
             coffee: crate::support::AMOUNTS[1],
             draft: None,
             safe: Default::default(),
+            services: Default::default(),
+            shelf: Default::default(),
             #[cfg(target_os = "android")]
             standing: Default::default(),
             #[cfg(target_os = "android")]
@@ -309,6 +313,7 @@ impl App {
             crate::update::tidy();
             crate::agent::prepare(&app.state);
             crate::browse::listen(app.wake());
+            crate::mcp::listen(app.wake());
         }
         app
     }
@@ -1007,6 +1012,7 @@ impl App {
         changed |= self.suggest.changed();
         changed |= self.compare.changed();
         changed |= self.update.changed();
+        changed |= crate::mcp::changed() | self.services.found.changed() | self.shelf.found.changed();
 
         self.save_frame(tx);
         if let Some(until) = self.splash {

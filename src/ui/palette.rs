@@ -62,7 +62,7 @@ fn entries(app: &App) -> Vec<Entry> {
             .map(|tab| entry(tab.title(), "Go to", Command::Go(tab))),
     );
     all.extend(
-        [Page::Routines, Page::Activity, Page::Voice]
+        [Page::Routines, Page::Mcp, Page::Skills, Page::Activity, Page::Voice]
             .map(|page| entry(page.title(), "Go to", Command::Setting(page))),
     );
     all.extend(

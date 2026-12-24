@@ -21,7 +21,7 @@ use crate::meter::HISTORY;
 use crate::reasoning;
 use crate::surface::{Part, caption_pictures, live_links, places_pictures, split};
 use crate::thinking::Thinking;
-use crate::tools::Approval;
+use crate::tools::{Always, Approval};
 
 pub fn view(app: &App, pal: &Pal, kit: &Kit, layout: Layout) -> El {
     let width = (layout.content_w - 28.0).min(COLUMN);
@@ -534,13 +534,11 @@ fn bubble(app: &App, pal: &Pal, kit: &Kit, message: &Message, width: f32, last: 
 
 pub(super) fn approval(pal: &Pal, ask: &Approval, key: &str) -> El {
     let id = ask.id;
-    let choice = |name: &str, title: String, look: Kind, answer: Answer, set: Option<Access>| {
+    let choice = |name: &str, title: String, look: Kind, answer: Answer, set: Option<Always>| {
         button(pal, format!("{key}-{name}{id}"), title, look).on_press(
             move |app: &mut App, tx: &mut Tx| {
-                if let Some(access) = set {
-                    let mut state = app.state.write();
-                    state.settings.access = access;
-                    state.save_settings();
+                if let Some(always) = &set {
+                    always.set(&app.state);
                 }
                 app.chat.answer(id, answer);
                 app.tap(tx);
@@ -554,13 +552,13 @@ pub(super) fn approval(pal: &Pal, ask: &Approval, key: &str) -> El {
         Answer::Yes,
         None,
     ));
-    if let Some(access) = ask.always {
+    if let Some(always) = &ask.always {
         buttons = buttons.child(choice(
             "always",
-            format!("{}, then {}", ask.accept, access.label().to_lowercase()),
+            always.label(ask.accept),
             Kind::Secondary,
             Answer::Yes,
-            Some(access),
+            Some(always.clone()),
         ));
     }
     if ask.rest && ask.always.is_none() {

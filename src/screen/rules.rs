@@ -46,7 +46,7 @@ fn meet(id: &str, name: &str, access: Access, outside: bool, work: &mut Work) ->
             "It will read the screen, tap and type there until this reply ends.".into()
         }),
         accept: "Allow",
-        always: (!outside).then_some(Access::Run),
+        always: (!outside).then_some(crate::tools::Always::Mode(Access::Run)),
         rest: true,
     })
 }

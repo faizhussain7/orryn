@@ -8,6 +8,8 @@ use crate::crypto::VaultKey;
 
 pub const MEMORIES_ENC: &str = "memories.enc";
 pub const SESSIONS_ENC: &str = "sessions.enc";
+pub const SERVERS_ENC: &str = "servers.enc";
+pub const SERVERS_PLAIN: &str = "servers.json";
 pub const TASKS_ENC: &str = "tasks.enc";
 pub const TASKS_PLAIN: &str = "tasks.json";
 pub const STARTERS_ENC: &str = "starters.enc";

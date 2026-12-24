@@ -3389,6 +3389,7 @@ name = "orryn"
 version = "5.1.1"
 dependencies = [
  "argon2",
+ "base64 0.22.1",
  "block2 0.6.2",
  "bzip2 0.6.1",
  "calamine",
@@ -3421,6 +3422,7 @@ dependencies = [
  "objc2-web-kit",
  "open",
  "parking_lot 0.13.0",
+ "percent-encoding",
  "pulldown-cmark",
  "qrcodegen",
  "roxmltree",
@@ -3434,6 +3436,7 @@ dependencies = [
  "sysinfo",
  "tar",
  "ureq",
+ "url",
  "uuid",
  "whatlang",
  "windows 0.62.2",

@@ -288,6 +288,7 @@ impl Chat {
         let mut request = self.request(prompt, history, state);
         request.device_tools = false;
         request.web_tools = false;
+        request.added = false;
         request.partial = reply.body.clone();
         request.reply = reply.id;
         reply.streaming = true;
@@ -537,6 +538,8 @@ impl Chat {
             request.links.clear();
             request.device_tools = false;
             request.web_tools = false;
+            request.added = false;
+            request.skill = None;
             request.page = false;
         }
         request.spoken = spoken;
@@ -593,7 +596,11 @@ impl Chat {
         let ran = prompt.starts_with(tools::RAN);
         let web_on = web_on && !ran && !web::declined(&prompt);
         let local = tools::about_device(&prompt);
-        let slash_tool = tools::parse_slash_tool(&prompt).filter(|_| !self.guest);
+        let skill = {
+            let state = state.read();
+            crate::skills::called(&state.skills, &prompt).filter(|_| !self.guest).map(|(skill, _)| skill.name.clone())
+        };
+        let slash_tool = tools::parse_slash_tool(&prompt).filter(|_| !self.guest && skill.is_none());
         let wants_image = web_on && slash_tool.is_none() && !local && web::wants_image(&prompt);
         let image = wants_image.then(|| self.image_subject()).flatten();
         let links = if web_on && slash_tool.is_none() {
@@ -605,6 +612,7 @@ impl Chat {
             && web::should_auto_search(&prompt)
             && !(device_tools && local)
             && slash_tool.is_none()
+            && skill.is_none()
             && image.is_none()
             && links.is_empty())
             || prompt.to_ascii_lowercase().starts_with("/web ");
@@ -612,6 +620,7 @@ impl Chat {
         let page = !ran
             && slash_tool.is_none()
             && image.is_none()
+            && skill.is_none()
             && (self.create || page::wanted(&prompt) || self.shows_page() && page::edits(&prompt));
         let base = (page && !self.create && !page::wanted(&prompt))
             .then(|| self.page_shown())
@@ -638,6 +647,8 @@ impl Chat {
             partial: String::new(),
             steps: Vec::new(),
             spoken: None,
+            added: !self.guest && !page && !ran,
+            skill,
         }
     }
 
@@ -684,6 +695,8 @@ impl Chat {
         request.links.clear();
         request.device_tools = false;
         request.web_tools = false;
+        request.added = false;
+        request.skill = None;
         request.page = true;
         request.base = self.page_shown();
         let Some(reply) = self.messages.last_mut() else {

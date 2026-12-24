@@ -1,5 +1,6 @@
 use std::collections::HashSet;
 use std::io::{Cursor, Read, Write};
+use std::path::Path;
 
 use argon2::{Algorithm, Argon2, Params, Version};
 use chacha20poly1305::aead::{OsRng, rand_core::RngCore};
@@ -8,7 +9,9 @@ use zeroize::Zeroizing;
 use zip::write::SimpleFileOptions;
 
 use crate::crypto::VaultKey;
+use crate::mcp::Server;
 use crate::pagelib::{self, Saved};
+use crate::skills::{self, Draft, Origin};
 use crate::state::{AppSettings, ChatSession, MemoryItem, SharedState};
 
 pub const EXTENSION: &str = "orryn";
@@ -23,11 +26,14 @@ const MOST_MEMORY_KIB: u32 = 256 * 1024;
 const MOST_ROUNDS: u32 = 12;
 const LARGEST_PART: u64 = 256 * 1024 * 1024;
 const PICTURES: &str = "pictures/";
+const SKILLS: &str = "skills/";
 
 const CHATS_PART: &str = "chats.json";
 const MEMORIES_PART: &str = "memories.json";
 const PAGES_PART: &str = "pages.json";
 const SETTINGS_PART: &str = "settings.json";
+const SERVICES_PART: &str = "services.json";
+const SKILLS_PART: &str = "skills.json";
 
 #[derive(Default, Serialize, Deserialize)]
 pub struct Contents {
@@ -35,8 +41,20 @@ pub struct Contents {
     pub chats: Vec<ChatSession>,
     pub pages: Vec<Saved>,
     pub settings: Option<AppSettings>,
+    pub services: Vec<Server>,
+    #[serde(skip)]
+    pub skills: Vec<Draft>,
     #[serde(skip)]
     pub pictures: Vec<(String, Vec<u8>)>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Listed {
+    name: String,
+    about: String,
+    source: String,
+    own: bool,
+    files: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -44,6 +62,8 @@ pub struct Added {
     pub chats: usize,
     pub memories: usize,
     pub pages: usize,
+    pub services: usize,
+    pub skills: usize,
 }
 
 impl Added {
@@ -57,6 +77,8 @@ impl Added {
             count(self.chats, "chat", "chats"),
             count(self.memories, "memory", "memories"),
             count(self.pages, "saved page", "saved pages"),
+            count(self.services, "service", "services"),
+            count(self.skills, "skill", "skills"),
         ]
         .into_iter()
         .flatten()
@@ -121,6 +143,24 @@ fn pack(contents: &Contents) -> Result<Vec<u8>, String> {
     put(MEMORIES_PART, &json(serde_json::to_vec(&contents.memories))?)?;
     put(PAGES_PART, &json(serde_json::to_vec(&contents.pages))?)?;
     put(SETTINGS_PART, &json(serde_json::to_vec(&contents.settings))?)?;
+    put(SERVICES_PART, &json(serde_json::to_vec(&contents.services))?)?;
+    let listed: Vec<Listed> = contents
+        .skills
+        .iter()
+        .map(|skill| Listed {
+            name: skill.name.clone(),
+            about: skill.about.clone(),
+            source: skill.source.clone(),
+            own: skill.own,
+            files: skill.files.iter().map(|(path, _)| path.clone()).collect(),
+        })
+        .collect();
+    put(SKILLS_PART, &json(serde_json::to_vec(&listed))?)?;
+    for skill in &contents.skills {
+        for (path, bytes) in &skill.files {
+            put(&format!("{SKILLS}{}/{path}", skill.name), bytes)?;
+        }
+    }
     for (id, bytes) in &contents.pictures {
         put(&format!("{PICTURES}{id}"), bytes)?;
     }
@@ -143,8 +183,21 @@ fn unpack(plain: &[u8]) -> Result<Contents, String> {
         memories: part(&read(MEMORIES_PART)?)?,
         pages: part(&read(PAGES_PART)?)?,
         settings: part(&read(SETTINGS_PART)?)?,
-        pictures: Vec::new(),
+        services: read(SERVICES_PART).map_or_else(|_| Ok(Vec::new()), |bytes| part(&bytes))?,
+        ..Contents::default()
     };
+    let listed: Vec<Listed> = read(SKILLS_PART).map_or_else(|_| Ok(Vec::new()), |bytes| part(&bytes))?;
+    for one in listed {
+        let files = one.files.into_iter().map(|path| Ok((path.clone(), read(&format!("{SKILLS}{}/{path}", one.name))?)));
+        contents.skills.push(Draft {
+            files: files.collect::<Result<_, String>>()?,
+            name: skills::name_of(&one.name),
+            about: one.about,
+            source: one.source,
+            own: one.own,
+            warnings: Vec::new(),
+        });
+    }
     let wanted: HashSet<String> = contents
         .chats
         .iter()
@@ -160,30 +213,53 @@ fn unpack(plain: &[u8]) -> Result<Contents, String> {
 }
 
 pub fn gather(state: &SharedState) -> Contents {
-    let (memories, chats, settings) = {
+    let (memories, chats, settings, services, skills) = {
         let state = state.read();
-        (state.memories.clone(), state.sessions.clone(), state.settings.clone())
+        let services = state.servers.iter().map(Server::without_secrets).collect();
+        (state.memories.clone(), state.sessions.clone(), state.settings.clone(), services, state.skills.clone())
     };
+    let skills =
+        skills.iter().filter(|skill| skill.origin != Origin::Other).filter_map(|skill| skill.draft().ok()).collect();
     let ids: HashSet<String> =
         chats.iter().flat_map(crate::state::pictures).map(|picture| picture.id.clone()).collect();
     let pictures = ids
         .into_iter()
         .filter_map(|id| crate::state::read_picture(&id).map(|bytes| (id, bytes.to_vec())))
         .collect();
-    Contents { memories, chats, pages: pagelib::list(), settings: Some(settings), pictures }
+    Contents { memories, chats, pages: pagelib::list(), settings: Some(settings), services, skills, pictures }
 }
 
 pub fn restore(contents: Contents, state: &SharedState) -> Result<Added, String> {
-    let Contents { memories, chats, pages, settings, pictures } = contents;
+    let added = restore_in(contents, state, &skills::home())?;
+    crate::state::refresh_skills(state);
+    Ok(added)
+}
+
+fn restore_in(contents: Contents, state: &SharedState, home: &Path) -> Result<Added, String> {
+    let Contents { memories, chats, pages, settings, services, skills, pictures } = contents;
     let pages = pagelib::add(pages);
     let mut state = state.write();
     let memories = state.add_memories(memories)?;
     let chats = state.add_sessions(chats, &pictures)?;
+    let mut fresh = 0;
+    for skill in skills.iter().filter(|skill| !skill.name.is_empty() && !home.join(&skill.name).exists()) {
+        skill.install_in(home)?;
+        let on = settings.as_ref().and_then(|theirs| theirs.skills.get(&skill.name)).copied().unwrap_or(true);
+        state.turn_skill(&skill.name, on);
+        fresh += 1;
+    }
+    let mut joined = 0;
+    for service in services {
+        if !state.servers.iter().any(|known| known.without_secrets().way == service.way) {
+            state.add_server(service.without_secrets());
+            joined += 1;
+        }
+    }
     if let Some(settings) = settings {
         state.settings.take_from(settings);
         state.save_settings();
     }
-    Ok(Added { chats, memories, pages })
+    Ok(Added { chats, memories, pages, services: joined, skills: fresh })
 }
 
 #[cfg(test)]
@@ -256,6 +332,66 @@ mod tests {
     }
 
     #[test]
+    fn services_and_skills_come_back_without_their_secrets() {
+        use crate::mcp::Way;
+        let from = state();
+        let (old, new) = (crate::testutil::TempDir::new(), crate::testutil::TempDir::new());
+        let (there, here) = (old.path(), new.path());
+        let mut draft = Draft::write("मेरी रिपोर्ट", "Weekly report", "Write five points").unwrap();
+        draft.files.push(("notes/tone.md".into(), b"Be kind".to_vec()));
+        draft.install_in(there).unwrap();
+        {
+            let mut from = from.write();
+            let headers = [("Authorization".to_string(), "Bearer private-key".to_string())].into();
+            from.add_server(Server::new("Notes", Way::Link { url: "https://notes.example/mcp".into(), headers }));
+            let env = [("TOKEN".to_string(), "private-key".to_string())].into();
+            let mut files = Server::new("Files", Way::Local { command: "npx".into(), args: vec!["files".into()], env });
+            files.learn(vec![crate::mcp::Tool { name: "read".into(), ..Default::default() }]);
+            from.add_server(files);
+            from.skills = vec![skills::Skill {
+                name: draft.name.clone(),
+                about: draft.about.clone(),
+                folder: there.join(&draft.name),
+                origin: Origin::Own,
+                source: String::new(),
+            }];
+            from.settings.skills.insert(draft.name.clone(), false);
+        }
+        let contents = gather(&from);
+        assert!(!String::from_utf8_lossy(&serde_json::to_vec(&contents).unwrap()).contains("private-key"));
+        let file = seal(&contents, "correct horse").unwrap();
+        let to = state();
+        let added = restore_in(open(&file, "correct horse").unwrap(), &to, here).unwrap();
+        assert_eq!(added.words(), "Brought back 2 services and 1 skill");
+        assert_eq!(std::fs::read(here.join(&draft.name).join("notes/tone.md")).unwrap(), b"Be kind");
+        {
+            let to = to.read();
+            assert!(to.servers[0].on && !to.servers[1].on, "a program must be allowed again on a new computer");
+            assert!(to.servers[1].tools.is_empty(), "turning it on must ask before it runs");
+            assert_eq!(to.settings.skills.get(&draft.name), Some(&false));
+        }
+        let program = to.read().servers[1].id.clone();
+        to.write().change_server(&program, |server| {
+            if let Way::Local { env, .. } = &mut server.way {
+                env.insert("TOKEN".into(), "typed again".into());
+            }
+        });
+        let again = restore_in(open(&file, "correct horse").unwrap(), &to, here).unwrap();
+        assert_eq!(again.words(), "Everything in this backup was already here");
+    }
+
+    #[test]
+    fn a_backup_from_an_older_orryn_still_opens() {
+        let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        for (name, text) in [(CHATS_PART, "[]"), (MEMORIES_PART, "[]"), (PAGES_PART, "[]"), (SETTINGS_PART, "null")] {
+            zip.start_file(name, SimpleFileOptions::default()).unwrap();
+            zip.write_all(text.as_bytes()).unwrap();
+        }
+        let contents = unpack(&zip.finish().unwrap().into_inner()).unwrap();
+        assert!(contents.services.is_empty() && contents.skills.is_empty());
+    }
+
+    #[test]
     fn a_wrong_password_or_a_changed_file_opens_nothing() {
         let mut file = seal(&gather(&sample()), "correct horse").unwrap();
         assert!(open(&file, "wrong horse").is_err_and(|e| e.contains("Wrong password")));
@@ -269,7 +405,7 @@ mod tests {
 
     #[test]
     fn what_came_back_is_said_plainly() {
-        let words = |chats, memories, pages| Added { chats, memories, pages }.words();
+        let words = |chats, memories, pages| Added { chats, memories, pages, ..Added::default() }.words();
         assert_eq!(words(1, 0, 0), "Brought back 1 chat");
         assert_eq!(words(3, 1, 2), "Brought back 3 chats, 1 memory and 2 saved pages");
     }

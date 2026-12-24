@@ -13,6 +13,7 @@ use crate::notify::Design;
 use crate::screen::steps::Step;
 use crate::state::SharedState;
 
+pub mod added;
 mod calls;
 pub mod rating;
 #[cfg(test)]
@@ -463,6 +464,14 @@ pub enum ToolCall {
         about: String,
         count: usize,
     },
+    FindTools {
+        about: String,
+    },
+    Skill {
+        name: String,
+        file: String,
+    },
+    Service(Box<added::Use>),
 }
 
 impl ToolCall {
@@ -478,7 +487,7 @@ impl ToolCall {
     }
 
     pub fn reads_contents(&self) -> bool {
-        self.on_screen() || matches!(self, Self::ReadFile { .. })
+        self.on_screen() || matches!(self, Self::ReadFile { .. } | Self::Service(_))
     }
 
     pub fn safe_after_contents(&self) -> bool {
@@ -498,6 +507,9 @@ impl ToolCall {
                     | Self::DeviceStatus
                     | Self::ListPermissions
                     | Self::ListTools
+                    | Self::FindTools { .. }
+                    | Self::Skill { .. }
+                    | Self::Service(_)
             )
     }
 
@@ -581,6 +593,10 @@ impl ToolCall {
             Self::WebSearch { .. } => "Searching the web…".into(),
             Self::ReadPage { .. } => "Reading the page…".into(),
             Self::FindPictures { .. } => "Finding pictures…".into(),
+            Self::FindTools { .. } => "Looking for the right tool…".into(),
+            Self::Skill { name, file } if file.is_empty() => format!("Reading the skill {name}…"),
+            Self::Skill { file, .. } => format!("Reading \"{file}\"…"),
+            Self::Service(one) => format!("{}…", one.label()),
         }
     }
 }
@@ -781,6 +797,7 @@ pub fn run_tool(call: &ToolCall, state: &SharedState, chat: &str) -> ToolOutput 
         | ToolCall::Browse { .. }
         | ToolCall::Control { .. }
         | ToolCall::Step(_)
+        | ToolCall::Service(_)
         | ToolCall::Browser { .. } => {
             plain_output("Needs your OK", false, "Nothing was done.".into())
         }
@@ -790,6 +807,8 @@ pub fn run_tool(call: &ToolCall, state: &SharedState, chat: &str) -> ToolOutput 
         ToolCall::ListPermissions => run_list_permissions(),
         ToolCall::RequestPermission { perm } => run_request_permission(*perm),
         ToolCall::ListTools => run_list_tools(),
+        ToolCall::FindTools { about } => added::find(about),
+        ToolCall::Skill { name, file } => added::open_skill(name, file, state),
         ToolCall::WebSearch { .. } | ToolCall::ReadPage { .. } | ToolCall::FindPictures { .. } => {
             ToolOutput {
                 summary_label: "Web is off".into(),
@@ -915,7 +934,7 @@ fn run_open_app(name: &str) -> ToolOutput {
     }
 }
 
-fn hidden(c: char) -> bool {
+pub(crate) fn hidden(c: char) -> bool {
     (c.is_control() && c != '\n' && c != '\t')
         || matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
 }
@@ -931,6 +950,34 @@ pub(crate) fn plain_output(label: &str, ok: bool, text: String) -> ToolOutput {
     }
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub enum Always {
+    Mode(Access),
+    Tool { server: String, tool: String },
+}
+
+impl Always {
+    pub fn label(&self, accept: &str) -> String {
+        match self {
+            Self::Mode(access) => format!("{accept}, then {}", access.label().to_lowercase()),
+            Self::Tool { .. } => "Always allow this tool".into(),
+        }
+    }
+
+    pub fn set(&self, state: &SharedState) {
+        let mut state = state.write();
+        match self {
+            Self::Mode(access) => {
+                state.settings.access = *access;
+                state.save_settings();
+            }
+            Self::Tool { server, tool } => {
+                state.change_server(server, |server| server.set_rule(tool, crate::mcp::Rule::Allow));
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Approval {
     pub id: u64,
@@ -938,7 +985,7 @@ pub struct Approval {
     pub text: String,
     pub note: Option<String>,
     pub accept: &'static str,
-    pub always: Option<Access>,
+    pub always: Option<Always>,
     pub rest: bool,
 }
 
@@ -989,7 +1036,7 @@ pub fn check_action(call: &ToolCall, access: Access, outside: bool) -> Check {
                     unsure.then(|| after.into())
                 },
                 accept: "Run",
-                always: (!risky && !unsure && access != Access::Run).then_some(Access::Run),
+                always: (!risky && !unsure && access != Access::Run).then_some(Always::Mode(Access::Run)),
                 rest: !ruins,
             })
         }
@@ -1031,7 +1078,7 @@ pub fn check_action(call: &ToolCall, access: Access, outside: bool) -> Check {
                     outside.then(|| after.into())
                 },
                 accept: if exists { "Replace" } else { "Save" },
-                always: (!exists && !outside).then_some(Access::Edits),
+                always: (!exists && !outside).then_some(Always::Mode(Access::Edits)),
                 rest: true,
             })
         }

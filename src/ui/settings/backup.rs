@@ -99,6 +99,7 @@ impl App {
             let sealed = file.read_bytes().map_err(|e| format!("Could not read that file: {e}"))?;
             let added = backup::restore(backup::open(&sealed, &password)?, &state)?;
             crate::meaning::shared().learn(&state);
+            crate::mcp::greet(&state);
             Ok(added.words())
         });
     }
@@ -173,7 +174,7 @@ pub fn page(app: &App, pal: &Pal, kit: &Kit) -> Vec<El> {
             .child(icon(&icons::LOCK, 20.0).color(pal.accent).shrink())
             .child(
                 label(
-                    "One locked file with your chats, memories, saved pages, routines and settings. Models are not in it, so it stays small.",
+                    "One locked file with your chats, memories, saved pages, routines, services, skills and settings. Models and sign-ins are not in it.",
                     13.5,
                     pal.secondary,
                 )
