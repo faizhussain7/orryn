@@ -11,12 +11,17 @@ on:
         description: Include the macOS app
         type: boolean
         default: true
+      run:
+        description: Publish the apps of this finished build (its run number) instead of building again
+        type: string
+        default: ''
 
 permissions:
   contents: read
 
 jobs:
   build:
+    if: inputs.run == ''
     uses: ./.github/workflows/build.yml
     with:
       platform: ${{ inputs.macos && 'all' || 'no-macos' }}
@@ -25,14 +30,30 @@ jobs:
   publish:
     name: Publish the release
     needs: build
+    if: ${{ !cancelled() && (inputs.run != '' || needs.build.result == 'success') }}
     runs-on: ubuntu-latest
     permissions:
+      actions: read
       contents: write
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Check that the finished build is of this code
+        if: inputs.run != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ inputs.run }}
+        run: |
+          set -euo pipefail
+          BUILT="$(gh run view "$RUN" --json headSha -q .headSha)"
+          git fetch -q origin "$BUILT"
+          git diff --exit-code --stat "$BUILT" HEAD -- . ':!README.md' ':!docs' ':!.github'
       - uses: actions/download-artifact@v8
         with:
           path: artifacts
+          run-id: ${{ inputs.run || github.run_id }}
+          github-token: ${{ github.token }}
       - name: Package the files
         run: |
           set -euo pipefail
