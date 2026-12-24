@@ -13,9 +13,17 @@ use crate::tools::DevicePerm;
 use crate::voice::{LANGUAGES, Setup, name};
 
 const DAY: &str = "What is on my calendar today, and what should I do first?";
+const ABOUT_PHOTO: [(Kind, &str); 4] = [
+    (Kind::Learn, "What is in this photo?"),
+    (Kind::Write, "Copy out all the words you can see"),
+    (Kind::Yours, "What stands out, and what might I have missed?"),
+    (Kind::Plan, "Make a list of everything shown here"),
+];
 const DESK: f32 = 720.0;
 const TWO_LISTS: f32 = 560.0;
 const ORB_ROOM: f32 = 420.0;
+const CARDS_ROOM: f32 = 250.0;
+const SHORTCUTS_ROOM: f32 = 310.0;
 
 fn greeting(hour: u32) -> &'static str {
     match hour {
@@ -202,6 +210,13 @@ fn glyph(kind: Kind) -> &'static rune::Icon {
     }
 }
 
+fn offers(app: &App) -> Vec<(Kind, String)> {
+    if app.chat.photos.is_empty() {
+        return app.suggest.ideas(day());
+    }
+    ABOUT_PHOTO.map(|(kind, text)| (kind, text.to_string())).to_vec()
+}
+
 fn day() -> usize {
     use chrono::Datelike;
     chrono::Local::now().num_days_from_ce() as usize
@@ -248,8 +263,12 @@ fn lists(app: &App, pal: &Pal, width: f32) -> El {
     let list = |key: &'static str, delay: f32| {
         col().key(key).w(side).shrink().gap(2.0).transition(arrive()).enter_delay(delay)
     };
-    let mut ideas = list("home-ideas", 0.16).child(heading(pal, "Try asking", Some(fresh(pal))));
-    for (at, (kind, text)) in app.suggest.ideas(day()).into_iter().enumerate() {
+    let mut ideas = list("home-ideas", 0.16).child(if app.chat.photos.is_empty() {
+        heading(pal, "Try asking", Some(fresh(pal)))
+    } else {
+        heading(pal, "Ask about the photo", None)
+    });
+    for (at, (kind, text)) in offers(app).into_iter().enumerate() {
         let prompt = text.clone();
         ideas = ideas.child(
             entry(pal, format!("idea-{at}"), glyph(kind), text, None)
@@ -302,13 +321,13 @@ fn cards(app: &App, pal: &Pal) -> El {
         .scroll_x()
         .transition(arrive())
         .enter_delay(0.16);
-    for (id, title, when) in latest(app, 1) {
+    for (id, title, when) in latest(app, 1).into_iter().filter(|_| app.chat.photos.is_empty()) {
         line = line.child(
             one("again".into(), &icons::HISTORY, title, Some(format!("Pick up, {when}")), pal.accent)
                 .on_press(move |app: &mut App, tx: &mut Tx| app.open_session(&id, tx)),
         );
     }
-    for (at, (kind, text)) in app.suggest.ideas(day()).into_iter().enumerate() {
+    for (at, (kind, text)) in offers(app).into_iter().enumerate() {
         let prompt = text.clone();
         line = line.child(
             one(format!("idea-{at}"), glyph(kind), text, None, pal.secondary)
@@ -373,7 +392,7 @@ fn browse(pal: &Pal) -> El {
 pub fn desk(app: &App, pal: &Pal, width: f32, composer: El) -> El {
     let ready = app.state.read().engine_ready;
     let column = width.min(DESK);
-    let setup = setup(app, pal, ready, column);
+    let setup = setup(app, pal, ready, column).filter(|_| app.chat.photos.is_empty());
     let keys = row()
         .key("home-talk")
         .role("button")
@@ -410,7 +429,7 @@ pub fn desk(app: &App, pal: &Pal, width: f32, composer: El) -> El {
         )
         .child(composer);
     page = page.children(timers(app, pal, column));
-    if ready {
+    if ready && app.chat.photos.is_empty() {
         page = page.child(
             row()
                 .key("home-shortcuts")
@@ -433,7 +452,7 @@ pub fn desk(app: &App, pal: &Pal, width: f32, composer: El) -> El {
 pub fn view(app: &App, pal: &Pal, width: f32, layout: Layout) -> El {
     let ready = app.state.read().engine_ready;
     let column = width.min(540.0);
-    let setup = setup(app, pal, ready, column);
+    let setup = setup(app, pal, ready, column).filter(|_| app.chat.photos.is_empty());
     let room = layout.height - app.footer_height - layout.over_dock - layout.under_bar;
     let calm = setup.is_none();
     let orb = ready && calm && room >= ORB_ROOM;
@@ -459,10 +478,10 @@ pub fn view(app: &App, pal: &Pal, width: f32, layout: Layout) -> El {
     });
     page = page.children(timers(app, pal, column));
     page = page.children(setup);
-    if ready {
+    if ready && room >= CARDS_ROOM {
         page = page.child(cards(app, pal));
     }
-    if ready && calm {
+    if ready && calm && room >= SHORTCUTS_ROOM && app.chat.photos.is_empty() {
         page = page.child(
             row()
                 .key("home-shortcuts")

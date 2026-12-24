@@ -142,6 +142,7 @@ pub fn run() {
         .into_iter()
         .fold(
             rune::App::new(ui::spec())
+                .settle_ready(std::time::Duration::from_secs(5), ui::App::pictures_shown)
                 .titlebar(rune::Titlebar::new(ui::TITLE_BAR))
                 .standard_menus(),
             rune::App::menu_item,

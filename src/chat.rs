@@ -2,9 +2,10 @@ use std::collections::HashSet;
 
 use crate::agent::{AgentStep, Answer, Progress, Request, StepKind, StepStatus, Turn, Wake, Spoken};
 use crate::background;
-use crate::genui::UiBlock;
+use crate::genui::{Picture, UiBlock};
 use crate::llm::ChatMsg;
 use crate::page;
+use crate::photo;
 use crate::reader;
 use crate::reasoning;
 use crate::state::{Aside, ChatSession, OrrynState, SavedMessage, SharedState, read_picture};
@@ -102,6 +103,7 @@ fn settled(mut steps: Vec<AgentStep>) -> Vec<AgentStep> {
 pub const INTERRUPTED: &str =
     "The app closed before this reply finished. Tap retry to run it again.";
 const STOPPED: &str = "Generation stopped.";
+const OLD_PHOTO: &str = "\n\n(A photo was attached here. It is no longer in view.)";
 const ENGINE_ERROR: &str = "Local engine error:";
 
 #[derive(Default)]
@@ -110,6 +112,7 @@ pub struct Chat {
     pub messages: Vec<Message>,
     aside: Vec<Aside>,
     pub attachment: Option<(String, String)>,
+    pub photos: Vec<Picture>,
     pub guest: bool,
     screen: Option<(String, String)>,
     create: bool,
@@ -185,6 +188,7 @@ impl Chat {
 
     fn clear(&mut self) {
         self.attachment = None;
+        self.photos.clear();
         self.session_id = uuid::Uuid::new_v4().to_string();
         self.messages.clear();
         self.aside.clear();
@@ -194,6 +198,7 @@ impl Chat {
     fn load(&mut self, session: ChatSession) {
         let newest = session.newest();
         self.attachment = None;
+        self.photos.clear();
         self.session_id = session.id;
         self.aside = session.aside;
         self.messages = session.messages.into_iter().map(Message::restored).collect();
@@ -335,9 +340,10 @@ impl Chat {
         let Some(session) = newer else {
             return false;
         };
-        let attachment = self.attachment.take();
+        let (attachment, photos) = (self.attachment.take(), std::mem::take(&mut self.photos));
         self.load(session);
         self.attachment = attachment;
+        self.photos = photos;
         true
     }
 
@@ -448,7 +454,10 @@ impl Chat {
         state: &SharedState,
         wake: Wake,
     ) -> bool {
-        let prompt = prompt.trim().to_string();
+        let mut prompt = prompt.trim().to_string();
+        if prompt.is_empty() && !self.photos.is_empty() {
+            prompt = photo::question(self.photos.len()).into();
+        }
         if prompt.is_empty() || self.pending() {
             return false;
         }
@@ -468,6 +477,7 @@ impl Chat {
             body: prompt.clone(),
             time,
             screen,
+            blocks: photo::block(std::mem::take(&mut self.photos)).into_iter().collect(),
             ..Message::default()
         });
         self.next_id += 1;
@@ -503,6 +513,11 @@ impl Chat {
         request.spoken = spoken;
         if request.slash_tool.is_none() {
             request.attachment = self.attachment.clone();
+        }
+        request.photos = self.messages.last().map_or(0, |message| photo::shown(&message.blocks).count());
+        if request.photos > 0 {
+            request.web = None;
+            request.image = None;
         }
         request.screen = self.messages.iter().rev().find_map(|message| message.screen.as_ref()).map(|(name, _)| (name.clone(), fresh));
         let model_name = active_model_name(&state.read());
@@ -587,6 +602,7 @@ impl Chat {
             ran,
             image,
             attachment: None,
+            photos: 0,
             screen: None,
             session: self.session_id.clone(),
             reply: 0,
@@ -622,7 +638,7 @@ impl Chat {
             return false;
         }
         let mut history = self.history();
-        history.push(ChatMsg::User(format!(
+        history.push(ChatMsg::user(format!(
             "The page has this problem: {error}\nCorrect it."
         )));
         let prompt = self
@@ -690,6 +706,15 @@ impl Chat {
     }
 
     fn history(&self) -> Vec<ChatMsg> {
+        let newest: HashSet<&str> = self
+            .messages
+            .iter()
+            .rev()
+            .filter(|m| m.user)
+            .flat_map(|m| photo::shown(&m.blocks))
+            .map(|picture| picture.id.as_str())
+            .take(photo::MOST)
+            .collect();
         self.messages
             .iter()
             .filter(|m| {
@@ -699,10 +724,17 @@ impl Chat {
             })
             .flat_map(|m| {
                 if m.user {
-                    return vec![ChatMsg::User(match &m.screen {
+                    let (kept, older): (Vec<&Picture>, Vec<&Picture>) =
+                        photo::shown(&m.blocks).partition(|picture| newest.contains(picture.id.as_str()));
+                    let mut text = match &m.screen {
                         Some((name, text)) => with_screen(name, text, &m.body),
                         None => m.body.clone(),
-                    })];
+                    };
+                    if !older.is_empty() {
+                        text.push_str(OLD_PHOTO);
+                    }
+                    let photos = kept.into_iter().map(photo::for_model).collect();
+                    return vec![ChatMsg::User { text, photos }];
                 }
                 let mut told = crate::agent::retold(m.id, &m.steps);
                 told.push(ChatMsg::Assistant {
@@ -797,6 +829,7 @@ impl Chat {
             return self.answer_again(at, state, wake);
         }
         self.screen = self.messages[at].screen.clone();
+        self.photos = photo::shown(&self.messages[at].blocks).cloned().collect();
         self.put_aside(at);
         self.send(text, state, wake)
     }

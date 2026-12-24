@@ -437,6 +437,10 @@ impl Library {
         guard.sync_engine_label();
         guard.save_settings();
         guard.save_catalog_cache();
+        let shared = guard.catalog.iter().any(|other| {
+            other.repo == info.repo && guard.model_status.get(&other.id) == Some(&ModelStatus::Downloaded)
+        });
+        let freed = if shared { freed } else { freed + crate::models::sight::remove(&info.repo) };
         self.status = if freed > 0 {
             format!("Deleted {} · freed {}", info.name, human_bytes(freed))
         } else if removed > 0 {

@@ -27,6 +27,7 @@ pub mod page;
 pub mod pagedata;
 pub mod pagelib;
 pub mod paths;
+pub mod photo;
 pub mod picture;
 pub mod platform;
 pub mod qr;

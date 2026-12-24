@@ -513,6 +513,16 @@ pub fn bluetooth() -> Result<String, String> {
     Ok(out)
 }
 
+pub fn photo_to_jpeg(from: &str, to: &str) -> Result<(), String> {
+    let done = std::process::Command::new("/usr/bin/sips")
+        .args(["-s", "format", "jpeg", "-Z", "2560", from, "--out", to])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map_err(|e| e.to_string())?;
+    if done.success() { Ok(()) } else { Err("The picture could not be converted".into()) }
+}
+
 pub fn heat() -> u8 {
     match NSProcessInfo::processInfo().thermalState() {
         NSProcessInfoThermalState::Critical => 2,

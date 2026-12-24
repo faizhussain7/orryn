@@ -172,6 +172,7 @@ pub enum ModelCategory {
     Base,
     Companion,
     Code,
+    Photos,
 }
 
 impl ModelCategory {
@@ -183,11 +184,13 @@ impl ModelCategory {
             Self::Base => "Base",
             Self::Companion => "Companion",
             Self::Code => "Code",
+            Self::Photos => "Sees photos",
         }
     }
 
-    pub const CHIPS: [ModelCategory; 6] = [
+    pub const CHIPS: [ModelCategory; 7] = [
         Self::All,
+        Self::Photos,
         Self::Instruct,
         Self::Chat,
         Self::Base,
@@ -195,10 +198,11 @@ impl ModelCategory {
         Self::Code,
     ];
 
-    pub fn matches(self, category: &str) -> bool {
+    pub fn matches(self, model: &ModelInfo) -> bool {
         match self {
             Self::All => true,
-            other => category.eq_ignore_ascii_case(other.label()),
+            Self::Photos => model.sees,
+            other => model.category.eq_ignore_ascii_case(other.label()),
         }
     }
 }
@@ -238,7 +242,7 @@ impl CatalogQuery {
         };
         (fit_ok || saved)
             && self.series.matches(&model.series)
-            && self.category.matches(&model.category)
+            && self.category.matches(model)
     }
 }
 
@@ -327,6 +331,9 @@ pub fn fetch_catalog_page(
 
     if is_first_default && sort == CatalogSort::Downloads {
         let extras = [
+            format!(
+                "{HF_API}?filter=gguf&pipeline_tag=image-text-to-text&sort=downloads&direction=-1&limit=30&full=true"
+            ),
             format!(
                 "{HF_API}?search=smollm2&filter=gguf&sort=downloads&direction=-1&limit=12&full=true"
             ),
@@ -455,6 +462,7 @@ pub fn fetch_repo_variants(
             category: base.category.clone(),
             author: base.author.clone(),
             tags_label: base.tags_label.clone(),
+            sees: base.sees,
         };
         refresh_compat(&mut info, device);
         variants.push(ModelVariant { info });
@@ -523,6 +531,7 @@ fn build_model_info(
         category: category.to_string(),
         author,
         tags_label,
+        sees: hf.siblings.iter().any(|file| super::sight::is_eyes(&file.rfilename)),
     };
     refresh_compat(&mut info, device);
     info
@@ -579,6 +588,7 @@ pub fn local_model(repo: &str, filename: &str, size: u64, device: &DeviceProfile
         category: detect_category(repo, filename, &[]).to_string(),
         author: repo.split('/').next().unwrap_or_default().to_string(),
         tags_label: "gguf".into(),
+        sees: false,
     };
     sanitize_model(&mut info, device);
     info
@@ -647,6 +657,7 @@ pub fn fallback_catalog(device: &DeviceProfile) -> Vec<ModelInfo> {
                 category: category.into(),
                 author,
                 tags_label: "gguf · text-generation".into(),
+                sees: false,
             };
             refresh_compat(&mut info, device);
             info
@@ -949,7 +960,7 @@ fn display_title(repo: &str, quant: &str, params: Option<f32>) -> String {
     }
 }
 
-fn resolve_url(repo: &str, filename: &str) -> String {
+pub(super) fn resolve_url(repo: &str, filename: &str) -> String {
     let encoded = filename
         .split('/')
         .map(|part| {

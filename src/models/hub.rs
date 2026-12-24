@@ -42,6 +42,8 @@ pub struct RepoFacts {
     pub tags: Vec<String>,
     #[serde(default)]
     pub created: Option<String>,
+    #[serde(default)]
+    pub eyes: Option<super::sight::EyesFile>,
 }
 
 #[derive(Debug, Clone)]
@@ -113,6 +115,10 @@ impl Hub {
         let _ = queue.send(job);
     }
 
+    pub fn missed(&self, repo: &str) -> bool {
+        self.shared.failed.lock().contains(repo)
+    }
+
     pub fn retry(&mut self) {
         for repo in self.shared.failed.lock().drain() {
             self.asked.remove(&repo);
@@ -163,6 +169,8 @@ fn work(shared: &Shared, receiver: &Mutex<Receiver<Job>>, wake: &Wake) {
             }
             None => {
                 shared.failed.lock().insert(repo);
+                shared.changed.store(true, Ordering::Release);
+                wake();
             }
         }
     }
@@ -269,7 +277,7 @@ fn is_fresh(path: &Path) -> bool {
 }
 
 fn cached_facts(agent: &ureq::Agent, dir: &Path, repo: &str) -> Option<RepoFacts> {
-    let path: PathBuf = dir.join(format!("{}.v2.json", repo.replace('/', "__")));
+    let path: PathBuf = dir.join(format!("{}.v3.json", repo.replace('/', "__")));
     let stored =
         || -> Option<RepoFacts> { serde_json::from_slice(&std::fs::read(&path).ok()?).ok() };
     if is_fresh(&path)
@@ -277,7 +285,7 @@ fn cached_facts(agent: &ureq::Agent, dir: &Path, repo: &str) -> Option<RepoFacts
     {
         return Some(facts);
     }
-    let fetched = get(agent, &format!("{API}/models/{repo}"), MAX_JSON)
+    let fetched = get(agent, &format!("{API}/models/{repo}?blobs=true"), MAX_JSON)
         .and_then(|body| serde_json::from_slice::<Value>(&body).ok())
         .map(|json| parse_facts(repo, &json));
     match fetched {
@@ -416,6 +424,7 @@ fn parse_facts(repo: &str, json: &Value) -> RepoFacts {
             .take(10)
             .collect(),
         created: text(&json["createdAt"]).map(|at| at.chars().take(10).collect()),
+        eyes: super::sight::pick(&json["siblings"]),
     }
 }
 

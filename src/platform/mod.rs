@@ -29,6 +29,21 @@ use desktop::call as raw_call;
 #[cfg(target_os = "android")]
 use android::call as raw_call;
 
+pub fn to_jpeg(bytes: &[u8]) -> Result<Vec<u8>, String> {
+    let failed = |_| "This kind of picture can't be opened here. Save it as JPEG or PNG and attach that".to_string();
+    let folder = crate::paths::data_dir().join("incoming-photos");
+    std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
+    let name = uuid::Uuid::new_v4().simple().to_string();
+    let (from, to) = (folder.join(format!("{name}.heic")), folder.join(format!("{name}.jpg")));
+    let made = std::fs::write(&from, bytes)
+        .map_err(|e| e.to_string())
+        .and_then(|()| call::<bool>("photoToJpeg", json!({ "from": from, "to": to })).map_err(failed))
+        .and_then(|_| std::fs::read(&to).map_err(|e| e.to_string()));
+    let _ = std::fs::remove_file(&from);
+    let _ = std::fs::remove_file(&to);
+    made
+}
+
 fn call<T: DeserializeOwned>(method: &str, args: Value) -> Result<T, String> {
     #[derive(Deserialize)]
     struct Reply {

@@ -1,6 +1,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use parking_lot::Mutex;
 use roxmltree::{Document as Xml, Node};
@@ -34,7 +35,12 @@ const COMMON: &[&str] = &[
 
 static INCOMING: Mutex<()> = Mutex::new(());
 
-pub fn receive(name: &str, from: impl Read) -> Result<String, String> {
+pub enum Attached {
+    Text(String),
+    Photo(Arc<[u8]>),
+}
+
+pub fn receive(name: &str, from: impl Read) -> Result<Attached, String> {
     let _one = INCOMING.lock();
     let dir = crate::paths::data_dir().join("incoming");
     let _ = std::fs::remove_dir_all(&dir);
@@ -52,20 +58,27 @@ fn copy(dir: &Path, name: &str, from: impl Read) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-pub fn attached(path: &Path) -> Result<String, String> {
+pub fn attached(path: &Path) -> Result<Attached, String> {
     let meta = std::fs::metadata(path).map_err(|e| format!("Could not read that file: {e}"))?;
     if !meta.is_file() {
         return Err("Attach a file, not a folder".into());
     }
+    if crate::photo::is_photo_file(path) {
+        if meta.len() > FILE_BYTES {
+            return Err("Photos up to 60 MB can be attached".into());
+        }
+        let bytes = std::fs::read(path).map_err(|e| format!("Could not read that file: {e}"))?;
+        return crate::photo::prepare(&bytes).map(Attached::Photo);
+    }
     if let Some(found) = text(path, ATTACHED_CHARS) {
-        return found.map(|(body, _)| body);
+        return found.map(|(body, _)| Attached::Text(body));
     }
     let kind = path
         .extension()
         .map(|kind| kind.to_string_lossy().to_lowercase())
         .unwrap_or_default();
     if PICTURES.contains(&kind.as_str()) {
-        return Err("Orryn can't read pictures yet. Attach a document or text file".into());
+        return Err("Orryn can't open this kind of picture. Save it as JPEG or PNG and attach that".into());
     }
     if SOUNDS.contains(&kind.as_str()) {
         return Err(
@@ -85,7 +98,7 @@ pub fn attached(path: &Path) -> Result<String, String> {
     if body.is_empty() {
         return Err("That file is empty".into());
     }
-    Ok(body)
+    Ok(Attached::Text(body))
 }
 
 fn decode(bytes: &[u8]) -> Option<String> {

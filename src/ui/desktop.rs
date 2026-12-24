@@ -150,7 +150,7 @@ impl App {
             return;
         }
         let options = FileDialogOptions {
-            title: "Attach a file".into(),
+            title: "Attach a photo or file".into(),
             ..Default::default()
         };
         tx.open_file(options, |app: &mut App, answer, tx| match answer {

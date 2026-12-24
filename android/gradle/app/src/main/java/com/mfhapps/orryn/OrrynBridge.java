@@ -15,6 +15,8 @@ import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.database.Cursor;
+import android.graphics.Bitmap;
+import android.graphics.ImageDecoder;
 import android.location.Location;
 import android.location.LocationManager;
 import android.media.MediaScannerConnection;
@@ -36,6 +38,10 @@ import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.OutputStream;
 import java.lang.ref.WeakReference;
 import java.util.TimeZone;
 import java.util.concurrent.CountDownLatch;
@@ -44,6 +50,7 @@ import java.util.concurrent.atomic.AtomicReference;
 
 public final class OrrynBridge {
     private static final int PERMISSION_REQUEST = 0x0511;
+    private static final int LONGEST_PHOTO = 2560;
 
     private static Context app;
     private static WeakReference<Activity> activity = new WeakReference<>(null);
@@ -205,6 +212,7 @@ public final class OrrynBridge {
             case "location": return location();
             case "battery": return battery();
             case "heat": return heat();
+            case "photoToJpeg": return photoToJpeg(args.getString("from"), args.getString("to"));
             case "connectivity": return connectivity();
             case "deviceInfo":
                 return new JSONObject()
@@ -643,6 +651,19 @@ public final class OrrynBridge {
                 .put("longitude", best.getLongitude())
                 .put("altitude", best.getAltitude())
                 .put("accuracy", best.getAccuracy());
+    }
+
+    private static boolean photoToJpeg(String from, String to) throws IOException {
+        Bitmap photo = ImageDecoder.decodeBitmap(ImageDecoder.createSource(new File(from)), (decoder, info, source) -> {
+            int longest = Math.max(info.getSize().getWidth(), info.getSize().getHeight());
+            decoder.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
+            decoder.setTargetSampleSize(Math.max(1, longest / LONGEST_PHOTO));
+        });
+        try (OutputStream out = new FileOutputStream(to)) {
+            return photo.compress(Bitmap.CompressFormat.JPEG, 92, out);
+        } finally {
+            photo.recycle();
+        }
     }
 
     private static int heat() {

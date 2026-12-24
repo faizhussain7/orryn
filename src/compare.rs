@@ -166,7 +166,7 @@ fn write(job: &Job, at: usize, question: &str, engine: &dyn InferenceEngine, wak
     let started = Instant::now();
     let mut drawn = started;
     let mut text = String::new();
-    let messages = [ChatMsg::User(question.to_string())];
+    let messages = [ChatMsg::user(question)];
     let result = engine.generate_stream(&messages, &[], "", &job.stop, &mut |chunk| {
         let first = text.is_empty();
         text.push_str(chunk);

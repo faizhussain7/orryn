@@ -145,6 +145,45 @@ pub const SCENES: &[Scene] = &[
         let first = app.state.read().catalog.first().cloned();
         app.sheet = first.map(|m| Sheet::Model(Box::new(m)));
     }),
+    ("photo-ready", |app| {
+        photos(app, true);
+        app.chat.photos = vec![sunset("Hills")];
+        app.composer = rune::TextEdit::new("Which way was I facing?");
+    }),
+    ("photo-file", |app| {
+        photos(app, true);
+        app.sight = Default::default();
+        app.chat.photos = vec![sunset("Hills"), sunset("Again")];
+    }),
+    ("photo-blind", |app| {
+        photos(app, false);
+        app.chat.photos = vec![sunset("Hills")];
+    }),
+    ("photo-chat", |app| {
+        photos(app, true);
+        app.chat.messages = vec![
+            Message {
+                id: 1,
+                user: true,
+                body: "What is in this photo?".into(),
+                blocks: crate::photo::block(vec![sunset("Hills")]).into_iter().collect(),
+                time: "09:41".into(),
+                ..Message::default()
+            },
+            Message {
+                id: 2,
+                body: "A low sun over two lines of hills. The sky fades from deep blue to orange, so it is close to sunrise or sunset.".into(),
+                time: "09:41".into(),
+                ..Message::default()
+            },
+        ];
+    }),
+    ("photo-model", |app| {
+        photos(app, true);
+        app.tab = Tab::Models;
+        let first = app.state.read().catalog.first().cloned();
+        app.sheet = first.map(|m| Sheet::Model(Box::new(m)));
+    }),
     ("filters", |app| {
         app.tab = Tab::Models;
         app.sheet = Some(Sheet::Filters);
@@ -541,6 +580,40 @@ fn samples(app: &App) -> Vec<Side> {
             ..Side::new(model.clone())
         })
         .collect()
+}
+
+fn sunset(name: &str) -> crate::genui::Picture {
+    const SIZE: [u32; 2] = [960, 640];
+    let picture = image::RgbImage::from_fn(SIZE[0], SIZE[1], |x, y| {
+        let (across, down) = (x as f32 / SIZE[0] as f32, y as f32 / SIZE[1] as f32);
+        let far = 0.62 + 0.05 * (across * 7.0).sin() + 0.02 * (across * 19.0).sin();
+        let near = 0.78 + 0.06 * (across * 5.0 + 2.0).sin();
+        let sun = ((across - 0.68) * 1.5).hypot(down - 0.55);
+        let mix = |a: [f32; 3], b: [f32; 3], at: f32| [0, 1, 2].map(|i| a[i] + (b[i] - a[i]) * at.clamp(0.0, 1.0));
+        let shade = if down > near {
+            [28.0, 32.0, 44.0]
+        } else if down > far {
+            [70.0, 60.0, 84.0]
+        } else if sun < 0.09 {
+            [255.0, 236.0, 190.0]
+        } else {
+            mix([36.0, 52.0, 104.0], [246.0, 150.0, 84.0], down / 0.6)
+        };
+        image::Rgb(shade.map(|part| part as u8))
+    });
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    let _ = picture.write_to(&mut bytes, image::ImageFormat::Jpeg);
+    crate::photo::attached(name.into(), bytes.into_inner().into())
+}
+
+fn photos(app: &mut App, able: bool) {
+    sample_model(app);
+    sample_facts(app);
+    let Some(first) = app.state.read().catalog.first().cloned() else {
+        return;
+    };
+    let eyes = able.then(|| crate::models::sight::EyesFile { file: "mmproj-Q8_0.gguf".into(), size: 445_000_000 });
+    app.hub.preview(&first.repo, RepoFacts { eyes, context_length: Some(8192), ..RepoFacts::default() });
 }
 
 fn sample_facts(app: &mut App) {

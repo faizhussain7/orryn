@@ -12,6 +12,7 @@ mod models;
 mod motion;
 mod pages;
 mod palette;
+mod photos;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub mod panel;
 mod scenes;
@@ -37,6 +38,7 @@ use rune_kit::{Sheet as BottomSheet, SheetDesktopPresentation, SheetState, Swipe
 
 use crate::agent::Wake;
 use crate::chat::Chat;
+use crate::documents::Attached;
 use crate::genui::GenUiAction;
 use crate::library::Library;
 use crate::models::{ModelInfo, ModelStatus};
@@ -74,7 +76,7 @@ const FONTS: &[&[u8]] = &[
     include_bytes!("../../assets/fonts/Marcellus-Regular.ttf"),
 ];
 type Ran = Arc<Mutex<Option<(String, String)>>>;
-type Picked = Arc<Mutex<Option<(String, Result<String, String>)>>>;
+type Picked = Arc<Mutex<Vec<(String, Result<Attached, String>)>>>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
@@ -140,6 +142,7 @@ pub struct App {
     pub chat: Chat,
     pub library: Library,
     pub hub: crate::models::Hub,
+    pub sight: crate::models::sight::Sight,
     pub tab: Tab,
     pub composer: TextEdit,
     pub compare: crate::compare::Compare,
@@ -164,6 +167,7 @@ pub struct App {
     images: OnceLock<ImageCache>,
     math: rune_kit::math::Client,
     pictures: Mutex<HashMap<String, Image>>,
+    awaited: Mutex<Vec<Image>>,
     settled: bool,
     pub suggest: Suggestions,
     pub follow: FollowUps,
@@ -221,6 +225,7 @@ impl App {
             chat,
             library: Library::default(),
             hub: Default::default(),
+            sight: Default::default(),
             tab: Tab::Chat,
             composer: TextEdit::new(""),
             compare: Default::default(),
@@ -245,6 +250,7 @@ impl App {
             images: OnceLock::new(),
             math: rune_kit::math::Client::default(),
             pictures: Mutex::default(),
+            awaited: Mutex::default(),
             settled: false,
             suggest: Suggestions::default(),
             follow: FollowUps::default(),
@@ -494,6 +500,13 @@ impl App {
 
     pub fn attach_files(&mut self, paths: &[PathBuf], tx: &mut Tx) {
         self.dropping = false;
+        let photos: Vec<&PathBuf> = paths.iter().filter(|path| crate::photo::is_photo_file(path)).collect();
+        if !photos.is_empty() {
+            for path in photos.into_iter().take(crate::photo::MOST) {
+                self.attach_file(path, tx);
+            }
+            return;
+        }
         let Some(path) = paths.first() else {
             return;
         };
@@ -507,10 +520,14 @@ impl App {
             self.library.import(path.clone(), wake);
             return;
         }
+        self.attach_file(path, tx);
+    }
+
+    fn attach_file(&mut self, path: &std::path::Path, tx: &mut Tx) {
         let name = path
             .file_name()
             .map_or_else(|| "file".into(), |n| n.to_string_lossy().into_owned());
-        let path = path.clone();
+        let path = path.to_path_buf();
         self.read_attachment(name, tx, move || crate::documents::attached(&path));
     }
 
@@ -518,13 +535,13 @@ impl App {
         &mut self,
         name: String,
         tx: &mut Tx,
-        read: impl FnOnce() -> Result<String, String> + Send + 'static,
+        read: impl FnOnce() -> Result<Attached, String> + Send + 'static,
     ) {
         self.say(format!("Reading {name}…"), tx);
         let (picked, wake) = (self.picked.clone(), self.wake());
         std::thread::spawn(move || {
             let found = read();
-            *picked.lock() = Some((name, found));
+            picked.lock().push((name, found));
             wake();
         });
     }
@@ -539,15 +556,32 @@ impl App {
     pub fn picture(&self, key: &str, bytes: &Arc<[u8]>) -> Option<Image> {
         let cache = self.images.get()?;
         let mut pictures = self.pictures.lock();
-        Some(
-            pictures
-                .entry(key.to_string())
-                .or_insert_with(|| cache.load(bytes.clone()))
-                .clone(),
-        )
+        if let Some(image) = pictures.get(key) {
+            return Some(image.clone());
+        }
+        let image = cache.load(bytes.clone());
+        if !image.is_ready() {
+            self.awaited.lock().push(image.clone());
+        }
+        pictures.insert(key.to_string(), image.clone());
+        Some(image)
+    }
+
+    pub fn pictures_shown(&self) -> bool {
+        self.awaited.lock().is_empty()
+    }
+
+    fn pictures_arrived(&self) -> bool {
+        let mut awaited = self.awaited.lock();
+        let before = awaited.len();
+        awaited.retain(|image| !image.is_ready());
+        awaited.len() < before
     }
 
     pub fn send(&mut self, prompt: String, tx: &mut Tx) {
+        if let Some(why) = self.unseen() {
+            return self.say(why, tx);
+        }
         let routine = crate::routines::called(&self.state.read().settings.routines, &prompt).map(|one| one.ask.clone());
         let prompt = routine.unwrap_or(prompt);
         if !self.state.read().settings.web_search {
@@ -568,8 +602,11 @@ impl App {
     }
 
     pub fn send_composer(&mut self, tx: &mut Tx) {
-        if self.chat.pending() || self.composer.text.trim().is_empty() {
+        if self.chat.pending() || self.composer.text.trim().is_empty() && self.chat.photos.is_empty() {
             return;
+        }
+        if let Some(why) = self.unseen() {
+            return self.say(why, tx);
         }
         let prompt = self.composer.text.clone();
         self.composer.clear();
@@ -892,6 +929,7 @@ impl App {
         let mut changed = self.chat.catch_up(&self.state);
         changed |= self.chat.sync(&self.state);
         changed |= self.math.changed();
+        changed |= self.pictures_arrived();
         changed |= self.drive_voice(tx);
         if streaming && !self.chat.pending() {
             tx.haptic(Haptic::Notify(rune::HapticOutcome::Success));
@@ -937,6 +975,7 @@ impl App {
             self.hub.want_readme(&repo, &wake);
         }
         changed |= self.hub.changed();
+        changed |= self.watch_sight(tx);
 
         if !self.frozen && self.tab == Tab::Chat && self.chat.messages.is_empty() {
             let wake = self.wake();
@@ -957,10 +996,11 @@ impl App {
             }
         }
 
-        let picked = self.picked.lock().take();
-        if let Some((name, text)) = picked {
-            match text {
-                Ok(text) => self.attach_text(name, text, tx),
+        let picked = std::mem::take(&mut *self.picked.lock());
+        for (name, found) in picked {
+            match found {
+                Ok(Attached::Text(text)) => self.attach_text(name, text, tx),
+                Ok(Attached::Photo(bytes)) => self.attach_photo(name, bytes, tx),
                 Err(error) => self.say(error, tx),
             }
             changed = true;
@@ -1419,9 +1459,9 @@ fn view(app: &App, cx: &mut Cx<App>) -> El {
                 .transition(Transition::opacity())
                 .child(strong(
                     if MOBILE {
-                        "Drop a text file to ask about it"
+                        "Drop a photo or document to ask about it"
                     } else {
-                        "Drop a text file to ask about it, or a GGUF model to add it"
+                        "Drop a photo or document to ask about it, or a GGUF model to add it"
                     },
                     16.0,
                     pal.text,

@@ -29,7 +29,7 @@ pub fn rate(
         if stopped {
             return None;
         }
-        let messages = [ChatMsg::User((*ask).into())];
+        let messages = [ChatMsg::user(*ask)];
         let done = engine.generate_stream(
             &messages,
             tools,

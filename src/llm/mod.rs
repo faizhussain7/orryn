@@ -2,6 +2,8 @@
 mod cores;
 mod echo;
 #[cfg(feature = "llm")]
+mod eyes;
+#[cfg(feature = "llm")]
 mod grammar;
 #[cfg(test)]
 pub mod scripted;
@@ -19,6 +21,7 @@ mod template;
 mod thoughts;
 mod warm;
 
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use serde_json::Value;
@@ -38,8 +41,17 @@ pub struct ToolCallRecord {
 }
 
 #[derive(Debug, Clone)]
+pub struct Photo {
+    pub id: String,
+    pub bytes: Arc<[u8]>,
+}
+
+#[derive(Debug, Clone)]
 pub enum ChatMsg {
-    User(String),
+    User {
+        text: String,
+        photos: Vec<Photo>,
+    },
     Assistant {
         thought: String,
         content: String,
@@ -50,6 +62,19 @@ pub enum ChatMsg {
         name: String,
         content: String,
     },
+}
+
+impl ChatMsg {
+    pub fn user(text: impl Into<String>) -> Self {
+        Self::User { text: text.into(), photos: Vec::new() }
+    }
+
+    pub fn photos(&self) -> &[Photo] {
+        match self {
+            Self::User { photos, .. } => photos,
+            _ => &[],
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -216,7 +241,7 @@ fn open(state: &SharedState, info: &ModelInfo, wish: Wish) -> Result<Box<dyn Inf
             ..wish
         }
     };
-    llama::LlamaEngine::load(&local_path(info), &info.name, wish)
+    llama::LlamaEngine::load(&local_path(info), &info.name, wish, crate::models::sight::here(&info.repo))
         .map(|engine| Box::new(engine) as Box<dyn InferenceEngine>)
 }
 

@@ -101,6 +101,7 @@ fn dock(app: &App, pal: &Pal, kit: &Kit, width: f32) -> El {
     if let Some((name, _)) = &app.chat.attachment {
         footer = footer.child(attachment_chip(pal, name));
     }
+    footer = footer.children(super::photos::notice(app, pal));
     footer
         .children(easing(app, pal))
         .child(composer(app, pal, kit, width))
@@ -274,12 +275,14 @@ fn bubble(app: &App, pal: &Pal, kit: &Kit, message: &Message, width: f32, last: 
                             .selectable(true),
                     ),
             );
+        let photos: Vec<Picture> = crate::photo::shown(&message.blocks).cloned().collect();
         return col()
             .key(key.clone())
             .w_full()
-            .gap(4.0)
+            .gap(6.0)
             .shrink()
             .transition(arrive())
+            .children(super::photos::sent(app, pal, kit, &photos, &key, width))
             .child(line)
             .children(versions(app, pal, &key, id).map(|switch| row().w_full().justify_end().child(switch)));
     }
@@ -955,11 +958,12 @@ fn composer(app: &App, pal: &Pal, kit: &Kit, width: f32) -> El {
         .auto_grow(1, 6)
         .on_edit(|app: &mut App| &mut app.composer)
         .on_submit(|app: &mut App, tx| app.send_composer(tx))
+        .on_input_paste(|app: &mut App, content, tx| app.pasted(content, tx))
         .build(kit)
         .key("composer")
         .w_full();
 
-    let ready = !app.composer.text.trim().is_empty();
+    let ready = !(app.composer.text.trim().is_empty() && app.chat.photos.is_empty());
     let send = if pending {
         icon_button(pal, "stop", &icons::STOP, "Stop generating")
             .size(40.0, 40.0)
@@ -990,7 +994,7 @@ fn composer(app: &App, pal: &Pal, kit: &Kit, width: f32) -> El {
             .child(icon(&icons::SEND, 18.0).color(if ready { pal.accent_fg } else { pal.muted }))
     };
 
-    let attach = icon_button(pal, "attach", &icons::PLUS, "Attach a file")
+    let attach = icon_button(pal, "attach", &icons::PLUS, "Attach a photo or file")
         .on_press(|app: &mut App, tx: &mut Tx| app.pick_attachment(tx));
 
     let access = app.state.read().settings.access;
@@ -1052,6 +1056,7 @@ fn composer(app: &App, pal: &Pal, kit: &Kit, width: f32) -> El {
         .backdrop_blur(22.0)
         .border(1.0, pal.border_strong.alpha(0.8))
         .shadow(10.0, 30.0, pal.shade())
+        .children(super::photos::tray(app, pal, kit))
         .child(
             col()
                 .w_full()

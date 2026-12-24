@@ -170,6 +170,11 @@ pub fn call(method: &str, args: &str) -> Result<String, String> {
         #[cfg(target_os = "windows")]
         "listPhotos" => json!(photos(limit)),
         #[cfg(target_os = "macos")]
+        "photoToJpeg" => {
+            system::photo_to_jpeg(text("from"), text("to"))?;
+            json!(true)
+        }
+        #[cfg(target_os = "macos")]
         "contacts" => system::contacts(text("query"))?,
         #[cfg(target_os = "macos")]
         "calendars" => system::calendars(),

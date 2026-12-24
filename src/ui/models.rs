@@ -311,6 +311,9 @@ fn card(app: &App, pal: &Pal, model: &ModelInfo, width: f32) -> El {
     if facts.and_then(|f| f.tool_calling) == Some(true) {
         specs.push("Tools".into());
     }
+    if model.sees || facts.is_some_and(|f| f.eyes.is_some()) {
+        specs.push("Photos".into());
+    }
     specs.extend(app.state.read().settings.tool_ratings.get(&model.id).map(|good| crate::tools::rating::label(*good).into()));
     specs.retain(|spec| !spec.is_empty());
 
@@ -410,7 +413,7 @@ fn reset_filters(app: &mut App) {
 
 fn first_pick<'a>(app: &App, models: &'a [ModelInfo]) -> Option<&'a ModelInfo> {
     const POPULAR: usize = 24;
-    let talks = |model: &ModelInfo| ModelCategory::Instruct.matches(&model.category) || ModelCategory::Chat.matches(&model.category);
+    let talks = |model: &ModelInfo| ModelCategory::Instruct.matches(model) || ModelCategory::Chat.matches(model);
     let mut known: Vec<&ModelInfo> =
         models.iter().filter(|model| talks(model) && fit_of(app, model) == Fit::Smooth).collect();
     known.sort_by_key(|model| std::cmp::Reverse(model.downloads));
@@ -862,7 +865,8 @@ pub fn detail(app: &App, pal: &Pal, kit: &Kit, model: &ModelInfo) -> El {
                         .child(row().child(state_chip(app, pal, model))),
                 ),
         )
-        .child(actions(app, pal, model, 360.0, "detail"));
+        .child(actions(app, pal, model, 360.0, "detail"))
+        .children(super::photos::about(app, pal, model));
 
     let popularity = [
         ("Downloads", facts.map_or(model.downloads, |f| f.downloads)),
