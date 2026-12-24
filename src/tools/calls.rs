@@ -15,6 +15,7 @@ const ON_SCREEN: &[&str] = &[
     "press", "press_key", "key", "scroll", "scroll_down", "scroll_up", "swipe", "drag", "zoom", "look", "back",
     "go_back", "home", "go_home", "wait", "point",
 ];
+const LONGEST_JOB: usize = 3_000;
 const OPEN: &str = "<tool_call>";
 const CLOSE: &str = "</tool_call>";
 const MARKS: &[(&str, &str)] = &[
@@ -742,6 +743,13 @@ fn parse_tool_value(val: &Value, seq: usize) -> Option<Read> {
                 .collect(),
             done: arg_i64("done", 0).max(0) as usize,
         }),
+        "ask_helper" | "delegate" | "subagent" | "sub_agent" | "run_agent" | "spawn_agent" | "task" => {
+            let job = ["job", "task", "prompt", "question", "query", "description"]
+                .iter()
+                .map(|key| arg_str(key))
+                .find(|job| !job.is_empty());
+            job.map(|job| ToolCall::AskHelper { job: job.chars().take(LONGEST_JOB).collect() })
+        }
         "write_file" => {
             let path = arg_str("path");
             let text = args.get("text").and_then(Value::as_str).unwrap_or_default();

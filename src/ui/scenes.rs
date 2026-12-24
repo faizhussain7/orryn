@@ -1,6 +1,6 @@
 use super::settings::Page;
 use super::{App, Sheet, Tab};
-use crate::agent::{AgentStep, StepKind, StepStatus};
+use crate::agent::{AgentStep, StepKind};
 use crate::chat::Message;
 use crate::compare::{Side, Stage};
 use crate::genui::{ChartBar, ChecklistItem, MetricItem, UiBlock};
@@ -259,6 +259,31 @@ pub const SCENES: &[Scene] = &[
     }),
     ("settings", |app| app.tab = Tab::Settings),
     ("set-assistant", |app| setting(app, Page::Assistant)),
+    ("set-helpers", |app| {
+        rivals(app);
+        setting(app, Page::Assistant);
+        app.unfolded = Some("Helper model");
+    }),
+    ("chat-helper", |app| {
+        conversation(app);
+        let step = |kind, label: &str, detail: &str| AgentStep::finished(kind, label, Some(detail.into()), true, Some(4_200));
+        let inside = |step| AgentStep { inner: true, ..step };
+        let message = &mut app.chat.messages[1];
+        message.body = "The **deposit** is 1,350 euros and either side can end the lease with **75 days** of notice.".into();
+        message.blocks.clear();
+        message.steps = vec![
+            step(StepKind::File, "Read the best matching parts", "lease.pdf"),
+            AgentStep {
+                output: Some("Deposit: 1,350 euros (clause 261). Notice: 75 days (clause 641).".into()),
+                ..step(StepKind::Helper, "Asked a helper", "Read all of lease.pdf and return the deposit and the notice period")
+            },
+            inside(step(StepKind::Tool, "Read lease.pdf", "All 7 parts")),
+            inside(step(StepKind::Web, "Read 4 of 5 sources", "usual notice period for a flat")),
+            step(StepKind::Tool, "Read your calendar", "3 events today"),
+        ];
+        message.steps_open = false;
+        message.opened.insert(1);
+    }),
     ("set-voice", |app| setting(app, Page::Voice)),
     ("set-replies", |app| setting(app, Page::Replies)),
     ("set-web", |app| setting(app, Page::Web)),
@@ -577,15 +602,7 @@ fn learned(app: &mut App) {
 }
 
 fn done(app: &mut App) {
-    let step = |kind, label: &str, detail: &str| AgentStep {
-        kind,
-        label: label.into(),
-        detail: Some(detail.into()),
-        status: StepStatus::Done,
-        elapsed_ms: Some(420),
-        output: None,
-        call: None,
-    };
+    let step = |kind, label: &str, detail: &str| AgentStep::finished(kind, label, Some(detail.into()), true, Some(420));
     let message = crate::state::SavedMessage {
         id: 2,
         time: "09:41".into(),
@@ -779,15 +796,7 @@ fn sample_facts(app: &mut App) {
 
 fn conversation(app: &mut App) {
     sample_model(app);
-    let step = |kind, label: &str, detail: &str| AgentStep {
-        kind,
-        label: label.into(),
-        detail: Some(detail.into()),
-        status: StepStatus::Done,
-        elapsed_ms: Some(420),
-        output: None,
-        call: None,
-    };
+    let step = |kind, label: &str, detail: &str| AgentStep::finished(kind, label, Some(detail.into()), true, Some(420));
     app.chat.messages = vec![
         Message {
             id: 1,

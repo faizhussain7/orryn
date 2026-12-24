@@ -80,6 +80,11 @@ pub(super) const TOOLS: &[ToolSpec] = &[
         None,
         "Show your own progress as a live checklist, for work that takes you three or more steps",
     ),
+    tool(
+        "ask_helper",
+        None,
+        "Give one separate job to a helper that looks things up in files or on the web by itself and returns a short result, such as reading a whole long file or comparing several pages. Not for steps that need each other",
+    ),
     tool("save_memory", None, "Remember a fact about the user"),
     tool("search_chats", None, "Search the user's earlier chats"),
     tool("browse", None, "Search the web, or open a site or link, in Orryn's browser"),
@@ -89,6 +94,16 @@ pub(super) const TOOLS: &[ToolSpec] = &[
 ];
 
 pub(super) const ONLINE: &[&str] = &["browse", "browser", "find_pictures"];
+const LOOKS: &[&str] = &[
+    "device_info",
+    "find_contacts",
+    "list_events",
+    "find_files",
+    "list_folder",
+    "read_file",
+    "search_chats",
+    "browse",
+];
 
 const CONTROL: &str = if ON_PHONE {
     "Use any app or the phone itself: tap, hold, type, scroll, swipe, back, home, notifications. Runs the steps in order and returns the new screen"
@@ -315,7 +330,25 @@ pub fn about_device(prompt: &str) -> bool {
     file || crate::files::wanted(prompt) || (mine && named) || request
 }
 
-pub fn openai_tool_schemas(device: bool, web: bool) -> Vec<Value> {
+pub fn helper_schemas(device: bool, web: bool, attached: bool) -> Vec<Value> {
+    let mut tools = openai_tool_schemas(true, web, false);
+    tools.retain(|tool| {
+        let name = tool["function"]["name"].as_str().unwrap_or_default();
+        LOOKS.contains(&name) && (device || ONLINE.contains(&name) || attached && name == "read_file")
+    });
+    for tool in &mut tools {
+        let tool = &mut tool["function"];
+        if tool["name"] == "browse" {
+            tool["description"] = "Search the web, or read a page by its link".into();
+            if let Some(fields) = tool["parameters"]["properties"].as_object_mut() {
+                fields.retain(|field, _| field == "target");
+            }
+        }
+    }
+    tools
+}
+
+pub fn openai_tool_schemas(device: bool, web: bool, helper: bool) -> Vec<Value> {
     TOOLS
         .iter()
         .filter(|spec| offered_here(spec.name))
@@ -326,6 +359,8 @@ pub fn openai_tool_schemas(device: bool, web: bool) -> Vec<Value> {
                 device || web && crate::browse::READY
             } else if spec.name == "plan" {
                 device || web
+            } else if spec.name == "ask_helper" {
+                helper && (device || web)
             } else {
                 device
             }
@@ -455,6 +490,10 @@ pub(super) fn tool_parameters_schema(name: &str) -> Value {
                 "done": { "type": "integer", "description": "How many are finished" },
             }),
             vec!["done"],
+        ),
+        "ask_helper" => (
+            serde_json::json!({ "job": text("All it needs to know, as it cannot see this chat: the file, link or subject, and what to return") }),
+            vec!["job"],
         ),
         "run_command" => (
             serde_json::json!({ "command": { "type": "string" } }),

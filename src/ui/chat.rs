@@ -628,6 +628,7 @@ fn step_icon(kind: StepKind) -> &'static rune::Icon {
         StepKind::File => &icons::FILE,
         StepKind::Model => &icons::MODELS,
         StepKind::Generate => &icons::SPARK,
+        StepKind::Helper => &icons::HELPER,
     }
 }
 
@@ -817,9 +818,10 @@ fn steps(
     let trail = |from: usize| {
         let mut lines = Vec::new();
         for (at, step) in message.steps.iter().enumerate().skip(from) {
+            let left = if step.inner { NODE + 10.0 } else { 0.0 };
             if at > from {
                 lines.push(
-                    row().w_full().pl(NODE / 2.0 - 0.75).child(
+                    row().w_full().pl(left + NODE / 2.0 - 0.75).child(
                         el().size(1.5, 8.0)
                             .radius(0.75)
                             .fill(pal.border_strong.alpha(0.7)),
@@ -830,6 +832,7 @@ fn steps(
                 col()
                     .key(format!("{key}-line{at}"))
                     .w_full()
+                    .pl(left)
                     .transition(step_in())
                     .child(entry(pal, kit, message, at, step, key)),
             );
@@ -898,7 +901,7 @@ fn steps(
         .iter()
         .filter(|s| s.status == StepStatus::Failed)
         .count();
-    let spent: u64 = message.steps.iter().filter_map(|s| s.elapsed_ms).sum();
+    let spent: u64 = message.steps.iter().filter(|s| !s.inner).filter_map(|s| s.elapsed_ms).sum();
     let mut summary = match total {
         0 => "Details".to_string(),
         1 => "1 step".to_string(),

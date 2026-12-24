@@ -31,7 +31,7 @@ fn formats(name: &str, args: &Value) -> Vec<(&'static str, String)> {
 }
 
 fn everything() -> Vec<Value> {
-    openai_tool_schemas(true, true)
+    openai_tool_schemas(true, true, true)
 }
 
 #[test]
@@ -57,8 +57,8 @@ fn only_the_tools_that_work_here_are_offered() {
         assert!(TOOLS.iter().any(|spec| spec.name == name), "{name} is not declared");
         assert!(offered_here(name), "{name} is offered but does not work here");
     }
-    assert!(openai_tool_schemas(false, false).is_empty());
-    let web: Vec<String> = openai_tool_schemas(false, true)
+    assert!(openai_tool_schemas(false, false, true).is_empty());
+    let web: Vec<String> = openai_tool_schemas(false, true, true)
         .iter()
         .filter_map(|tool| tool["function"]["name"].as_str().map(String::from))
         .collect();

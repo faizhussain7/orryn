@@ -1025,7 +1025,7 @@ pub fn checkpoint(state: &SharedState, session: &str, id: u64, progress: Progres
     });
 }
 
-fn short_model_name(label: &str) -> String {
+pub fn short_model_name(label: &str) -> String {
     label.split(" · ").next().unwrap_or(label).to_string()
 }
 

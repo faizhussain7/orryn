@@ -868,6 +868,71 @@ fn reset(rt: &mut CachedRuntime) {
     rt.marks.clear();
 }
 
+pub struct Aside {
+    path: PathBuf,
+    tokens: Vec<LlamaToken>,
+    marks: Vec<Mark>,
+    opening: Vec<LlamaToken>,
+    saved: usize,
+    rewinds: bool,
+    thinks: bool,
+    state: SeqState,
+}
+
+pub fn set_aside() -> Option<Aside> {
+    let mut guard = runtime_slot().lock().ok()?;
+    let rt = guard.as_mut().filter(|rt| !rt.cached_tokens.is_empty())?;
+    let ctx = rt.ctx.as_ref()?;
+    let size = ctx.state_seq_get_size_ext(0, LlamaStateSeqFlags::empty()) as u64;
+    let weights = unsafe { &*rt.model }.size();
+    let held = weights + weights / 10 + RUNTIME_MEMORY + size;
+    if held + size > crate::device::model_memory() {
+        return None;
+    }
+    let state = ctx.state_seq_get(0, LlamaStateSeqFlags::empty()).ok()?;
+    let aside = Aside {
+        path: rt.path.clone(),
+        tokens: std::mem::take(&mut rt.cached_tokens),
+        marks: std::mem::take(&mut rt.marks),
+        opening: std::mem::take(&mut rt.opening),
+        saved: std::mem::take(&mut rt.saved),
+        rewinds: rt.rewinds,
+        thinks: rt.thinks,
+        state,
+    };
+    reset(rt);
+    Some(aside)
+}
+
+impl Aside {
+    pub fn back(self, reload: bool) {
+        let Ok(mut guard) = runtime_slot().lock() else {
+            return;
+        };
+        if !reload && guard.as_ref().is_none_or(|rt| rt.path != self.path) {
+            return;
+        }
+        let Ok(rt) = ensure_runtime(&mut guard, &self.path) else {
+            return;
+        };
+        reset(rt);
+        rt.opening = self.opening;
+        rt.saved = self.saved;
+        let needed = (self.tokens.len() + REPLY_RESERVE) as u32;
+        let restored = grow(rt, needed).is_ok()
+            && rt.ctx.as_mut().is_some_and(|ctx| ctx.state_seq_set(&self.state, 0).is_ok());
+        if restored {
+            rt.cached_tokens = self.tokens;
+            rt.marks = self.marks;
+            rt.rewinds &= self.rewinds;
+            rt.thinks = self.thinks;
+        } else {
+            reset(rt);
+        }
+        super::note_context(rt.cached_tokens.len() as u32, rt.ctx_limit);
+    }
+}
+
 fn learn_opening(rt: &mut CachedRuntime, prompt: &Prompt, shared: usize) -> usize {
     let tokens = &prompt.tokens;
     if rt.opening.is_empty() || !tokens.starts_with(&rt.opening) {
@@ -1455,6 +1520,48 @@ mod memory_tests {
                 let far = kept.iter().zip(&fresh).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
                 assert!(far < FAR, "restored {restore}, off by {far}\nfresh {wanted:?}\nkept {got:?}");
             }
+        }
+    }
+
+    #[test]
+    #[ignore = "needs ORRYN_MODEL, the path of a model file"]
+    fn a_conversation_set_aside_for_a_helper_comes_back_as_it_was() {
+        let path = PathBuf::from(std::env::var("ORRYN_MODEL").expect("ORRYN_MODEL"));
+        let long = "Answer the person in plain words and keep every reply short and kind. ".repeat(60);
+        let read = |system: &str, ask: &str| {
+            let mut guard = runtime_slot().lock().unwrap();
+            let rt = ensure_runtime(&mut guard, &path).unwrap();
+            let model: &LlamaModel = unsafe { &*rt.model };
+            let (prompt, bos) = LlamaEngine::render_prompt(rt, model, &[ChatMsg::user(ask)], &[], system, false);
+            let tokens = model.vocab().tokenize(prompt.as_bytes(), bos, true);
+            (next(rt, &tokens), tokens)
+        };
+        let ask = "What are photo sizes, and which one should I print for a small frame?";
+        for unloaded in [false, true] {
+            let (fresh, chat) = read(&long, ask);
+            let aside = set_aside().expect("room for the conversation");
+            assert!(runtime_slot().lock().unwrap().as_ref().unwrap().cached_tokens.is_empty());
+            read("You take notes.", "Write down the time of the meeting: it is at nine.");
+            if unloaded {
+                *runtime_slot().lock().unwrap() = None;
+            }
+            let started = Instant::now();
+            aside.back(true);
+            eprintln!("back in {:.2}s, unloaded {unloaded}", started.elapsed().as_secs_f32());
+            let mut guard = runtime_slot().lock().unwrap();
+            let rt = guard.as_mut().unwrap();
+            assert_eq!(rt.cached_tokens, chat);
+            let model: &LlamaModel = unsafe { &*rt.model };
+            let mut longer = chat.clone();
+            longer.push(LlamaToken(best(&fresh) as i32));
+            longer.extend(model.vocab().tokenize(b" and then", false, true));
+            assert_eq!(shared_start(rt, &Prompt::words(&longer)), chat.len());
+            let kept = next(rt, &longer);
+            reset(rt);
+            let wanted = next(rt, &longer);
+            let far = kept.iter().zip(&wanted).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+            assert!(far < FAR && best(&kept) == best(&wanted), "unloaded {unloaded}, off by {far}");
+            *guard = None;
         }
     }
 

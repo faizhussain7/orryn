@@ -185,6 +185,7 @@ icon!(SUN, "o-sun", r#"<circle cx="12" cy="12" r="4"/><path d="M12 3v2M12 19v2M3
 icon!(ROUTINE, "o-routine", r#"<circle cx="12" cy="12" r="8.500"/><path d="M12 7.500V12l3 2"/>"#);
 icon!(PLUG, "o-plug", r#"<path d="M9 3.500v5M15 3.500v5M6.500 8.500h11v3a5.500 5.500 0 0 1-11 0zM12 17v3.500"/>"#);
 icon!(BOOK, "o-book", r#"<path d="M5 18.500V6a2.500 2.500 0 0 1 2.500-2.500H19v17H7a2 2 0 0 1 0-4h12M9 8h6"/>"#);
+icon!(HELPER, "o-helper", r#"<circle cx="9" cy="8" r="3.500"/><path d="M3 19.500c0-3.300 2.700-5.500 6-5.500s6 2.200 6 5.500M15.500 5a3.500 3.500 0 0 1 0 6.500M17.500 14.500c2.100.700 3.500 2.500 3.500 5"/>"#);
 icon!(ACTIVITY, "o-activity", r#"<path d="M9.500 6.500H20M9.500 12H20M9.500 17.500H20M4 6.500l1 1 1.800-2M4 12l1 1 1.800-2M4 17.500l1 1 1.800-2"/>"#);
 icon!(MORE, "o-more", r#"<path d="M6 12h.01M12 12h.01M18 12h.01" stroke-width="2.600"/>"#);
 icon!(PIN, "o-pin", r#"<path d="M9 4h6l-.700 6 2.700 3H7l2.700-3zM12 13v7"/>"#);

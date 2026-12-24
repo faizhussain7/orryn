@@ -159,6 +159,7 @@ const FIND: &[(&str, Page, &str)] = &[
     ("Device tools", Page::Assistant, "apps files phone computer"),
     ("When Orryn acts", Page::Assistant, "ask first auto run edits full approve"),
     ("Thinking", Page::Assistant, "reasoning time limit"),
+    ("Helpers", Page::Assistant, "second model agent subagent delegate separate job"),
     ("Voice", Page::Voice, "talk speak sound preview listen microphone"),
     ("Speed", Page::Voice, "voice slower faster pace"),
     ("Languages", Page::Voice, "speak detect automatic hindi urdu arabic persian pack"),

@@ -25,7 +25,7 @@ pub use calls::{
     unread_call, without_calls,
 };
 use registry::{ON_PHONE, ONLINE, TOOLS, offered_here, works_here};
-pub use registry::{about_device, example, guide, control_guide, openai_tool_schemas, page_guide};
+pub use registry::{about_device, example, guide, control_guide, helper_schemas, openai_tool_schemas, page_guide};
 
 pub fn nothing_done(why: &str) -> ToolOutput {
     let why = if why.is_empty() { "No step was given." } else { why };
@@ -36,7 +36,10 @@ pub fn may_repeat(tool: &str, arguments: &serde_json::Value) -> bool {
     let call = serde_json::json!({ "name": tool, "arguments": arguments }).to_string();
     extract_llm_tool_calls(&call)
         .first()
-        .is_some_and(|(_, call)| call.as_ref().is_ok_and(|call| !call.private() && !call.online()))
+        .is_some_and(|(_, call)| {
+            call.as_ref()
+                .is_ok_and(|call| !call.private() && !call.online() && !matches!(call, ToolCall::AskHelper { .. }))
+        })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
@@ -438,6 +441,9 @@ pub enum ToolCall {
         steps: Vec<String>,
         done: usize,
     },
+    AskHelper {
+        job: String,
+    },
     SaveMemory {
         fact: String,
     },
@@ -507,10 +513,39 @@ impl ToolCall {
                     | Self::DeviceStatus
                     | Self::ListPermissions
                     | Self::ListTools
+                    | Self::AskHelper { .. }
                     | Self::FindTools { .. }
                     | Self::Skill { .. }
                     | Self::Service(_)
             )
+    }
+
+    pub fn only_looks(&self) -> bool {
+        match self {
+            Self::RunCommand { command } => registry::only_lists(command),
+            _ => matches!(
+                self,
+                Self::DeviceStatus
+                    | Self::SearchContacts { .. }
+                    | Self::ListCalendar { .. }
+                    | Self::GetLocation
+                    | Self::ListPhotos { .. }
+                    | Self::BluetoothStatus
+                    | Self::PhoneStatus
+                    | Self::SensorsStatus
+                    | Self::HardwareStatus
+                    | Self::ReadClipboard
+                    | Self::FindFiles { .. }
+                    | Self::ListFolder { .. }
+                    | Self::ReadFile { .. }
+                    | Self::ListMemories
+                    | Self::SearchChats { .. }
+                    | Self::ListPermissions
+                    | Self::Browse { .. }
+                    | Self::WebSearch { .. }
+                    | Self::ReadPage { .. }
+            ),
+        }
     }
 
     pub fn online(&self) -> bool {
@@ -584,6 +619,7 @@ impl ToolCall {
             Self::RunCommand { .. } => "Using the terminal…".into(),
             Self::WriteFile { path, .. } => format!("Writing \"{path}\"…"),
             Self::Plan { .. } => "Planning…".into(),
+            Self::AskHelper { .. } => "Asking a helper…".into(),
             Self::SaveMemory { .. } => "Saving to Memory…".into(),
             Self::ListMemories => "Reading Memory…".into(),
             Self::SearchChats { about } => format!("Looking through earlier chats for \"{about}\"…"),
@@ -786,11 +822,12 @@ pub fn run_tool(call: &ToolCall, state: &SharedState, chat: &str) -> ToolOutput 
         ToolCall::OpenMaps { query } => run_open_maps(query),
         ToolCall::FindFiles { query } => with_files(|| run_find_files(query)),
         ToolCall::ListFolder { path } => with_files(|| run_list_folder(path)),
-        ToolCall::ReadFile { path } => with_files(|| run_read_file(path)),
+        ToolCall::ReadFile { path } => with_files(|| run_read_file(path, state.read().settings.helpers)),
         ToolCall::OpenFile { path } => with_files(|| run_open_file(path)),
         ToolCall::OpenApp { name } => run_open_app(name),
         ToolCall::ChangeSetting { setting, value } => setting.run(value),
         ToolCall::RunCommand { .. }
+        | ToolCall::AskHelper { .. }
         | ToolCall::Plan { .. }
         | ToolCall::WriteFile { .. }
         | ToolCall::UseApp { .. }
@@ -1250,12 +1287,12 @@ fn run_list_folder(path: &str) -> Result<ToolOutput, String> {
     Ok(files_output(title, &found, &note))
 }
 
-fn run_read_file(path: &str) -> Result<ToolOutput, String> {
+fn run_read_file(path: &str, helped: bool) -> Result<ToolOutput, String> {
     let text = crate::files::read(path)?;
-    let cut = if text.cut {
-        " Only the first part is shown."
-    } else {
-        ""
+    let cut = match (text.cut, helped) {
+        (true, true) => " Only the first part is shown. ask_helper can read all of it.",
+        (true, false) => " Only the first part is shown.",
+        _ => "",
     };
     Ok(ToolOutput {
         summary_label: format!("Read {}", text.path),
@@ -1268,6 +1305,16 @@ fn run_read_file(path: &str) -> Result<ToolOutput, String> {
         fallback_reply: format!("Here is **{}**:\n\n{}", text.path, text.body),
         ui_blocks: Vec::new(),
     })
+}
+
+pub fn whole_file(path: &str) -> Result<(String, String), Box<ToolOutput>> {
+    let mut found = None;
+    let out = with_files(|| {
+        let text = crate::files::read_whole(path)?;
+        found = Some((text.path, text.body));
+        Ok(plain_output("Read", true, String::new()))
+    });
+    found.ok_or_else(|| Box::new(out))
 }
 
 fn run_request_permission(perm: DevicePerm) -> ToolOutput {

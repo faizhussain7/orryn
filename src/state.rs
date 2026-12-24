@@ -43,6 +43,10 @@ pub struct AppSettings {
     pub show_cards: bool,
     #[serde(default = "enabled")]
     pub learn_tasks: bool,
+    #[serde(default = "enabled")]
+    pub helpers: bool,
+    #[serde(default)]
+    pub helper_model: Option<ModelId>,
     #[serde(default)]
     pub thinking: Thinking,
     #[serde(default)]
@@ -129,6 +133,8 @@ impl Default for AppSettings {
             access: crate::access::Access::Ask,
             show_cards: true,
             learn_tasks: true,
+            helpers: true,
+            helper_model: None,
             thinking: Thinking::Auto,
             thinking_limit: 0,
             show_usage: true,
@@ -182,6 +188,7 @@ impl AppSettings {
             }
         }
         self.active_model = mine.active_model;
+        self.helper_model = mine.helper_model;
         self.tool_ratings = mine.tool_ratings;
         self.access = mine.access;
         self.skills = mine.skills;
@@ -876,6 +883,12 @@ impl OrrynState {
                 saved_only: false,
             },
         )
+    }
+
+    pub fn helper_model(&self) -> Option<ModelInfo> {
+        let id = self.settings.helper_model.as_ref()?;
+        let ready = self.model_status.get(id) == Some(&ModelStatus::Downloaded);
+        (ready && self.settings.active_model.as_ref() != Some(id)).then(|| self.find_model(id))?
     }
 
     pub fn find_model(&self, id: &ModelId) -> Option<ModelInfo> {

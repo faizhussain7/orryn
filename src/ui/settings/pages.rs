@@ -9,7 +9,9 @@ use super::rows::{choice, fact, fold, group, leads, line, pressable, switch, sys
 use super::{Page, about, activity, backup, mcp, mobile, routines, skills};
 use crate::access::Access;
 use crate::device::human_bytes;
+use crate::chat::short_model_name;
 use crate::llm::graphics;
+use crate::models::{ModelId, ModelInfo};
 use crate::state::AppSettings;
 use crate::thinking::Thinking;
 use crate::tools;
@@ -117,7 +119,59 @@ fn assistant(app: &App, pal: &Pal, kit: &Kit, settings: &AppSettings) -> Vec<El>
                 ),
             ],
         ),
+        helpers(app, pal, kit, settings),
     ]
+}
+
+fn helpers(app: &App, pal: &Pal, kit: &Kit, settings: &AppSettings) -> El {
+    let mut rows = vec![switch(
+        pal,
+        kit,
+        "Use helpers",
+        "For a separate job, such as reading a whole long file, a helper works on its own and hands back a short result",
+        settings.helpers,
+        |s| s.helpers = !s.helpers,
+    )];
+    let others: Vec<ModelInfo> = super::super::downloaded(app)
+        .into_iter()
+        .filter(|model| settings.active_model.as_ref() != Some(&model.id))
+        .collect();
+    let note = if !settings.helpers {
+        ""
+    } else if others.is_empty() {
+        "Helpers use the model you chat with. Download a second model to be able to choose that one."
+    } else {
+        "Helpers look things up and never change anything. Another model is opened for the job and then closed again, so that takes longer."
+    };
+    if settings.helpers && !others.is_empty() {
+        rows.push(helper_model(app, pal, &others));
+    }
+    group(pal, "Helpers", note, rows)
+}
+
+fn helper_model(app: &App, pal: &Pal, others: &[ModelInfo]) -> El {
+    const SAME: &str = "Same model";
+    let chosen = app.state.read().helper_model().filter(|model| others.iter().any(|other| other.id == model.id));
+    let shown = chosen.as_ref().map_or_else(|| SAME.to_string(), |model| short_model_name(&model.name));
+    let set = |id: Option<ModelId>| {
+        move |app: &mut App, tx: &mut Tx| {
+            {
+                let mut state = app.state.write();
+                state.settings.helper_model.clone_from(&id);
+                state.save_settings();
+            }
+            app.tap(tx);
+            tx.request_poll();
+        }
+    };
+    fold(app, pal, "Helper model", shown, || {
+        let same = pill(pal, "helper-same", SAME, chosen.is_none()).on_press(set(None));
+        others.iter().fold(row().w_full().gap(8.0).flex_wrap().child(same), |pills, model| {
+            let on = chosen.as_ref().is_some_and(|chosen| chosen.id == model.id);
+            let name = short_model_name(&model.name);
+            pills.child(pill(pal, format!("helper-{}", model.id), name, on).on_press(set(Some(model.id.clone()))))
+        })
+    })
 }
 
 fn voice(app: &App, pal: &Pal, kit: &Kit, settings: &AppSettings, width: f32) -> Vec<El> {

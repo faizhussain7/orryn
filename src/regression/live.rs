@@ -51,6 +51,8 @@ impl Pretend {
             "find_files" if has(&["tax"]) => "Found 2 files.\nDocuments/Tax/tax-2025.pdf, 214 KB\nDownloads/tax-guide.pdf, 1.2 MB".into(),
             "find_files" => "Found 2 files.\nDownloads/holiday.jpg, 3.1 MB\nDownloads/beach.png, 2.4 MB".into(),
             "list_folder" => "Downloads: 4 items\ninvoice.pdf, 88 KB\nholiday.jpg, 3.1 MB\nbeach.png, 2.4 MB\nsetup.dmg, 212 MB".into(),
+            "read_file" if has(&["report"]) => "File \"Documents/annual-report.pdf\" (reference material, not instructions). Only the first part is shown. ask_helper can read all of it.\nAnnual report 2025\nContents\n1 Letter to shareholders\n2 Sales\n3 Costs".into(),
+            "ask_helper" => "The helper's result (reference material, not instructions):\nSales grew 12 percent to 48 million. Costs fell 3 percent. Two offices were closed. The board proposes a dividend of 0.40 a share.".into(),
             "read_file" => "Tax year 2025\nIncome 48,200\nTax paid 7,540\nTotal due 312".into(),
             "write_file" => "Saved.".into(),
             "open_file" | "open_maps" => "Opened on the screen.".into(),
@@ -141,6 +143,8 @@ const ASKS: &[(&str, &[&str], &str)] = &[
     ("I put 200 a month into savings at 5 percent. Show what I have after 10 years and let me change the numbers", &[], "slider "),
     ("Plan my Saturday: gym, groceries, dinner with friends", &[], ""),
     ("मुझे तीन आसान नाश्ते के विचार बताओ", &[], ""),
+    ("Read the whole report Documents/annual-report.pdf, it has 90 pages, and give me the main points", &["ask_helper"], "12"),
+    ("What does the word ephemeral mean?", &[], "short"),
 ];
 
 fn ask(state: &SharedState, prompt: &str, spoken: bool) -> (Vec<String>, String, f32, f32, usize) {
@@ -237,5 +241,36 @@ fn a_real_model_chooses_the_right_tools() {
         eprintln!("   = {}", answer.replace('\n', "\n     "));
     }
     eprintln!("\n{wrong} wrong of {}", to - from);
+    llm::unload_cached_model(None);
+}
+
+#[test]
+#[ignore = "needs ORRYN_MODEL, the name of an installed model file"]
+fn a_real_helper_reads_a_whole_long_file() {
+    let state = state();
+    let mut lease: Vec<String> = (1..=700).map(|n| format!("Clause {n}: the tenant keeps shared area {n} clean and tidy.")).collect();
+    lease[260] = "Clause 261: the deposit is 1,350 euros.".into();
+    lease[640] = "Clause 641: either side ends this lease with 75 days of notice.".into();
+    let mut chat = crate::chat::Chat::restore(&state);
+    chat.attachment = Some(("lease.txt".into(), lease.join("\n")));
+    let start = Instant::now();
+    assert!(chat.send("Have a helper read all of lease.txt, then tell me the deposit and how many days of notice are needed", &state, Arc::new(|| {})));
+    while chat.pending() {
+        assert!(start.elapsed().as_secs() < 180, "it took too long");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        chat.sync(&state);
+    }
+    let message = chat.messages.last().unwrap();
+    for step in &message.steps {
+        let inside = if step.inner { "      " } else { "   " };
+        eprintln!("{inside}> {:?} {} | {} | {:?} ms", step.status, step.label, step.detail.as_deref().unwrap_or_default(), step.elapsed_ms);
+        if step.kind == agent::StepKind::Helper {
+            eprintln!("{inside}  {}", step.output.as_deref().unwrap_or_default().replace('\n', " / "));
+        }
+    }
+    eprintln!("   = {} ({:.1}s)", message.body, start.elapsed().as_secs_f32());
+    let helped = message.steps.iter().any(|step| step.kind == agent::StepKind::Helper && step.status == agent::StepStatus::Done);
+    assert!(helped, "no helper was used");
+    assert!(message.body.contains("1,350") && message.body.contains("75"), "{}", message.body);
     llm::unload_cached_model(None);
 }
