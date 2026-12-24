@@ -24,3 +24,11 @@ Run these after any change to pages, tools or reading. Each line says what a goo
 ## Plain answers
 14. Ask a short factual question. One or two sentences, no tools.
 15. Ask something from my memories. Uses memories, says so if nothing is there.
+
+## Photos, search and earlier chats (new in 5.0.0)
+
+- Attach a photo with a model that can see and ask what is in it. Describes the photo, invents nothing.
+- Attach a photo of a sign or receipt and ask for one line of it. Gives the words as written.
+- Attach a photo with a model that cannot see. Says it cannot see photos.
+- Ask "What did we decide about the trip?" in a new chat after talking about one. Looks through earlier chats and answers from the right one.
+- On a Windows PC with a separate graphics card, ask anything, then switch the card off in Settings > General and ask again. Both answer.

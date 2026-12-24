@@ -112,6 +112,16 @@ mod tests {
     }
 
     #[test]
+    fn a_photo_taken_sideways_is_turned_upright() {
+        let mut plain = Vec::new();
+        JpegEncoder::new(&mut plain).encode_image(&RgbImage::new(40, 20)).unwrap();
+        let turned: &[u8] = b"\xff\xe1\x00\x22Exif\0\0MM\0\x2a\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01\0\x06\0\0\0\0\0\0";
+        let photo = [&plain[..2], turned, &plain[2..]].concat();
+        let ready = decode(&prepare(&photo).unwrap()).unwrap();
+        assert_eq!((ready.width(), ready.height()), (20, 40));
+    }
+
+    #[test]
     fn see_through_parts_become_white_not_black() {
         let ready = decode(&prepare(&png(16, 16, 0)).unwrap()).unwrap().into_rgb8();
         assert!(ready.get_pixel(8, 8).0.iter().all(|part| *part > 250));

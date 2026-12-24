@@ -20,7 +20,7 @@
 <p align="center">
   <a href="https://github.com/faizhussain7/orryn/releases/latest"><b>Download</b></a> &nbsp;|&nbsp;
   <a href="#what-orryn-is">What it is</a> &nbsp;|&nbsp;
-  <a href="#new-in-410">What's new</a> &nbsp;|&nbsp;
+  <a href="#new-in-500">What's new</a> &nbsp;|&nbsp;
   <a href="#private-by-design">Privacy</a> &nbsp;|&nbsp;
   <a href="#how-it-compares">Compare</a> &nbsp;|&nbsp;
   <a href="#what-it-is-built-with">Built with</a> &nbsp;|&nbsp;
@@ -49,6 +49,8 @@ The part that thinks is an open model you choose and download once. It runs on y
 | "Reply that I will be late" | It writes the reply, and **Insert** puts it in the box you were typing in |
 | "What does this contract say about leaving early?" | With the PDF attached, it finds the passages that match and answers from them |
 | "What do I have on Thursday?" | It asks to see your calendar, then answers |
+| "What does this sign say?" | With a photo attached, a model that can see reads it on your device |
+| "What did we decide about the trip?" | It looks through your earlier chats and answers from the right one |
 | "Make me a tip calculator" | A working calculator appears in the chat |
 | "Send Sara the address in Messages" | It opens the app, finds the chat, types the message, and asks before it presses Send |
 | "Set a timer for ten minutes" | It starts at once, without waiting for the model |
@@ -76,16 +78,31 @@ The part that thinks is an open model you choose and download once. It runs on y
   Same film, other soundtracks: <a href="docs/media/orryn-launch-close-up.mp4">Close Up</a> or <a href="docs/media/orryn-launch-skyline.mp4">Skyline</a>
 </p>
 
-## New in 4.1.0
+## New in 5.0.0
 
-- **It hears you better.** Orryn now listens with OpenAI's Whisper, running on your device, and answers in the language you speak. In our recorded tests it made about half as many word errors on Indian English as before.
-- **Ten voices to choose from.** Tap one in Settings to hear it, and pick one of three speeds.
-- **It keeps your screen in mind.** Ask about the app in front once, then keep asking. The panel stays open, and you can type in it too.
-- **Models you can find.** One search box for all of Hugging Face, results while you type, and a clear line for what fits your device.
-- **Search everything** with <kbd>Cmd</kbd>/<kbd>Ctrl</kbd> <kbd>K</kbd>: chats by what was said in them, settings and models.
-- **Steadier chats.** A chat you open again no longer turns into nonsense, and a reply that starts to loop is stopped.
+**Orryn can look at your photos, finds things by what you meant, and keeps your chats in order.**
 
-[Full release notes](docs/releases/4.1.0.md), and [every earlier version](https://github.com/faizhussain7/orryn/releases)
+<table>
+  <tr>
+    <td width="33%" valign="top"><img src="docs/media/photos.png" alt="A photo of a sunset in a chat, with the question what is in this photo and Orryn's description"></td>
+    <td width="33%" valign="top"><img src="docs/media/two-models.png" alt="Two models answering the same question, with the speed of each"></td>
+    <td width="33%" valign="top"><img src="docs/media/folders.png" alt="The chat list with a pinned chat and two folders, Travel and Work"></td>
+  </tr>
+  <tr>
+    <td valign="top"><b>Ask about a photo.</b> Add up to four to a message, paste one or drop it on the window. A model that can see looks at them on your device.</td>
+    <td valign="top"><b>Compare two models.</b> Ask both the same question, see the answers and the speed side by side, and pick the one to chat with.</td>
+    <td valign="top"><b>Chats in order.</b> Name them, pin them and put them in folders.</td>
+  </tr>
+</table>
+
+- **Search by meaning.** Look for "summer vacation abroad" and find the chat about Lisbon, even when it was in another language. It works in your chats, files and memories, and the model can look up an earlier chat when you mention it. This needs one optional download of about 110 MB.
+- **Edit a message without losing anything.** Every version stays, with the answers it got, and you can step between them.
+- **A backup only you can open.** One file holds your chats, memories, saved pages, routines and settings, locked with your password. Bring it back on any phone or computer.
+- **Faster on Windows PCs with a graphics card.** Orryn uses a separate card when the model fits in its memory, and the processor when it does not.
+- **Kinder to your device.** Answers slow down a little when it is hot or the battery is low.
+- **A new chat screen** with ideas to start from, and five text sizes.
+
+[Full release notes](docs/releases/5.0.0.md), and [every earlier version](https://github.com/faizhussain7/orryn/releases)
 
 ## Call it from anywhere
 
@@ -141,15 +158,16 @@ Ask for the result, and Orryn works through the steps in front of you.
 | | |
 |---|---|
 | **Where replies are made** | On your device, with llama.cpp |
-| **Chats and memories** | Encrypted with ChaCha20-Poly1305 |
+| **Chats, photos and memories** | Encrypted with ChaCha20-Poly1305 |
+| **Backups** | One file, locked with your password. Nobody can open it without the password, so keep it safe |
 | **The key** | Protected by Android Keystore, macOS Keychain or Windows Credential Manager |
 | **The browser** | Orryn's own, with its tabs, bookmarks and history kept apart from your everyday browser. The model can also use it: wait for a page, read exact parts, use tabs, take screenshots and download files you approve |
 | **What the model is told** | A short note about its tools and layouts, [public in the code](src/tools/registry.rs). With device tools, Web and Rich replies all off, there is no built-in system prompt. Saved memories and anything you attach or search for are added only when you use them |
 | **Limits** | No message cap and no plan. Your model and hardware set the pace, and one reply can take up to 40 steps on a phone or 80 on a computer |
 | **Downloaded models** | Checked against their published SHA-256 |
-| **When it goes online** | Listing and downloading models from Hugging Face, the voice files from GitHub and Hugging Face if you turn voice on, the web features you turn on, pages you open in the browser and an update check on GitHub at launch, and about twice a day on Android, that you can turn off |
+| **When it goes online** | Listing and downloading models from Hugging Face, the voice files from GitHub and Hugging Face if you turn voice on, the helper files for photos and search if you want them, the web features you turn on, pages you open in the browser and an update check on GitHub at launch, and about twice a day on Android, that you can turn off |
 
-Encryption covers chats and memories. Settings, downloaded models and browsing data are stored as ordinary files. Details and limits are in [SECURITY.md](SECURITY.md).
+Encryption covers chats, their photos and memories. Settings, downloaded models and browsing data are stored as ordinary files. Details and limits are in [SECURITY.md](SECURITY.md).
 
 ## Yours to shape
 
@@ -196,9 +214,11 @@ Orryn is one Rust app on every platform. The models are open, and all of them ru
 | Part | What does the work |
 |---|---|
 | **Interface** | [Rune](https://github.com/anomalyco/rune), a GPU UI framework for Rust, with the same screens on Android, macOS and Windows |
-| **Thinking and writing** | [llama.cpp](https://github.com/ggml-org/llama.cpp) with the GGUF model you pick from Hugging Face. It uses the graphics chip on Apple silicon and the processor on Android and Windows |
+| **Thinking and writing** | [llama.cpp](https://github.com/ggml-org/llama.cpp) with the GGUF model you pick from Hugging Face. It uses the graphics chip on Apple silicon, a separate graphics card on Windows when the model fits in its memory, and the processor everywhere else |
+| **Looking at photos** | The same engine, with the helper file made for the model you picked. The app shows its size before you download it |
+| **Search by meaning** | IBM's [Granite Embedding 97M](https://huggingface.co/ibm-granite/granite-embedding-97m-multilingual-r2), an optional 110 MB download |
 | **Browser and live pages** | The web engine already on your system: Android WebView, WKWebView or WebView2, through [wry](https://github.com/tauri-apps/wry) on computers |
-| **Encryption** | ChaCha20-Poly1305, with the key held by Android Keystore, macOS Keychain or Windows Credential Manager |
+| **Encryption** | ChaCha20-Poly1305, with the key held by Android Keystore, macOS Keychain or Windows Credential Manager. Backups are locked with a key made from your password by Argon2id |
 
 **Voice, part by part**
 
@@ -230,7 +250,7 @@ Languages Supertonic does not speak use the voices your device already has. The 
 ## On the desktop too
 
 <p align="center">
-  <img src="docs/media/desktop.png" alt="Orryn on macOS with a sidebar, recent chats and a timeline reply" width="860">
+  <img src="docs/media/desktop.png" alt="A new chat in Orryn on macOS, with the message box, shortcuts and four ideas to start from" width="860">
 </p>
 
 One interface adapts to portrait, landscape and desktop windows, in dark or light. Desktop builds add a tray icon, native menus, opening at login, in-app updates, and dropping files on the window.
@@ -255,7 +275,11 @@ One interface adapts to portrait, landscape and desktop windows, in dark or ligh
 - **Live usage in the message box**: how full the context is, with CPU and, where the system reports it, GPU.
 - **A download engine** written in Rust that adds connections while they help, with a queue, pause and resume, and an optional speed limit.
 - **Replies that keep going** on Android when you leave the app.
-- **Attachments** up to 60 MB: text, code, PDF, Word, Excel and PowerPoint (older files too), OpenDocument, RTF, EPUB, web pages and ZIP archives. For long ones the model gets the passages that best match your question. Scans and photos are not read.
+- **Attachments** up to 60 MB: text, code, PDF, Word, Excel and PowerPoint (older files too), OpenDocument, RTF, EPUB, web pages and ZIP archives. For long ones the model gets the passages that best match your question. Scanned pages without text are not read.
+- **Photos**, up to four in a message, with a model that can see. Orryn marks these models and gets the extra file they need. Other models tell you they cannot see the photo.
+- **Two models side by side** on the same question, one after the other so each gets the whole device.
+- **Chats you can find again**: names, pins, folders, and a search by words or by meaning.
+- **Every version kept** when you edit a message or ask again.
 </details>
 
 <details>
@@ -320,7 +344,7 @@ Writes `dist/Orryn.app`, signed ad hoc for local use.
 <details>
 <summary><b>Windows</b></summary>
 
-Install the Visual Studio C++ build tools, CMake and LLVM, then:
+Install the Visual Studio C++ build tools, CMake, LLVM and the [Vulkan SDK](https://vulkan.lunarg.com/sdk/home#windows), then:
 
 ```powershell
 cargo run --release
@@ -369,6 +393,8 @@ cargo test --no-default-features
 - Reply speed and quality depend on the model you pick and the device it runs on. A model that fits on a phone or laptop is a small one, so check answers that matter.
 - Orryn works only while your device is on.
 - Android needs version 12 or later, and running a model needs a processor with dot-product instructions.
+- Photos need a model that can see, and small ones get details wrong.
+- On Android, models run on the processor. The Windows graphics card support has been tried with a software card on a build server, not with a real one yet. If Orryn closes while using the card, it goes back to the processor by itself, and you can switch the card off in **Settings > General**.
 - In the macOS browser, pages cannot show their own pop-up messages.
 - Voice is an early version. Hearing was tested on recordings (200 clips in English and 216 in 18 other languages), not with many real people, rooms or microphones. Very short phone calls and noisy recordings are still hard for it.
 - Voice keeps its hearing and speaking models in memory while you talk, and the hearing model alone is about 250 MB. Phones with little free memory may be slow.

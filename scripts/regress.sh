@@ -15,7 +15,7 @@ step "Real renders of the main screens and every generated-interface scene (dark
 cargo build --quiet
 SHOTS=$(mktemp -d)
 export SHOTS
-for scene in home home-setup translate set-routines set-routine-new set-activity set-voice voice voice-pair models models-new models-saved models-nothing palette-find panel panel-idle panel-watch panel-ask panel-type panel-pair panel-fills ui-compare ui-budget ui-quiz ui-trip ui-charts ui-tabs ui-plan ui-dashboard ui-form ui-messy ui-trend ui-long ui-streaming ui-light; do
+for scene in home home-setup home-first home-again home-again-light home-largest chats chat-options chat-folder chat-edit chat-versions chat-largest compare compare-answers compare-pick photo-ready photo-file photo-blind photo-chat photo-model set-backup set-backup-file palette-meaning palette-offer translate set-routines set-routine-new set-activity set-voice voice voice-pair models models-new models-saved models-nothing palette-find panel panel-idle panel-watch panel-ask panel-type panel-pair panel-fills ui-compare ui-budget ui-quiz ui-trip ui-charts ui-tabs ui-plan ui-dashboard ui-form ui-messy ui-trend ui-long ui-streaming ui-light; do
   for size in 360x800 900x800; do
     for theme in dark light; do
       echo "$scene $size $theme"
