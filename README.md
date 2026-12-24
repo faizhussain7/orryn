@@ -19,9 +19,10 @@
 
 <p align="center">
   <a href="https://github.com/faizhussain7/orryn/releases/latest"><b>Download</b></a> &nbsp;|&nbsp;
-  <a href="#new-in-400">What's new</a> &nbsp;|&nbsp;
+  <a href="#new-in-410">What's new</a> &nbsp;|&nbsp;
   <a href="#private-by-design">Privacy</a> &nbsp;|&nbsp;
   <a href="#how-it-compares">Compare</a> &nbsp;|&nbsp;
+  <a href="#what-it-is-built-with">Built with</a> &nbsp;|&nbsp;
   <a href="#get-started">Build it</a>
 </p>
 
@@ -48,7 +49,8 @@
 
 ## New in 4.1.0
 
-- **It hears you better.** Orryn listens with Whisper on your device and answers in the language you speak, with ten voices you can listen to in Settings.
+- **It hears you better.** Orryn now listens with OpenAI's Whisper, running on your device, and answers in the language you speak. In our recorded tests it made about half as many word errors on Indian English as before.
+- **Ten voices to choose from.** Tap one in Settings to hear it, and pick one of three speeds.
 - **It keeps your screen in mind.** Ask about the app in front once, then keep asking. The panel stays open, and you can type in it too.
 - **Models you can find.** One search box for all of Hugging Face, results while you type, and a clear line for what fits your device.
 - **Search everything** with <kbd>Cmd</kbd>/<kbd>Ctrl</kbd> <kbd>K</kbd>: chats by what was said in them, settings and models.
@@ -80,7 +82,7 @@
 - **Replies you can use**: quizzes that keep score, timers that ring, cards to flip through, charts and sliders.
 - **A new Home, an Activity page** that lists what Orryn did and can undo saved files, and **Settings** sorted into short pages with a search.
 
-Voice needs one download of about 407 MB. A second one of about 279 MB makes Hindi, Urdu, Arabic, Persian and Indian languages clearer. Hearing, speaking and translating happen on your device. From a locked phone Orryn does not use your memories or device tools. [Full release notes](docs/releases/4.0.0.md)
+Voice needs one download of about 426 MB. A second one of about 292 MB, used only for Hindi, Urdu, Arabic, Persian and other Indian languages, makes those clearer. [Every part is listed below](#what-it-is-built-with). Hearing, speaking and translating happen on your device. From a locked phone Orryn does not use your memories or device tools. [Full release notes](docs/releases/4.0.0.md)
 
 ## New in 1.5.0
 
@@ -203,6 +205,29 @@ Tables, code, diagrams and math are drawn as part of the reply. Ask for a calcul
 
 <sub>Taken from each maker's public pages on 15 December 2026. Products and plans change, so check their pages. All product names belong to their owners, and none of them is connected with Orryn.</sub>
 
+## What it is built with
+
+Orryn is one Rust app on every platform. The models are open, and all of them run on your device.
+
+| Part | What does the work |
+|---|---|
+| **Interface** | [Rune](https://github.com/anomalyco/rune), a GPU UI framework for Rust, with the same screens on Android, macOS and Windows |
+| **Thinking and writing** | [llama.cpp](https://github.com/ggml-org/llama.cpp) with the GGUF model you pick from Hugging Face. It uses the graphics chip on Apple silicon and the processor on Android and Windows |
+| **Browser and live pages** | The web engine already on your system: Android WebView, WKWebView or WebView2, through [wry](https://github.com/tauri-apps/wry) on computers |
+| **Encryption** | ChaCha20-Poly1305, with the key held by Android Keystore, macOS Keychain or Windows Credential Manager |
+
+**Voice, part by part**
+
+| Part | Model | Runs with | Download |
+|---|---|---|---|
+| **Hearing** | OpenAI's Whisper small, 8-bit | [whisper.cpp](https://github.com/ggml-org/whisper.cpp) | 264 MB |
+| **Speaking** | Supertonic 3, ten voices, 31 languages | [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) | 129 MB |
+| **"Hey Orryn"** | A small Zipformer wake word model | sherpa-onnx | 33 MB |
+| **Noticing speech** | Silero VAD | sherpa-onnx | 0.2 MB |
+| **Clearer Hindi, Urdu, Arabic, Persian and other Indian languages**, only if you use them | Meta Omnilingual ASR | sherpa-onnx | 292 MB |
+
+Languages Supertonic does not speak use the voices your device already has. The voice files are downloaded only when you turn voice on, and checked against known SHA-256 sums.
+
 ## On the desktop too
 
 <p align="center">
@@ -248,6 +273,7 @@ One interface adapts to portrait, landscape and desktop windows, in dark or ligh
 <details>
 <summary><b>Talking</b></summary>
 
+- **It listens with Whisper and speaks with Supertonic**, both on your device. Recordings of your voice are not sent anywhere.
 - **Talk over it.** Start speaking while Orryn answers and it stops and listens. A short "yes" or a cough only makes it quieter for a moment.
 - **Your words appear as you speak**, and the answer starts from the first finished sentence.
 - **Ten voices to choose from**, each with a preview, at three speeds.
@@ -344,7 +370,8 @@ cargo test --no-default-features
 - Reply speed and quality depend on the model you pick and the device it runs on.
 - Android needs version 12 or later, and running a model needs a processor with dot-product instructions.
 - In the macOS browser, pages cannot show their own pop-up messages.
-- Voice is an early version. Hearing was tested on 566 recordings in 24 languages, not with many real people, rooms or microphones talking to the app. It needs about 390 MB of free memory while listening and about 630 MB once it also speaks, more with the language pack.
+- Voice is an early version. Hearing was tested on recordings (200 clips in English and 216 in 18 other languages), not with many real people, rooms or microphones. Very short phone calls and noisy recordings are still hard for it.
+- Voice keeps its hearing and speaking models in memory while you talk, and the hearing model alone is 264 MB. Phones with little free memory may be slow.
 - Routines with a set time start only while Orryn is running, and on Android only while it is open.
 - The Windows build is opened on a build server before each release, but has not been tried on an everyday Windows PC yet.
 
