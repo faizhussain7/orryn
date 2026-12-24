@@ -14,6 +14,7 @@ import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.PowerManager;
 import android.provider.Settings;
 
 import java.util.concurrent.CountDownLatch;
@@ -48,6 +49,8 @@ final class OrrynControls {
                 return onOff(app.getSystemService(WifiManager.class).isWifiEnabled());
             case "bluetooth":
                 return onOff(app.getSystemService(BluetoothManager.class).getAdapter().isEnabled());
+            case "battery_saver":
+                return onOff(app.getSystemService(PowerManager.class).isPowerSaveMode());
             case "flashlight":
                 torch(app);
                 return onOff(torchOn);
@@ -132,6 +135,9 @@ final class OrrynControls {
                 return show(app, "android.settings.NOTIFICATION_SETTINGS")
                         || show(app, Settings.ACTION_SETTINGS);
             case "battery": return show(app, Intent.ACTION_POWER_USAGE_SUMMARY);
+            case "battery_saver":
+                return show(app, Settings.ACTION_BATTERY_SAVER_SETTINGS)
+                        || show(app, Intent.ACTION_POWER_USAGE_SUMMARY);
             case "keyboard":
             case "mouse": return show(app, Settings.ACTION_INPUT_METHOD_SETTINGS);
             case "language": return show(app, Settings.ACTION_LOCALE_SETTINGS);

@@ -2,6 +2,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Sender, channel};
 use std::thread::JoinHandle;
+use std::time::Instant;
 
 use parking_lot::Mutex;
 use sherpa_onnx::LinearResampler;
@@ -9,17 +10,15 @@ use windows::Win32::Foundation::{CloseHandle, HANDLE};
 use windows::Win32::Media::Audio::{
     AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM,
     AUDCLNT_STREAMFLAGS_EVENTCALLBACK, AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
-    AUDIO_EFFECT_STATE_ON, AudioCategory_Communications, AudioCategory_Speech,
-    AudioClientProperties, EDataFlow, IAudioCaptureClient, IAudioClient2, IAudioEffectsManager,
-    IAudioRenderClient, IMMDevice, IMMDeviceEnumerator, MMDeviceEnumerator, WAVEFORMATEX, eCapture,
-    eCommunications, eConsole, eRender,
+    AudioCategory_Communications, AudioCategory_Speech, AudioClientProperties, EDataFlow,
+    IAudioCaptureClient, IAudioClient2, IAudioRenderClient, IMMDevice, IMMDeviceEnumerator,
+    MMDeviceEnumerator, WAVEFORMATEX, eCapture, eCommunications, eConsole, eRender,
 };
 use windows::Win32::System::Com::{
     CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
     CoUninitialize,
 };
 use windows::Win32::System::Threading::{CreateEventW, WaitForMultipleObjects};
-use windows::core::GUID;
 
 use super::audio::{Kind, Levels, Queue, RATE, play};
 use super::listen::Input;
@@ -27,11 +26,9 @@ use super::listen::Input;
 const SPEAKER: i32 = 48_000;
 const FLOAT: u16 = 3;
 const BUFFER: i64 = 1_000_000;
-const ECHO: GUID = GUID::from_u128(0x6f64adbe_8211_11e2_8c70_2c27d7f001fa);
 
 pub struct Sound {
     kind: Kind,
-    clean: bool,
     stop: Arc<AtomicBool>,
     lost: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
@@ -114,23 +111,6 @@ fn line(flow: EDataFlow, call: bool) -> windows::core::Result<Line> {
     }
 }
 
-fn removes_echo(client: &IAudioClient2) -> bool {
-    unsafe {
-        let Ok(effects) = client.GetService::<IAudioEffectsManager>() else {
-            return false;
-        };
-        let (mut list, mut count) = (std::ptr::null_mut(), 0);
-        if effects.GetAudioEffects(&mut list, &mut count).is_err() || list.is_null() {
-            return false;
-        }
-        let found = std::slice::from_raw_parts(list, count as usize)
-            .iter()
-            .any(|effect| effect.id == ECHO && effect.state == AUDIO_EFFECT_STATE_ON);
-        CoTaskMemFree(Some(list.cast()));
-        found
-    }
-}
-
 struct Lines {
     microphone: Option<(Line, IAudioCaptureClient)>,
     speaker: Option<(Line, IAudioRenderClient, u32)>,
@@ -186,7 +166,7 @@ impl Lines {
                         std::slice::from_raw_parts(data.cast::<f32>(), count as usize).to_vec()
                     };
                     capture.ReleaseBuffer(count)?;
-                    let _ = heard.send(Input::Sound(lower.resample(&samples, false)));
+                    let _ = heard.send(Input::Sound(lower.resample(&samples, false), Instant::now()));
                 }
             }
             if let Some((speaker, render, size)) = &self.speaker {
@@ -223,10 +203,6 @@ impl Drop for Lines {
 }
 
 impl Sound {
-    pub fn clean(&self) -> bool {
-        self.clean
-    }
-
     pub fn kind(&self) -> Kind {
         self.kind
     }
@@ -266,14 +242,13 @@ impl Sound {
                         return;
                     }
                 };
-                let clean = lines.microphone.as_ref().is_some_and(|(line, _)| removes_echo(&line.client));
-                let _ = tell.send(Ok(clean));
-                let mut checked = std::time::Instant::now();
+                let _ = tell.send(Ok(()));
+                let mut checked = Instant::now();
                 while !stopped.load(Ordering::Acquire) {
                     let broken = lines.turn(&lower, &heard, &queue, &levels).is_err();
                     let look = checked.elapsed().as_secs() >= 2;
                     if look {
-                        checked = std::time::Instant::now();
+                        checked = Instant::now();
                     }
                     if broken || look && lines.changed(kind == Kind::Both) {
                         gone.store(true, Ordering::Release);
@@ -282,7 +257,7 @@ impl Sound {
                 }
             })
             .map_err(|e| e.to_string())?;
-        let clean = opened
+        opened
             .recv()
             .unwrap_or_else(|_| Err("Windows sound is not available".into()))
             .map_err(|e| {
@@ -291,7 +266,6 @@ impl Sound {
             })?;
         Ok(Self {
             kind,
-            clean: clean && kind == Kind::Both,
             stop,
             lost,
             thread: Some(thread),

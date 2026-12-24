@@ -331,7 +331,7 @@ fn write(id: u64, only: Vec<String>, orders: &Receiver<Dictation>, again: Sender
                     assist::dictated(id, "failed", &problem);
                     break 'heard;
                 }
-                Event::Interrupted(_) | Event::Woke => {}
+                Event::Woke => {}
             }
         }
     }

@@ -504,22 +504,27 @@ fn joins(c: char) -> bool {
     matches!(c as u32, 0x0900..=0x0dff) && !matches!(c, '।' | '॥')
 }
 
-fn distance(a: &[char], b: &[char]) -> usize {
-    let mut row: Vec<usize> = (0..=b.len()).collect();
-    for (i, x) in a.iter().enumerate() {
+fn changes(mut row: Vec<usize>, a: &[char], b: &[char]) -> Vec<usize> {
+    for x in a {
         let mut before = row[0];
-        row[0] = i + 1;
+        row[0] += 1;
         for (j, y) in b.iter().enumerate() {
             let next = (before + usize::from(x != y)).min(row[j] + 1).min(row[j + 1] + 1);
-            before = row[j + 1];
-            row[j + 1] = next;
+            before = std::mem::replace(&mut row[j + 1], next);
         }
     }
-    row[b.len()]
+    row
+}
+
+fn distance(a: &[char], b: &[char]) -> usize {
+    changes((0..=b.len()).collect(), a, b)[b.len()]
+}
+
+fn letters(text: &str) -> Vec<char> {
+    text.chars().filter(|c| *c != ' ').collect()
 }
 
 pub fn likeness(a: &str, b: &str) -> f32 {
-    let letters = |s: &str| -> Vec<char> { s.chars().filter(|c| *c != ' ').collect() };
     let (a, b) = (letters(a), letters(b));
     let size = a.len().max(b.len());
     if size == 0 {
@@ -532,6 +537,17 @@ pub fn alike(heard: &str, said: &str) -> bool {
     let (heard, said) = (simple(heard), simple(said));
     let words: Vec<&str> = heard.split(' ').collect();
     words.len() > 2 && said.contains(&heard) || likeness(&heard, &said) > 0.7
+}
+
+pub fn repeats(heard: &str, said: &str) -> bool {
+    const SHORT: usize = 5;
+    let (heard, said) = (simple(heard), simple(said));
+    let (part, whole) = (letters(&heard), letters(&said));
+    if part.len() < SHORT {
+        return format!(" {said} ").contains(&format!(" {heard} "));
+    }
+    let closest = changes(vec![0; whole.len() + 1], &part, &whole).into_iter().min();
+    closest.is_some_and(|closest| closest * 10 <= part.len() * 3)
 }
 
 fn bare(text: &str) -> &str {
@@ -807,10 +823,28 @@ mod tests {
 
     #[test]
     fn its_own_voice_is_recognised() {
-        let said = "Paris is the capital of France and its largest city.";
-        assert!(alike("is the capital of france", said));
-        assert!(alike("paris is the capital of france and its largest citi", said));
-        assert!(!alike("stop", said));
-        assert!(!alike("what about germany", said));
+        let said = "Paris is the capital of France and its largest city. It lies on the Seine.";
+        for heard in [
+            "is the capital of france",
+            "Paris is the capital of France and its largest citi",
+            "Capital",
+            "largest city it lies",
+            "It lies on the sane.",
+            "the",
+        ] {
+            assert!(repeats(heard, said), "{heard}");
+        }
+        for heard in ["stop", "what about germany", "and how many people live there", "no", "his"] {
+            assert!(!repeats(heard, said), "{heard}");
+        }
+        assert!(repeats("東京には約千四百", "東京には約千四百万人が住んでいます。"));
+        assert!(!repeats("大阪はどうですか", "東京には約千四百万人が住んでいます。"));
+        assert!(!repeats("what is that", ""));
+    }
+
+    #[test]
+    fn a_name_is_recognised_however_it_is_written() {
+        assert!(alike("good morning", "Good Morning!"));
+        assert!(!alike("stop", "Good morning"));
     }
 }

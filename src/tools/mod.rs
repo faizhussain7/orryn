@@ -975,7 +975,7 @@ pub fn check_action(call: &ToolCall, access: Access, outside: bool) -> Check {
                 Access::Run => !risky && !unsure,
                 _ => false,
             };
-            if free || only_looks(command) {
+            if free || only_looks(command) || registry::only_lists(command) {
                 return Check::Go;
             }
             Check::Ask(Approval {

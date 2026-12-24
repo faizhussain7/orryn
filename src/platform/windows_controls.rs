@@ -13,7 +13,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{PCWSTR, Result as Outcome, w};
 
 use super::controls::Set;
-use super::windows::{level, powershell, volume};
+use super::windows::{battery, level, powershell, volume};
 
 const LOOKS: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize");
 const LIGHT: [PCWSTR; 2] = [w!("AppsUseLightTheme"), w!("SystemUsesLightTheme")];
@@ -122,6 +122,7 @@ pub fn state(name: &str) -> Option<String> {
         "brightness" => brightness().map(|level| level.to_string()),
         "wifi" => radio_on(RadioKind::WiFi).map(|on| word(on, "on", "off")),
         "bluetooth" => radio_on(RadioKind::Bluetooth).map(|on| word(on, "on", "off")),
+        "battery_saver" => battery()?["saver"].as_bool().map(|on| word(on, "on", "off")),
         _ => None,
     }
 }
@@ -157,6 +158,7 @@ pub fn page(name: &str) -> bool {
         "network" => "network-status",
         "notifications" => "notifications",
         "battery" => "powersleep",
+        "battery_saver" => "batterysaver",
         "keyboard" => "typing",
         "mouse" => "mousetouchpad",
         "language" => "regionlanguage",

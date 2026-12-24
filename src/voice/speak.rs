@@ -214,12 +214,13 @@ pub struct Mouth {
     pub turn: Arc<AtomicU64>,
     pub waiting: Arc<AtomicUsize>,
     pub busy: Arc<AtomicBool>,
+    pub thinking: Arc<AtomicBool>,
     pub voice: Arc<AtomicI32>,
     pub pace: Arc<AtomicUsize>,
     pub mute: Arc<AtomicBool>,
 }
 
-fn load() -> Option<OfflineTts> {
+pub fn load() -> Option<OfflineTts> {
     let folder = models::speak();
     let file = |name: &str| Some(folder.join(name).display().to_string());
     let mut config = OfflineTtsConfig::default();

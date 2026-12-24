@@ -256,12 +256,13 @@ pub struct Spoken {
     pub reply: bool,
 }
 
-const SPOKEN: &str = "\n\n(Spoken aloud. If this asks for something to be done, do it with your tools first, one step after another. Then answer in one to three short sentences. No lists, tables or cards.";
+pub const SPOKEN: &str = "\n\n(Spoken aloud. If this asks for something to be done, do it with your tools first, one step after another. Then answer in one to three short sentences. No lists, tables or cards.";
 const ANNOUNCED: &str = "Check only the reply above. Does it say that something is being done, will be done or was done on this device or the web, or that you cannot do it? Answer yes or no.";
 const DO_IT: &str = "Nothing has been done yet. Saying it does not do it. Call the tool that takes the first step now.";
 const GOING_ON: &str = "Check only the reply above. Does it say that another step is being done now or will be done next? Answer yes or no.";
 const NEXT_STEP: &str = "That step has not been done yet. Call the tool that does it now.";
 const RAMBLING: &str = "Do not explain or plan. Use the first tool now, or answer me directly in one or two sentences.";
+pub const NO_MORE_STEPS: &str = "No more steps can be taken in this reply. In one to three sentences, answer from what you have, and say plainly what was done and what is still open.";
 const NOTHING_DONE: &str = "\n\n*Nothing was done on this device in this reply.*";
 const PRESSES: usize = 2;
 const TALK: usize = 600;
@@ -643,7 +644,11 @@ impl Worker {
             });
         }
         let shapes = !page && !translating && self.state.read().settings.show_cards;
-        let context = system_prompt(&memory_context, device_tools, web_tools, shapes);
+        let context = if translating {
+            String::new()
+        } else {
+            system_prompt(&memory_context, device_tools, web_tools, shapes)
+        };
         let example = tools::example(&prompt)
             .filter(|_| shapes && spoken.is_none())
             .unwrap_or_default();
@@ -828,6 +833,15 @@ impl Worker {
             let mut last_save = Instant::now();
             let stepper = if std::mem::take(&mut must_call) && allow_tools {
                 Some(llm::build_shaped_engine(&self.state, llm::Shape::Call))
+            } else if !allow_tools && !schemas.is_empty() {
+                let think = if stepping { quick } else { think };
+                let steady = stepping || force_synthesis || spoken.is_some() && !writing;
+                Some(llm::build_closing_engine(
+                    &self.state,
+                    think.filter(|_| !force_synthesis),
+                    page,
+                    steady,
+                ))
             } else {
                 (stepping || force_synthesis).then(|| {
                     llm::build_step_engine(&self.state, quick.filter(|_| !force_synthesis))
@@ -835,7 +849,7 @@ impl Worker {
             };
             let outcome = stepper.as_ref().unwrap_or(&engine).generate_stream(
                 &messages,
-                if allow_tools { &schemas } else { &[] },
+                &schemas,
                 &context,
                 &self.turn.cancel,
                 &mut |chunk| {
@@ -1350,9 +1364,13 @@ impl Worker {
             messages.extend(results);
             stepping = if only_plans { stepping } else { screens };
             repeats = if fresh { 0 } else { repeats + 1 };
-            force_synthesis |= repeats >= REPEATS || stuck >= STUCK;
             let room = llm::context().map_or(KEPT_RESULTS, |(_, size)| size as usize * 3 / 2);
             trim_results(&mut messages, room.min(KEPT_RESULTS), &mut work);
+            let over = repeats >= REPEATS || stuck >= STUCK || round + 2 >= MAX_TOOL_ROUNDS;
+            if over && !force_synthesis {
+                force_synthesis = true;
+                add_to_result(&mut messages, NO_MORE_STEPS);
+            }
         }
 
         let gen_ms = gen_start.elapsed().as_millis() as u64;
@@ -2031,7 +2049,7 @@ impl Worker {
         append(
             material,
             &format!(
-                "Pictures of {subject} already shown to the user:\n{}",
+                "These pictures of {subject} are already shown to the user, so write no picture links:\n{}",
                 listing.join("\n")
             ),
         );
@@ -2232,6 +2250,7 @@ fn system_prompt(memories: &str, device: bool, web: bool, shapes: bool) -> Strin
     if device || web || shapes {
         context.push_str(&tools::guide(device, web, shapes));
     }
+    append(&mut context, &chrono::Local::now().format("Today is %A %-d %B %Y.").to_string());
     if !memories.trim().is_empty() {
         append(
             &mut context,

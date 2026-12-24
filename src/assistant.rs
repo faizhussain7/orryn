@@ -149,7 +149,8 @@ impl<'a> Sight<'a> {
     pub fn look(self) -> Look {
         let ask = self.asking();
         let mut stage = self.voice.shown.unwrap_or_else(|| self.voice.stage(ask.is_some()));
-        if (self.replying() || self.voice.looking.is_some()) && matches!(stage, Stage::Idle | Stage::Listening) {
+        let waiting = self.replying() || self.voice.looking.is_some();
+        if waiting && !self.voice.speaking_now && matches!(stage, Stage::Idle | Stage::Listening) {
             stage = Stage::Thinking;
         }
         let title = match stage {
@@ -191,7 +192,7 @@ impl<'a> Sight<'a> {
             doing,
             problem: self.voice.problem.clone().unwrap_or_default(),
             silent: self.voice.mute(),
-            muted: self.voice.muted || self.voice.mode == Mode::Off && self.voice.shown.is_none(),
+            muted: self.voice.muted || !self.voice.listening() && self.voice.shown.is_none(),
             ask: ask.map(|ask| Ask {
                 id: ask.id,
                 title: ask.title.into(),
@@ -273,7 +274,14 @@ impl Desk<'_> {
     fn start(&mut self) {
         self.voice.muted = false;
         if self.voice.files.now() == Setup::Ready {
-            self.voice.listen(Mode::Talk, &self.wake);
+            self.hear(Mode::Talk);
+        }
+    }
+
+    fn hear(&mut self, mode: Mode) {
+        self.voice.listen(mode, &self.wake);
+        if !self.voice.dictating {
+            crate::agent::prepare(self.state);
         }
     }
 
@@ -324,7 +332,7 @@ impl Desk<'_> {
             if self.voice.panel && !self.voice.open {
                 self.float();
             }
-            self.voice.listen(Mode::Hold, &self.wake);
+            self.hear(Mode::Hold);
         } else {
             self.voice.finish();
         }
@@ -459,6 +467,7 @@ impl Desk<'_> {
         self.voice.dictating = false;
         self.voice.pair = None;
         self.voice.part.clear();
+        self.voice.problem = None;
         self.look_away();
         self.voice.listen(Mode::Off, &self.wake);
     }
@@ -472,7 +481,7 @@ impl Desk<'_> {
 
     pub fn mute(&mut self) {
         self.voice.problem = None;
-        self.voice.muted = !self.voice.muted && self.voice.mode != Mode::Off;
+        self.voice.muted = !self.voice.muted && self.voice.listening();
         let mode = if self.voice.muted { Mode::Off } else { Mode::Talk };
         self.voice.call |= !self.voice.muted && self.voice.floating;
         self.voice.listen(mode, &self.wake);
@@ -663,7 +672,6 @@ impl Desk<'_> {
                 self.voice.part.clear();
             }
             Event::Part(text) => self.voice.part = text,
-            Event::Interrupted(heard) => self.voice.interrupted(&heard),
             Event::Pause(text) => {
                 self.voice.part = text.clone();
                 self.voice.read_ahead(text);
@@ -672,7 +680,6 @@ impl Desk<'_> {
             Event::Nothing => {
                 self.voice.speaking_now = false;
                 self.after_hold();
-                self.voice.carry_on();
             }
             Event::Woke => self.call(),
             Event::Silence => {
@@ -789,11 +796,13 @@ impl Desk<'_> {
             self.event(event);
         }
         self.read_aloud();
+        let thinking = self.sight().replying() || self.voice.looking.is_some();
+        self.voice.wait_for(thinking);
         let shown = self.voice.floating;
         self.rest();
         changed |= shown != self.voice.floating;
 
-        let idle = !self.voice.open && !self.voice.active() && !self.voice.muted;
+        let idle = !self.voice.active() && !self.voice.muted;
         let aside = ASIDE.load(Ordering::Acquire);
         let wanted = if self.voice.apart { aside } else { wanted && !aside };
         if idle && aside && !self.voice.apart {

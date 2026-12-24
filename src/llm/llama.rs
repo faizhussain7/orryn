@@ -2,8 +2,8 @@ use std::collections::VecDeque;
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Instant;
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::time::{Duration, Instant};
 
 use llama_cpp_2::context::LlamaContext;
 use llama_cpp_2::context::params::{KvCacheType, LlamaContextParams};
@@ -13,6 +13,7 @@ use llama_cpp_2::llama_batch::LlamaBatch;
 use llama_cpp_2::model::{LlamaChatMessage, LlamaModel};
 use llama_cpp_2::sampling::LlamaSampler;
 use llama_cpp_2::token::LlamaToken;
+use llama_cpp_2::token::logit_bias::LlamaLogitBias;
 use serde_json::{Value, json};
 
 use crate::care::Pace;
@@ -41,6 +42,8 @@ const N_BATCH: usize = 512;
 const WARM_STEP: usize = 64;
 const MARKS: usize = if cfg!(target_os = "android") { 2 } else { 4 };
 const MARK_GAP: usize = 16;
+const OPENING: usize = 256;
+const REST: Duration = Duration::from_secs(if cfg!(target_os = "android") { 5 * 60 } else { 15 * 60 });
 const STEADY_TEMP: f32 = 0.4;
 const N_UBATCH: u32 = if cfg!(target_os = "macos") { 512 } else { 256 };
 const CALL_TOKENS: &[&str] = &[
@@ -135,6 +138,8 @@ struct CachedRuntime {
     ctx_limit: u32,
     cached_tokens: Vec<LlamaToken>,
     marks: Vec<Mark>,
+    opening: Vec<LlamaToken>,
+    saved: usize,
     rewinds: bool,
     window: Option<usize>,
     template: Template,
@@ -207,6 +212,34 @@ fn runtime_slot() -> &'static Mutex<Option<CachedRuntime>> {
 
 pub fn working() -> bool {
     matches!(runtime_slot().try_lock(), Err(std::sync::TryLockError::WouldBlock))
+}
+
+fn rest_later() {
+    static USED: Mutex<Option<Instant>> = Mutex::new(None);
+    let now = Instant::now();
+    let mut used = USED.lock().unwrap_or_else(PoisonError::into_inner);
+    if used.replace(now).is_some() {
+        return;
+    }
+    let watch = move || {
+        loop {
+            let quiet = USED.lock().unwrap_or_else(PoisonError::into_inner).map_or(REST, |at| at.elapsed());
+            if quiet < REST {
+                std::thread::sleep(REST - quiet);
+                continue;
+            }
+            let Ok(mut guard) = runtime_slot().try_lock() else {
+                std::thread::sleep(Duration::from_secs(5));
+                continue;
+            };
+            *USED.lock().unwrap_or_else(PoisonError::into_inner) = None;
+            *guard = None;
+            return;
+        }
+    };
+    if std::thread::Builder::new().name("orryn-rest".into()).spawn(watch).is_err() {
+        *used = None;
+    }
 }
 
 pub fn unload_cached_model(path: Option<&Path>) {
@@ -511,6 +544,8 @@ fn ensure_runtime<'a>(
             changes,
             cached_tokens: Vec::new(),
             marks: Vec::new(),
+            opening: Vec::new(),
+            saved: 0,
             rewinds: !model_ref.is_hybrid() && !model_ref.is_recurrent(),
             window: attention_window(model_ref),
             template,
@@ -833,6 +868,37 @@ fn reset(rt: &mut CachedRuntime) {
     rt.marks.clear();
 }
 
+fn learn_opening(rt: &mut CachedRuntime, prompt: &Prompt, shared: usize) -> usize {
+    let tokens = &prompt.tokens;
+    if rt.opening.is_empty() || !tokens.starts_with(&rt.opening) {
+        if shared < OPENING {
+            return 0;
+        }
+        if !tokens.starts_with(&rt.opening[..rt.saved]) {
+            rt.saved = 0;
+        }
+        rt.opening = tokens[..shared].to_vec();
+        rt.saved = rt.saved.min(shared);
+    }
+    rt.opening.len().min(tokens.len() - 1)
+}
+
+fn recall_opening(rt: &mut CachedRuntime) -> bool {
+    if rt.saved == 0 {
+        return false;
+    }
+    reset(rt);
+    let saved = &rt.opening[..rt.saved];
+    let restored = rt
+        .ctx
+        .as_mut()
+        .is_some_and(|ctx| super::opening::restore(ctx, &rt.path, saved));
+    if restored {
+        rt.cached_tokens = saved.to_vec();
+    }
+    restored
+}
+
 fn read_in(
     rt: &mut CachedRuntime,
     prompt: &Prompt,
@@ -897,15 +963,22 @@ fn feed(
     batch: &mut LlamaBatch,
     cancel: &AtomicBool,
 ) -> Result<bool, String> {
-    let kept = rewind(rt, shared_start(rt, prompt))?;
+    let shared = shared_start(rt, prompt);
+    let mut kept = rewind(rt, shared)?;
+    let open = learn_opening(rt, prompt, shared);
+    if open > 0 && kept < rt.saved && recall_opening(rt) {
+        kept = rt.saved;
+    }
     let whole = prompt.tokens.len();
     let pause = prompt.outside_photos(whole.saturating_sub(MARK_GAP));
     let mut run = |rt: &mut CachedRuntime| {
-        if !rt.rewinds && pause > rt.cached_tokens.len() {
-            if !read_in(rt, prompt, pause, batch, cancel)? {
-                return Ok(false);
+        for stop in [open, pause] {
+            if !rt.rewinds && stop > rt.cached_tokens.len() {
+                if !read_in(rt, prompt, stop, batch, cancel)? {
+                    return Ok(false);
+                }
+                mark(rt);
             }
-            mark(rt);
         }
         read_in(rt, prompt, whole, batch, cancel)
     };
@@ -944,48 +1017,49 @@ impl InferenceEngine for LlamaEngine {
         let Ok(rt) = ensure_runtime(&mut guard, &self.path) else {
             return;
         };
-        if !rt.cached_tokens.is_empty() {
-            return;
-        }
+        rest_later();
         let model: &LlamaModel = unsafe { &*rt.model };
+        let talking = !rt.cached_tokens.is_empty() && rt.template.profile.switch_moves_start;
+        let think = self.wish.think.is_some() || talking && rt.thinks;
         let [one, two, open] =
             [("a", context), ("1", context), ("1", common)].map(|(text, context)| {
                 let messages = [ChatMsg::user(text)];
                 let (prompt, add_bos) =
-                    Self::render_prompt(rt, model, &messages, tools, context, self.wish.think.is_some());
+                    Self::render_prompt(rt, model, &messages, tools, context, think);
                 model.vocab().tokenize(prompt.as_bytes(), add_bos, true)
             });
         let same = |other: &[LlamaToken]| one.iter().zip(other).take_while(|(a, b)| a == b).count();
         let shared = same(&two);
         let open = same(&open).min(shared);
-        if shared == 0 || grow(rt, (shared + REPLY_RESERVE) as u32).is_err() {
+        let known = same(&rt.cached_tokens).min(shared);
+        if shared == 0 || known == shared {
             return;
         }
+        let Ok(kept) = rewind(rt, known) else {
+            return;
+        };
+        if grow(rt, (shared + REPLY_RESERVE) as u32).is_err() {
+            return;
+        }
+        rt.opening = one[..shared].to_vec();
+        rt.saved = if super::opening::SAVED { open } else { 0 };
         let mut batch = LlamaBatch::new(N_BATCH, 1);
         let go = AtomicBool::new(false);
         let step = |rt: &mut CachedRuntime, tokens: &[LlamaToken], batch: &mut LlamaBatch| {
             read_steps(rt, &Prompt::words(tokens), tokens.len(), batch, &go, WARM_STEP, &super::asked)
         };
-        if super::opening::SAVED && open > 0 {
+        if kept < rt.saved && !recall_opening(rt) {
             let open = &one[..open];
-            let restored = rt
-                .ctx
-                .as_mut()
-                .is_some_and(|ctx| super::opening::restore(ctx, &self.path, open));
-            if restored {
-                rt.cached_tokens = open.to_vec();
-            } else {
-                match step(rt, open, &mut batch) {
-                    Ok(true) => {
-                        if let Some(ctx) = rt.ctx.as_ref() {
-                            super::opening::save(ctx, &self.path, open);
-                        }
+            match step(rt, open, &mut batch) {
+                Ok(true) => {
+                    if let Some(ctx) = rt.ctx.as_ref() {
+                        super::opening::save(ctx, &self.path, open);
                     }
-                    Ok(false) => return,
-                    Err(_) => {
-                        reset(rt);
-                        return;
-                    }
+                }
+                Ok(false) => return,
+                Err(_) => {
+                    reset(rt);
+                    return;
                 }
             }
         }
@@ -1043,6 +1117,13 @@ impl InferenceEngine for LlamaEngine {
         };
         let vocab = model.vocab();
         let Wish { shape, think, page, steady, settled, gentle } = self.wish;
+        let hushed = (shape == Shape::Words && !tools.is_empty())
+            .then(|| {
+                let calls = rt.template.profile.calls.clone().unwrap_or_else(Calls::plain);
+                <[LlamaToken; 1]>::try_from(vocab.tokenize(calls.open.as_bytes(), false, true)).ok()
+            })
+            .flatten();
+        let tools = if shape == Shape::Words && hushed.is_none() { &[] } else { tools };
         let kept = settled && rt.thinks && rt.template.profile.switch_moves_start;
         let brief = if shape == Shape::Verdict { 1 } else { SETTLED_THOUGHT };
         let budget = think.unwrap_or(brief);
@@ -1120,6 +1201,10 @@ impl InferenceEngine for LlamaEngine {
                 super::grammar::tool_calls(&own, tools)
                     .and_then(|text| LlamaSampler::grammar(model, &text, "root").ok())
             }
+            Shape::Words => hushed.map(|[open]| {
+                let never = LlamaLogitBias::new(open, f32::NEG_INFINITY);
+                LlamaSampler::logit_bias(model.n_vocab(), &[never])
+            }),
             Shape::Free => calls.and_then(|calls| {
                 let &[open] = &vocab.tokenize(calls.open.as_bytes(), false, true)[..] else {
                     return None;
@@ -1256,6 +1341,7 @@ impl InferenceEngine for LlamaEngine {
             on_chunk(&tail);
         }
 
+        rest_later();
         let elapsed = started.elapsed().as_secs_f32().max(0.01);
         Ok(GenerationStats {
             model_name: self.label.clone(),
@@ -1293,6 +1379,32 @@ mod memory_tests {
         assert!(remembers(389, 900, Some(512)));
         assert!(!remembers(390, 900, Some(512)));
         assert!(!remembers(400, 40, Some(512)));
+    }
+
+    #[test]
+    #[ignore = "needs ORRYN_MODEL, the path of a model file"]
+    fn the_opening_is_kept_after_a_different_question() {
+        let path = PathBuf::from(std::env::var("ORRYN_MODEL").expect("ORRYN_MODEL"));
+        let mut slot = None;
+        let rt = ensure_runtime(&mut slot, &path).unwrap();
+        let model: &LlamaModel = unsafe { &*rt.model };
+        let words = |system: &str, ask: &str| {
+            let messages = [ChatMsg::user(ask)];
+            let (prompt, bos) = LlamaEngine::render_prompt(rt, model, &messages, &[], system, false);
+            model.vocab().tokenize(prompt.as_bytes(), bos, true)
+        };
+        let long = "Answer the person in plain words and keep every reply short and kind. ".repeat(40);
+        let [one, two, three] = ["Hi there", "What is a photo?", "Tell me a joke"].map(|ask| words(&long, ask));
+        let other = words("You are a translator.", "Good morning");
+        next(rt, &one);
+        next(rt, &two);
+        let open = rt.opening.len();
+        assert!(open > OPENING && three.starts_with(&rt.opening));
+        next(rt, &other);
+        next(rt, &one);
+        assert_eq!(rt.opening.len(), open);
+        let shared = shared_start(rt, &Prompt::words(&three));
+        assert_eq!(rewind(rt, shared).unwrap(), open);
     }
 
     #[test]

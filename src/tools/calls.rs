@@ -711,36 +711,26 @@ fn parse_tool_value(val: &Value, seq: usize) -> Option<Read> {
                 .map(|key| arg_str(key))
                 .find(|value| !value.is_empty());
             let find = arg_str("find");
-            let pictures = arg_i64("pictures", i64::from(arg_yes("pictures")) * 4).clamp(0, 12);
-            let shows = target
-                .as_deref()
-                .filter(|about| pictures > 0 && crate::browse::address(about).is_none())
-                .map(|about| ToolCall::FindPictures {
-                    about: about.to_string(),
-                    count: pictures as usize,
-                });
             let new_tab = arg_yes("new_tab");
-            shows.or_else(|| {
-                target
-                    .or_else(|| (!find.is_empty()).then(|| find.clone()))
-                    .map(|target| match on_web(&target, find) {
-                        ToolCall::Browse { url, .. } if new_tab => ToolCall::Browser {
-                            action: "tab_open".into(),
-                            item: 0,
-                            to: 0,
-                            text: url,
-                            selector: String::new(),
-                            seconds: 8,
-                        },
-                        call => call,
-                    })
-            })
+            target
+                .or_else(|| (!find.is_empty()).then(|| find.clone()))
+                .map(|target| match on_web(&target, find) {
+                    ToolCall::Browse { url, .. } if new_tab => ToolCall::Browser {
+                        action: "tab_open".into(),
+                        item: 0,
+                        to: 0,
+                        text: url,
+                        selector: String::new(),
+                        seconds: 8,
+                    },
+                    call => call,
+                })
         }
         "find_pictures" | "find_images" | "image_search" => {
             let about = [arg_str("about"), arg_str("query")].concat();
             (!about.is_empty()).then(|| ToolCall::FindPictures {
                 about,
-                count: arg_i64("count", 4).clamp(1, 8) as usize,
+                count: arg_i64("count", 4).clamp(1, 12) as usize,
             })
         }
         "run_command" => {
@@ -1123,22 +1113,18 @@ mod tests {
     }
 
     #[test]
-    fn one_browser_tool_also_finds_pictures() {
-        let read = |args: &str| {
+    fn a_page_is_always_read_and_pictures_are_asked_for_by_name() {
+        let read = |name: &str, args: &str| {
             let text =
-                format!("<tool_call>{{\"name\":\"browse\",\"arguments\":{args}}}</tool_call>");
+                format!("<tool_call>{{\"name\":\"{name}\",\"arguments\":{args}}}</tool_call>");
             extract_llm_tool_calls(&text).remove(0).1.unwrap()
         };
         assert!(matches!(
-            read("{\"target\":\"red panda\",\"pictures\":6}"),
+            read("find_pictures", "{\"about\":\"red panda\",\"count\":6}"),
             ToolCall::FindPictures { count: 6, .. }
         ));
         assert!(!matches!(
-            read("{\"target\":\"red panda\"}"),
-            ToolCall::FindPictures { .. }
-        ));
-        assert!(!matches!(
-            read("{\"target\":\"wikipedia.org\",\"pictures\":6}"),
+            read("browse", "{\"target\":\"last race winner\",\"pictures\":1}"),
             ToolCall::FindPictures { .. }
         ));
     }

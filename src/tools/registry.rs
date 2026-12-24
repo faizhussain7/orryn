@@ -78,15 +78,12 @@ pub(super) const TOOLS: &[ToolSpec] = &[
     tool(
         "plan",
         None,
-        "Show a live checklist, only for tasks with three or more steps",
+        "Show your own progress as a live checklist, for work that takes you three or more steps",
     ),
     tool("save_memory", None, "Remember a fact about the user"),
     tool("search_chats", None, "Search the user's earlier chats"),
-    tool(
-        "browse",
-        None,
-        "Open a site or link, or search the web, in Orryn's browser. Set pictures to show pictures in the chat instead",
-    ),
+    tool("browse", None, "Search the web, or open a site or link, in Orryn's browser"),
+    tool("find_pictures", None, "Show pictures from the web in the chat"),
     tool(
         "tap",
         Some(DevicePerm::Control),
@@ -105,7 +102,7 @@ pub(super) const TOOLS: &[ToolSpec] = &[
     tool("browser", None, "More for the page browse opened, such as extract for its exact links or tables"),
 ];
 
-pub(super) const ONLINE: &[&str] = &["browse", "browser"];
+pub(super) const ONLINE: &[&str] = &["browse", "browser", "find_pictures"];
 
 const STEPS: &[&str] = &["tap", "type_text", "press_key"];
 
@@ -148,7 +145,7 @@ card "Title"
     Book flights
   button "Label" > message to send next
 ```
-progress and rating work like ring, and share like chart. There are also check "Task", timer "Tea" 5m, countdown "Trip" 2027-01-31, link "Name" https://address and deck, which holds cards to swipe. A * after a table value marks the best one. Write numbers and names exactly as given. For something interactive or a picture of your own, write one complete ```html page with its CSS, SVG and JavaScript inside and nothing loaded from the internet."#;
+progress and rating work like ring, and share like chart. There are also check "Task", timer "Tea" 5m, countdown "Trip" 2027-01-31, link "Name" https://address and deck, which holds cards to swipe. A * after a table value marks the best one. Write numbers and names exactly as given. For a game, or a picture of your own that a ui block cannot show, write one complete ```html page with its CSS, SVG and JavaScript inside and nothing loaded from the internet."#;
 
 pub fn example(prompt: &str) -> Option<&'static str> {
     let lower = prompt.to_lowercase();
@@ -156,9 +153,9 @@ pub fn example(prompt: &str) -> Option<&'static str> {
     if has(&["quiz", "test me", "flashcard"]) {
         Some("\n\nFor a quiz, use one choose per question with right and why, then the score:\n```ui\ncard \"Quiz\"\n  choose q1 \"What is the capital of France?\" \"Rome\" \"Paris\" \"Madrid\" right=\"Paris\" why=\"It has been since 987\"\n  stat \"Score\" \"{score} of {questions}\"\n```")
     } else if has(&[" vs ", "versus", "compare", "difference between"]) {
-        Some("\n\nFor a comparison, use stats side by side, then a table, then a verdict:\n```ui\ncard \"A vs B\"\n  row\n    stat \"A\" \"Value\"\n    stat \"B\" \"Value\"\n  table \"Specs\"\n    Spec | A | B\n    Name | x* | y\n  callout \"Pick\" \"One sentence verdict\" tone=good\n```")
+        Some("\n\nFor a comparison, use stats side by side, then a table, then a verdict:\n```ui\ncard \"First name vs second name\"\n  row\n    stat \"First name\" \"Its key figure\"\n    stat \"Second name\" \"Its key figure\"\n  table \"Side by side\"\n    What | First name | Second name\n    One difference | better* | other\n  callout \"Pick\" \"One sentence verdict\" tone=good\n```")
     } else if has(&["budget", "calculator", "calculate", "loan", "savings"]) {
-        Some("\n\nFor a calculation, use sliders and show the result with stat and progress:\n```ui\ncard \"Budget\"\n  slider income \"Income\" 1000 10000 4000 unit=\"$\"\n  slider rent \"Rent\" 300 5000 1200 unit=\"$\"\n  stat \"Left\" \"${income - rent}\"\n  progress \"Rent share\" {rent / income * 100}\n```")
+        Some("\n\nFor a calculation, write one ui block with a slider for each number in the question and a stat for each result, worked out from the names of the sliders:\n```ui\ncard \"Car trip\"\n  slider distance \"Distance\" 0 1000 300 unit=\" km\"\n  slider use \"Litres per 100 km\" 2 20 6\n  slider price \"Price per litre\" 1 3 1.8 unit=\"$\"\n  stat \"Fuel cost\" \"${round(distance * use / 100 * price, 2)}\"\n```\nThe sums can use + - * / ^ ( ) round min max and if.")
     } else if has(&["timer", "stopwatch", "pomodoro"]) {
         Some("\n\nFor a timer, give a name and a length:\n```ui\ncard \"Focus\"\n  timer \"Work\" 25m\n  timer \"Break\" 5m\n```")
     } else if has(&["plan my", "schedule", "itinerary", "routine", "checklist"]) {
@@ -174,7 +171,9 @@ pub fn guide(device: bool, web: bool, shapes: bool) -> String {
         guide.push_str(" Your tools reach their files, apps and device. When a request needs one, call it instead of saying you cannot, even if an earlier reply said so. For a bigger task, take one step, read the result, then take the next until it is done. If a step fails, read the error and try another way. In an app, pick only a name that matches what the user said, and tell them if there is none. Orryn asks for permission by itself, so just do what was asked.");
     }
     if web {
-        guide.push_str(" Answer from what you know when you can, and use browse when the answer may have changed, needs the web or is on a site the user names. If one page does not settle it, try another. If a page shows a CAPTCHA or a block, ask the user to complete it in the browser window and never try to get past it.");
+        guide.push_str(" Answer lasting facts from what you know. That ends long before today, so use browse for anything that changes, such as results, news, prices or new products, and for a site the user names. If one page does not settle it, try another. If a page shows a CAPTCHA or a block, ask the user to complete it in the browser window.");
+    } else if device {
+        guide.push_str(" Web search is off and what you know is old. If the question is about news, results, prices or the newest of something, use no tool and start by saying that this may have changed and that Web search in Settings gives a current answer.");
     }
     if device || web {
         guide.push_str(" The user does not see tool results, so answer from them in your own words. Never invent results, and never say something was done unless a result shows it.");
@@ -199,6 +198,7 @@ const COMMANDS: &str = if cfg!(target_os = "android") {
 pub(super) const PHONE_FACTS: &[&str] = &["sim", "sensors", "camera_and_microphone"];
 pub(super) const COMPUTER_FACTS: &[&str] = &["running_apps_by_memory", "running_apps_by_processor"];
 pub(super) const FACTS: &[&str] = &[
+    "time",
     "battery",
     "storage",
     "network",
@@ -210,21 +210,24 @@ pub(super) const FACTS: &[&str] = &[
     "saved_memories",
 ];
 
+const LISTS: [&str; 2] = if cfg!(target_os = "windows") {
+    [
+        "Get-Process | Sort-Object WorkingSet64 -Descending | Select-Object -First 15 Name, @{n='Megabytes';e={[int]($_.WorkingSet64/1MB)}}",
+        "Get-Process | Sort-Object CPU -Descending | Select-Object -First 15 Name, @{n='ProcessorSecondsSinceStart';e={[int]$_.CPU}}",
+    ]
+} else {
+    ["top -l 1 -o mem -n 15 -stats mem,command | tail -n 16", "ps -Acro pcpu,comm | head -16"]
+};
+
+pub(super) fn only_lists(command: &str) -> bool {
+    LISTS.contains(&command)
+}
+
 pub(super) fn fact(about: &str) -> Option<ToolCall> {
     let about = about.to_ascii_lowercase();
     let has = |words: &[&str]| words.iter().any(|word| about.contains(word));
     if COMPUTER_FACTS.contains(&about.as_str()) {
-        let memory = about.ends_with("memory");
-        let command = match (cfg!(target_os = "windows"), memory) {
-            (true, true) => {
-                "Get-Process | Sort-Object WorkingSet64 -Descending | Select-Object -First 15 Name, WorkingSet64"
-            }
-            (true, false) => {
-                "Get-Process | Sort-Object CPU -Descending | Select-Object -First 15 Name, CPU"
-            }
-            (false, true) => "ps -Acmo pmem,rss,comm | head -16",
-            (false, false) => "ps -Acro pcpu,comm | head -16",
-        };
+        let command = LISTS[usize::from(!about.ends_with("memory"))];
         return Some(ToolCall::RunCommand {
             command: command.into(),
         });
@@ -248,7 +251,8 @@ pub(super) fn fact(about: &str) -> Option<ToolCall> {
     } else if has(&["sim", "carrier"]) {
         ToolCall::PhoneStatus
     } else if has(&[
-        "battery", "storage", "network", "wifi", "disk", "device", "status", "ram", "memory",
+        "battery", "storage", "network", "wifi", "disk", "device", "status", "ram", "memory", "time",
+        "clock", "date",
     ]) {
         ToolCall::DeviceStatus
     } else {
@@ -384,7 +388,7 @@ pub(super) fn tool_parameters_schema(name: &str) -> Value {
                 "image": text("A picture's path, or a few words for one"),
                 "lines": { "type": "array", "items": { "type": "string" }, "description": "Up to 7 list lines" },
                 "buttons": { "type": "array", "items": { "type": "string" }, "description": "Up to 3, as Label: https, tel, sms, mailto or geo link" },
-                "extras": text("More, one key: value per line: subtitle, icon, color (#E5A446), progress (0 to 100), urgent, silent, pinned, tag (reuse it to change that notification)"),
+                "extras": text("One key: value per line: subtitle, icon, color (#E5A446), progress (0 to 100), urgent, silent, pinned, tag (reuse it to change that one)"),
             }),
             vec!["title", "body"],
         ),
@@ -451,10 +455,13 @@ pub(super) fn tool_parameters_schema(name: &str) -> Value {
             serde_json::json!({
                 "target": text("Search words without private details, or a site or link"),
                 "find": text("What you need from it, in a few words"),
-                "pictures": { "type": "integer", "description": "How many to show, 1 to 12" },
                 "new_tab": { "type": "boolean", "description": "Keep the open page too" },
             }),
             vec!["target"],
+        ),
+        "find_pictures" => (
+            serde_json::json!({ "about": { "type": "string" }, "count": { "type": "integer" } }),
+            vec!["about"],
         ),
         "plan" => (
             serde_json::json!({

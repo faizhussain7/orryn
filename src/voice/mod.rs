@@ -1,22 +1,25 @@
-#[cfg(target_os = "android")]
+#[cfg(all(target_os = "android", not(test)))]
 mod android;
 mod audio;
 mod ears;
+mod echo;
 mod listen;
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", not(test)))]
 mod mac;
 mod models;
 mod net;
-#[cfg(not(any(target_os = "android", target_os = "macos", target_os = "windows")))]
+#[cfg(not(any(test, target_os = "android", target_os = "macos", target_os = "windows")))]
 mod none;
 mod orders;
 mod powers;
+#[cfg(test)]
+mod room;
 mod router;
 mod speak;
 mod tongue;
 #[cfg_attr(not(feature = "llm"), path = "deaf.rs")]
 mod whisper;
-#[cfg(target_os = "windows")]
+#[cfg(all(target_os = "windows", not(test)))]
 mod windows;
 mod words;
 
@@ -28,14 +31,14 @@ use std::time::{Duration, Instant};
 use chrono::{DateTime, Local};
 use parking_lot::Mutex;
 
-#[cfg(target_os = "android")]
+#[cfg(all(target_os = "android", not(test)))]
 use android::Sound;
 pub use audio::Levels;
 pub use ears::{Heard, in_pack};
 use ears::Home;
 use listen::{Input, Listener};
-pub use listen::{Mode, SILENCE};
-#[cfg(target_os = "macos")]
+pub use listen::Mode;
+#[cfg(all(target_os = "macos", not(test)))]
 use mac::Sound;
 pub use crate::models::parts::{Files, Setup};
 pub use orders::{Media, Order, Volume};
@@ -45,10 +48,12 @@ pub use speak::{VOICES, aloud, language};
 use speak::{Mouth, Say};
 pub use words::{LANGUAGES, Language, name};
 
-#[cfg(not(any(target_os = "android", target_os = "macos", target_os = "windows")))]
+#[cfg(not(any(test, target_os = "android", target_os = "macos", target_os = "windows")))]
 use none::Sound;
-#[cfg(target_os = "windows")]
+#[cfg(all(target_os = "windows", not(test)))]
 use windows::Sound;
+#[cfg(test)]
+use room::Sound;
 
 use crate::agent::Wake;
 
@@ -68,7 +73,6 @@ pub static ASIDE: AtomicBool = AtomicBool::new(false);
 
 pub enum Event {
     Began,
-    Interrupted(String),
     Part(String),
     Pause(String),
     Heard(Heard, Option<Quick>),
@@ -82,8 +86,6 @@ pub enum Event {
 struct Reading {
     message: Option<u64>,
     said: Vec<String>,
-    heard: String,
-    part: String,
     done: bool,
     since: Option<Instant>,
     filled: bool,
@@ -122,10 +124,10 @@ pub struct Voice {
     mouth: Mouth,
     lines: Option<(Sender<Input>, Sender<Say>, Receiver<Event>)>,
     reading: Reading,
-    paused: bool,
     soon: Arc<Mutex<(Option<(String, DateTime<Local>)>, Vec<(String, i64)>)>>,
     looked: Option<Instant>,
     home: Arc<Mutex<Home>>,
+    hearing: fn() -> Option<Box<dyn listen::Hears>>,
     token: u64,
 }
 
@@ -167,10 +169,10 @@ impl Default for Voice {
             mouth: fresh_mouth(),
             lines: None,
             reading: Reading::default(),
-            paused: false,
             soon: Arc::default(),
             looked: None,
             home: Arc::new(Mutex::new(home)),
+            hearing: listen::hearing,
             token: 0,
         }
     }
@@ -183,6 +185,7 @@ fn fresh_mouth() -> Mouth {
         turn: Arc::new(AtomicU64::new(1)),
         waiting: Arc::new(AtomicUsize::new(0)),
         busy: Arc::new(AtomicBool::new(false)),
+        thinking: Arc::new(AtomicBool::new(false)),
         voice: Arc::new(AtomicI32::new(0)),
         pace: Arc::default(),
         mute: Arc::default(),
@@ -234,6 +237,7 @@ impl Voice {
             mouth: self.mouth.clone(),
             levels: self.levels.clone(),
             home: self.home.clone(),
+            hearing: self.hearing,
             token,
         };
         let (mouth, wake) = (self.mouth.clone(), wake.clone());
@@ -290,7 +294,7 @@ impl Voice {
     }
 
     pub fn finish(&mut self) {
-        if matches!(self.mode, Mode::Hold | Mode::Talk) {
+        if self.listening() {
             self.tell(Input::Finish);
         }
     }
@@ -307,9 +311,12 @@ impl Voice {
             .unwrap_or_default()
     }
 
+    pub fn listening(&self) -> bool {
+        matches!(self.mode, Mode::Hold | Mode::Talk)
+    }
+
     pub fn active(&self) -> bool {
-        self.lines.is_some()
-            && (matches!(self.mode, Mode::Hold | Mode::Talk) || self.busy() || !self.quiet())
+        self.lines.is_some() && (self.listening() || self.busy() || !self.quiet())
     }
 
     fn quiet(&self) -> bool {
@@ -320,14 +327,24 @@ impl Voice {
         self.mouth.busy.load(Ordering::Acquire)
     }
 
+    pub fn wait_for(&self, answer: bool) {
+        self.mouth.thinking.store(answer, Ordering::Release);
+    }
+
     pub fn stage(&self, asking: bool) -> Stage {
+        let (held, speaking) = {
+            let queue = self.mouth.queue.lock();
+            (queue.held(), queue.speaking())
+        };
         if asking {
             Stage::Waiting
-        } else if self.mouth.queue.lock().saying().is_some() {
+        } else if held {
+            Stage::Listening
+        } else if speaking {
             Stage::Speaking
         } else if self.busy() || !self.quiet() {
             Stage::Thinking
-        } else if matches!(self.mode, Mode::Hold | Mode::Talk) && !self.muted {
+        } else if self.listening() && !self.muted {
             Stage::Listening
         } else {
             Stage::Idle
@@ -355,10 +372,10 @@ impl Voice {
             last
         };
         self.mouth.busy.store(false, Ordering::Release);
-        self.paused = false;
         let reading = std::mem::take(&mut self.reading);
         let message = reading.message.filter(|_| !reading.done)?;
-        Some((message, join(&reading.heard, &join(&reading.part, &last))))
+        let mine = |one: &String| reading.said.iter().any(|said| said.starts_with(one.as_str()));
+        Some((message, last.into_iter().filter(mine).collect::<Vec<_>>().join(" ")))
     }
 
     fn say(&mut self, text: &str) {
@@ -474,7 +491,7 @@ impl Voice {
 
     pub fn read(&mut self, answer: &str, finished: bool, working: bool) {
         const PATIENCE: Duration = Duration::from_millis(1500);
-        if self.paused || self.reading.done {
+        if self.reading.done {
             return;
         }
         let since = *self.reading.since.get_or_insert_with(Instant::now);
@@ -500,29 +517,6 @@ impl Voice {
 
     pub fn ask_for_tap(&mut self) {
         self.say(router::tap(&self.language));
-    }
-
-    pub fn interrupted(&mut self, heard: &str) {
-        self.paused = true;
-        let mut rest = heard;
-        let mut whole = 0;
-        for sentence in &self.reading.said[self.reading.whole()..] {
-            let Some(after) = rest.trim_start().strip_prefix(sentence.as_str()) else {
-                break;
-            };
-            rest = after;
-            whole += 1;
-        }
-        let kept = self.reading.whole() + whole;
-        self.reading.said.truncate(kept);
-        self.reading.heard = self.reading.said.join(" ");
-        self.reading.part = rest.trim().to_string();
-    }
-
-    pub fn carry_on(&mut self) {
-        self.paused = false;
-        self.reading.part.clear();
-        self.speaking_now = false;
     }
 
     pub fn answer(&self, quick: &Quick) -> Option<String> {
@@ -569,28 +563,6 @@ impl Voice {
     }
 }
 
-impl Reading {
-    fn whole(&self) -> usize {
-        let mut left = self.heard.as_str();
-        self.said
-            .iter()
-            .take_while(|sentence| {
-                match left.trim_start().strip_prefix(sentence.as_str()) {
-                    Some(rest) if !left.is_empty() => {
-                        left = rest;
-                        true
-                    }
-                    _ => false,
-                }
-            })
-            .count()
-    }
-}
-
-fn join(a: &str, b: &str) -> String {
-    format!("{a} {b}").trim().to_string()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -607,22 +579,17 @@ mod tests {
     }
 
     #[test]
-    fn after_a_cough_the_answer_goes_on_from_the_cut_sentence() {
-        let mut voice = reading(&["One two.", "Three four.", "Five six."]);
-        voice.interrupted("One two. Three");
-        assert_eq!(voice.reading.said, ["One two."]);
-        assert_eq!(voice.reading.heard, "One two.");
-        voice.carry_on();
-        voice.reading.said.push("Three four.".into());
-        voice.reading.said.push("Five six.".into());
-        voice.interrupted("Three four. Five");
-        assert_eq!(voice.reading.said, ["One two.", "Three four."]);
-    }
-
-    #[test]
-    fn a_real_interruption_keeps_only_what_was_heard() {
+    fn only_what_was_heard_of_an_answer_is_kept() {
         let mut voice = reading(&["One two.", "Three four."]);
-        voice.interrupted("One two. Three");
+        {
+            let mut queue = voice.mouth.queue.lock();
+            for text in ["One two.", "One moment.", "Three four."] {
+                queue.push(1, text.into(), vec![0.5; 1000], audio::RATE);
+            }
+            queue.fill(&mut [0.0; 2600], Instant::now());
+            queue.hold(true);
+        }
+        assert_eq!(voice.stage(false), Stage::Listening, "it waits for the person");
         assert_eq!(voice.hush(), Some((7, "One two. Three".into())));
         assert_eq!(voice.hush(), None);
         assert_eq!(voice.stage(false), Stage::Idle);

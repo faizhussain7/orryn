@@ -185,7 +185,7 @@ public final class OrrynBridge {
             case "openFile": return openFile(args.getString("path"));
             case "appNames": return OrrynVoice.appNames(app);
             case "languages": return OrrynVoice.languages();
-            case "removesEcho": return OrrynVoice.removesEcho();
+            case "removeEcho": return OrrynVoice.removeEcho(args.getInt("session"));
             case "speakToFile":
                 return OrrynVoice.speakToFile(app, args.getString("language"), args.getString("text"),
                         (float) args.optDouble("pace", 1), args.getString("path"));

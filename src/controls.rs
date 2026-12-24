@@ -7,6 +7,7 @@ pub enum Setting {
     Brightness,
     Wifi,
     Bluetooth,
+    BatterySaver,
     LockScreen,
     ScreenOff,
     Flashlight,
@@ -49,6 +50,7 @@ const EVERYWHERE: &[Setting] = &[
     Setting::Brightness,
     Setting::Wifi,
     Setting::Bluetooth,
+    Setting::BatterySaver,
     Setting::LockScreen,
 ];
 
@@ -87,6 +89,7 @@ impl Setting {
             Self::Brightness => "brightness",
             Self::Wifi => "wifi",
             Self::Bluetooth => "bluetooth",
+            Self::BatterySaver => "battery_saver",
             Self::LockScreen => "lock_screen",
             Self::ScreenOff => "screen_off",
             Self::Flashlight => "flashlight",
@@ -102,6 +105,9 @@ impl Setting {
             Self::Theme => &["dark_mode", "light_mode", "appearance"],
             Self::Volume => &["sound"],
             Self::Wifi => &["wi_fi"],
+            Self::BatterySaver => {
+                &["low_power", "low_power_mode", "power_saver", "power_saving", "energy_saver"]
+            }
             Self::LockScreen => &["lock"],
             Self::Flashlight => &["torch"],
             Self::DoNotDisturb => &["dnd", "focus"],
@@ -117,6 +123,9 @@ impl Setting {
             Self::Brightness => "Brightness",
             Self::Wifi => "Wi-Fi",
             Self::Bluetooth => "Bluetooth",
+            Self::BatterySaver if cfg!(target_os = "macos") => "Low Power Mode",
+            Self::BatterySaver if cfg!(target_os = "windows") => "Energy saver",
+            Self::BatterySaver => "Battery Saver",
             Self::LockScreen => "Lock screen",
             Self::ScreenOff => "Screen",
             Self::Flashlight => "Flashlight",
@@ -130,9 +139,11 @@ impl Setting {
     fn kind(self) -> Kind {
         match self {
             Self::Theme => Kind::Switch("dark", "light"),
-            Self::Wifi | Self::Bluetooth | Self::Flashlight | Self::DoNotDisturb => {
-                Kind::Switch("on", "off")
-            }
+            Self::Wifi
+            | Self::Bluetooth
+            | Self::BatterySaver
+            | Self::Flashlight
+            | Self::DoNotDisturb => Kind::Switch("on", "off"),
             Self::Volume | Self::Brightness => Kind::Level,
             Self::Ringer => Kind::Choice(&["normal", "vibrate", "silent"]),
             Self::Page => Kind::Choice(PAGES),
@@ -152,6 +163,7 @@ impl Setting {
             Self::Volume | Self::Ringer => "sound",
             Self::Wifi => "wifi",
             Self::Bluetooth => "bluetooth",
+            Self::BatterySaver => "battery_saver",
             Self::DoNotDisturb => "notifications",
             _ => "",
         }
@@ -222,6 +234,9 @@ impl Setting {
             Some(target) => target,
             None => return self.by_hand(),
         };
+        if matches!(self.kind(), Kind::Switch(..)) && was.as_deref() == Some(target.as_str()) {
+            return Outcome::Done { was, now: target };
+        }
         match system::set(self.name(), &target) {
             Ok(system::Set::Done) => {
                 let now = match self.kind() {
@@ -337,6 +352,7 @@ mod tests {
             (Setting::Brightness, "max", Some("100")),
             (Setting::Brightness, "mute", None),
             (Setting::Wifi, "TRUE", Some("on")),
+            (Setting::BatterySaver, "enabled", Some("on")),
             (Setting::Page, "Wi-Fi", Some("wifi")),
             (Setting::Page, "passwords", None),
             (Setting::LockScreen, "", Some("")),
@@ -361,6 +377,7 @@ mod tests {
             assert_eq!(Setting::named(setting.name()), Some(setting));
         }
         assert_eq!(Setting::named("Dark mode"), Some(Setting::Theme));
+        assert_eq!(Setting::named("Low Power Mode"), Some(Setting::BatterySaver));
         assert_eq!(Setting::named("password"), None);
     }
 }

@@ -263,6 +263,13 @@ pub const SCENES: &[Scene] = &[
         app.menu = Some((1, 120.0, 160.0));
     }),
     ("voice", |app| talk(app, crate::voice::Stage::Listening)),
+    ("voice-rest", |app| {
+        float(app, crate::voice::Stage::Speaking);
+        app.voice.hush();
+        app.voice.floating = false;
+        app.voice.open = true;
+        app.voice.shown = Some(crate::voice::Stage::Idle);
+    }),
     ("voice-think", |app| talk(app, crate::voice::Stage::Thinking)),
     ("voice-speak", |app| talk(app, crate::voice::Stage::Speaking)),
     ("voice-light", |app| {

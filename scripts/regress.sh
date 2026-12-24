@@ -48,10 +48,22 @@ else
   echo "Android SDK not found, skipped"
 fi
 
-if [ "$1" = "--android" ]; then
-  step "Android build of the Rust library"
-  ANDROID_NDK_HOME="$HOME/Library/Android/sdk/ndk/28.2.13676358" GGML_CPU_ARM_ARCH="armv8.2-a+dotprod+fp16" \
-    cargo ndk -t arm64-v8a -P 31 check --lib --no-default-features --features llm
-fi
+for part in "$@"; do
+  case "$part" in
+    --android)
+      step "Android build of the Rust library"
+      ANDROID_NDK_HOME="$HOME/Library/Android/sdk/ndk/28.2.13676358" GGML_CPU_ARM_ARCH="armv8.2-a+dotprod+fp16" \
+        cargo ndk -t arm64-v8a -P 31 check --lib --no-default-features --features llm
+      ;;
+    --talk)
+      step "Whole spoken talks with the real ears and voice (needs the voice files)"
+      cargo test --lib -- --ignored --test-threads 1 a_talk_goes_on
+      ;;
+    --model=*)
+      step "A real model picks tools, answers and draws cards (needs an installed model file)"
+      ORRYN_MODEL="${part#--model=}" cargo test --lib -- --ignored --nocapture a_real_model
+      ;;
+  esac
+done
 
 printf '\nAll checks passed.\n'

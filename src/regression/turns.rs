@@ -78,7 +78,9 @@ fn a_blank_answer_after_a_tool_never_leaves_the_user_with_nothing() {
     ]);
     let answer = run.ask("What is my battery level?").to_string();
     assert!(!answer.trim().is_empty(), "the answer came back empty");
-    assert!(run.model.script.calls() >= 2);
+    let (first, last) = (run.model.script.seen(0), run.model.script.seen(2));
+    assert_eq!(last.shape, Shape::Words);
+    assert!(last.tools == first.tools && last.context == first.context, "the model has to read everything again");
 }
 
 #[test]
@@ -127,6 +129,15 @@ fn a_reminder_after_a_tool_result_is_not_a_new_user_message() {
     let last = run.model.script.seen(2);
     assert_eq!(last.users.len(), first.users.len(), "{:?}", last.users);
     assert!(last.results.last().unwrap().contains("has not been done yet"), "{:?}", last.results);
+}
+
+#[test]
+fn a_model_that_goes_in_circles_is_told_to_sum_up() {
+    let mut run = Run::with(&[BATTERY, BATTERY, BATTERY, BATTERY, "You have room."]);
+    assert_eq!(run.ask("How much storage do I have left?"), "You have room.");
+    let last = run.model.script.seen(4);
+    assert_eq!(last.shape, Shape::Words);
+    assert!(last.results.last().unwrap().contains("No more steps"), "{:?}", last.results);
 }
 
 #[test]
@@ -180,7 +191,7 @@ fn private_results_are_not_repeated_in_a_later_reply() {
         ("read_file", json!({ "path": "a.txt" })),
         ("run_command", json!({ "command": "ls" })),
         ("browse", json!({ "target": "wikipedia.org" })),
-        ("browse", json!({ "target": "red panda", "pictures": 4 })),
+        ("find_pictures", json!({ "about": "red panda" })),
     ] {
         assert!(!may_repeat(tool, &args), "{tool}");
     }
@@ -195,6 +206,7 @@ fn the_opening_prompt_is_the_same_for_every_question() {
     let seen = [0, 1, 2].map(|at| run.model.script.seen(at));
     assert!(seen.iter().all(|one| one.context == seen[0].context && one.tools == seen[0].tools));
     assert!(seen[1].last_user().contains("choose q1"));
+    assert!(seen[0].context.contains(&chrono::Local::now().format("%-d %B %Y").to_string()), "{}", seen[0].context);
 }
 
 #[test]
@@ -236,7 +248,7 @@ fn a_translated_turn_is_only_the_sentence_with_no_tools_or_history() {
     assert!(run.chat.send_spoken("where is the station", spoken, &run.state, Arc::new(|| {})).is_some());
     run.finish();
     let seen = run.model.script.seen(1);
-    assert!(seen.tools.is_empty(), "{:?}", seen.tools);
+    assert!(seen.tools.is_empty() && seen.context.is_empty(), "{:?} {}", seen.tools, seen.context);
     assert_eq!(seen.users.len(), 1, "{:?}", seen.users);
     assert!(seen.last_user().starts_with("Translate this from English to Spanish."), "{}", seen.last_user());
     assert!(seen.last_user().ends_with("where is the station"), "{}", seen.last_user());

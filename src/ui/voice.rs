@@ -1,6 +1,7 @@
 use std::sync::OnceLock;
 
 use rune::{El, ElementShader, LiveRegion, ScrollSpec, ShaderSpec, Transition, Tx, col, el, icon, row};
+use rune_kit::{Kit, Markdown};
 
 use super::motion::{self, arrive};
 use super::theme::{Kind, Pal, button, display, icon_button, label};
@@ -8,7 +9,7 @@ use super::{App, Tab, icons, logo};
 use crate::agent::Answer;
 use crate::assistant::{Desk, Effect, Sight};
 use crate::device::human_bytes;
-use crate::voice::{Setup, Stage};
+use crate::voice::{Mode, Setup, Stage};
 
 pub static SUMMON: OnceLock<fn()> = OnceLock::new();
 
@@ -383,7 +384,7 @@ fn controls(app: &App, pal: &Pal, stage: Stage, muted: bool) -> El {
     row().gap(20.0).center_y().shrink().child(mute).child(main).child(keyboard)
 }
 
-pub fn view(app: &App, pal: &Pal, window: [f32; 2], insets: [f32; 4]) -> Option<El> {
+pub fn view(app: &App, pal: &Pal, kit: &Kit, window: [f32; 2], insets: [f32; 4]) -> Option<El> {
     if !app.voice.open {
         return None;
     }
@@ -454,13 +455,25 @@ pub fn view(app: &App, pal: &Pal, window: [f32; 2], insets: [f32; 4]) -> Option<
                 }
             } else if !look.doing.is_empty() && stage == Stage::Thinking {
                 caption = caption.child(words(&look.doing, 14.0, pal.secondary, width));
-            } else if look.said.is_empty() && stage == Stage::Listening {
-                caption = caption.child(words(
-                    "Say anything, in your own language. You can talk over me at any time.",
-                    14.0,
-                    pal.muted,
-                    width.min(360.0),
-                ));
+            } else if !look.answer.is_empty() && matches!(stage, Stage::Idle | Stage::Listening) {
+                caption = caption.child(
+                    col()
+                        .key("voice-answer")
+                        .w(width.min(560.0))
+                        .transition(arrive())
+                        .child(Markdown::new(look.answer.clone()).build(kit)),
+                );
+            }
+            let hint = match stage {
+                Stage::Listening if look.said.is_empty() && !app.voice.speaking_now => {
+                    "Say anything, in your own language. You can talk over me at any time."
+                }
+                Stage::Idle if app.voice.mode == Mode::Wake => "Say “Hey Orryn” or tap the microphone to go on.",
+                Stage::Idle => "The microphone is off. Tap it to go on.",
+                _ => "",
+            };
+            if !hint.is_empty() {
+                caption = caption.child(words(hint, 14.0, pal.muted, width.min(360.0)));
             }
         }
         if !look.offer.is_empty() {
