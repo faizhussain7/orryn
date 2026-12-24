@@ -10,6 +10,7 @@ use super::audio::{Queue, RATE};
 use super::models;
 
 const IDLE: Duration = Duration::from_secs(180);
+const PACE: [f32; 3] = [1.0, 0.85, 1.2];
 const SHORT: usize = 12;
 const LONG: usize = 220;
 
@@ -18,10 +19,20 @@ const SPOKEN: [&str; 31] = [
     "id", "it", "lt", "lv", "nl", "pl", "pt", "ro", "ru", "sk", "sl", "sv", "tr", "uk", "vi",
 ];
 
-pub fn twin(code: &str, urdu: bool) -> &str {
+pub const VOICES: [&str; 10] =
+    ["Warm", "Bright", "Crisp", "Light", "Soft", "Lively", "Deep", "Brisk", "Gentle", "Calm"];
+
+pub fn own(code: &str) -> bool {
+    SPOKEN.contains(&code)
+}
+
+pub fn can_say(code: &str) -> bool {
+    own(code) || crate::platform::voice::languages().iter().any(|one| one == code)
+}
+
+pub fn aloud(code: &str) -> &str {
     match code {
-        "hi" | "ur" if urdu => "ur",
-        "hi" | "ur" => "hi",
+        "ur" if !can_say("ur") => "hi",
         _ => code,
     }
 }
@@ -193,6 +204,7 @@ pub struct Say {
     pub turn: u64,
     pub text: String,
     pub usual: String,
+    pub voice: Option<u8>,
 }
 
 #[derive(Clone)]
@@ -203,6 +215,7 @@ pub struct Mouth {
     pub waiting: Arc<AtomicUsize>,
     pub busy: Arc<AtomicBool>,
     pub voice: Arc<AtomicI32>,
+    pub pace: Arc<AtomicUsize>,
     pub mute: Arc<AtomicBool>,
 }
 
@@ -224,9 +237,9 @@ fn load() -> Option<OfflineTts> {
     OfflineTts::create(&config)
 }
 
-fn system_voice(code: &str, text: &str) -> Option<(Vec<f32>, i32)> {
+fn system_voice(code: &str, text: &str, pace: f32) -> Option<(Vec<f32>, i32)> {
     let to = std::env::temp_dir().join(format!("orryn-{}.wav", uuid::Uuid::new_v4()));
-    let made = crate::platform::voice::speak(code, text, &to);
+    let made = crate::platform::voice::speak(code, text, pace, &to);
     let wave = made.then(|| Wave::read(&to.display().to_string())).flatten();
     let _ = std::fs::remove_file(&to);
     wave.map(|wave| (wave.samples().to_vec(), wave.sample_rate()))
@@ -295,21 +308,17 @@ fn voice(
     tts: &mut Option<OfflineTts>,
     current: impl Fn() -> bool + 'static,
 ) -> Option<(Vec<f32>, i32)> {
-    let code = language(&job.text, &job.usual);
-    if !SPOKEN.contains(&code.as_str())
-        && let Some(made) = system_voice(&code, &job.text)
-    {
-        return Some(made);
-    }
-    if !SPOKEN.contains(&code.as_str()) {
-        return None;
+    let code = if job.voice.is_some() { job.usual.clone() } else { language(&job.text, &job.usual) };
+    let pace = PACE[mouth.pace.load(Ordering::Relaxed).min(PACE.len() - 1)];
+    if !own(&code) {
+        return system_voice(&code, &job.text, pace);
     }
     if tts.is_none() {
         *tts = load();
     }
     let config = GenerationConfig {
-        sid: mouth.voice.load(Ordering::Relaxed),
-        speed: 1.05,
+        sid: job.voice.map_or_else(|| mouth.voice.load(Ordering::Relaxed), i32::from),
+        speed: 1.05 * pace,
         num_steps: 5,
         extra: Some([("lang".to_string(), serde_json::json!(code))].into()),
         ..Default::default()
@@ -360,10 +369,10 @@ mod tests {
     }
 
     #[test]
-    fn hindi_and_urdu_follow_the_choice() {
-        assert_eq!(twin(&language("آج موسم کیسا رہے گا اور مجھے کیا پہننا چاہیے", "en"), false), "hi");
-        assert_eq!(twin(&language("आज मौसम कैसा रहेगा", "en"), true), "ur");
-        assert_eq!(twin("ar", false), "ar");
+    fn an_answer_is_given_in_a_language_that_can_be_said_aloud() {
+        assert_eq!(aloud("ar"), "ar");
+        assert_eq!(aloud("hi"), "hi");
+        assert_eq!(aloud("ur"), if can_say("ur") { "ur" } else { "hi" });
         assert!(reading_time("ٹھیک ہے").len() >= RATE as usize);
     }
 

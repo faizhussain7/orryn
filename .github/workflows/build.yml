@@ -29,6 +29,11 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: Swatinem/rust-cache@v2
+      - name: Fetch the voice library again, which the cache leaves out
+        shell: bash
+        run: |
+          rm -rf target/sherpa-onnx-prebuilt
+          cargo clean -p sherpa-onnx-sys --release
       - name: Restore the signing certificate
         env:
           CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE_BASE64 }}
@@ -68,6 +73,11 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: Swatinem/rust-cache@v2
+      - name: Fetch the voice library again, which the cache leaves out
+        shell: bash
+        run: |
+          rm -rf target/sherpa-onnx-prebuilt
+          cargo clean -p sherpa-onnx-sys --release
       - run: cargo build --release --locked
       - run: cargo build --release --locked --manifest-path browser/Cargo.toml --target-dir target
       - uses: actions/upload-artifact@v7
@@ -121,6 +131,10 @@ jobs:
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >>"$GITHUB_ENV"
       - run: rustup target add aarch64-linux-android
       - run: cargo install cargo-ndk --locked
+      - name: Fetch the voice library again, which the cache leaves out
+        run: |
+          rm -rf target/sherpa-onnx-prebuilt
+          cargo clean -p sherpa-onnx-sys --release --target aarch64-linux-android
       - run: scripts/package-android-libs.sh
       - name: Restore the signing key
         env:

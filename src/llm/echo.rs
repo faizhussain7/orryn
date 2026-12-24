@@ -58,6 +58,7 @@ impl InferenceEngine for EchoEngine {
             tokens: 0,
             tok_per_sec: 0.0,
             truncated: false,
+            looped: false,
         })
     }
 }

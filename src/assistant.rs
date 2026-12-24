@@ -38,6 +38,7 @@ pub struct Looking {
     text: String,
     spoken: Spoken,
     aloud: bool,
+    must: bool,
     found: Found,
 }
 
@@ -63,6 +64,9 @@ pub struct Look {
     pub ask: Option<Ask>,
     pub pair: String,
     pub fills: bool,
+    pub screen: String,
+    pub offer: String,
+    pub offers: bool,
 }
 
 impl Look {
@@ -131,6 +135,7 @@ impl<'a> Sight<'a> {
             .or_else(|| self.voice.looking.as_ref().map(|_| "Reading the screen".into()))
             .unwrap_or_default();
         let finished = message.is_some_and(|message| !message.streaming);
+        let (offer, offers) = self.voice.offer().unwrap_or_default();
         let named = |code: &str| name(code).unwrap_or("English").to_string();
         Look {
             stage,
@@ -150,6 +155,9 @@ impl<'a> Sight<'a> {
             }),
             pair: self.voice.pair.as_ref().map(|(a, b)| format!("{} and {}", named(a), named(b))).unwrap_or_default(),
             fills: self.voice.fills && finished,
+            screen: self.voice.screen.clone().unwrap_or_default(),
+            offer,
+            offers,
         }
     }
 }
@@ -223,6 +231,7 @@ impl Desk<'_> {
         self.voice.floating = true;
         self.voice.call = false;
         self.voice.rested = None;
+        self.look_away();
         self.forget();
         self.freshen();
     }
@@ -284,20 +293,30 @@ impl Desk<'_> {
         }
     }
 
+    pub fn look_away(&mut self) {
+        self.voice.screen = None;
+        self.chat.look_away();
+    }
+
     pub fn see(&mut self, text: &str) {
         let language = self.voice.language.clone();
         self.voice.said = text.to_string();
-        self.look_at(text, Spoken { language, ..Spoken::default() }, self.voice.mode == Mode::Talk);
+        self.look_at(text, Spoken { language, ..Spoken::default() }, self.voice.mode == Mode::Talk, true);
     }
 
-    fn look_at(&mut self, text: &str, spoken: Spoken, aloud: bool) {
+    fn looks(&self, text: &str) -> Option<(Glance, bool)> {
+        let pointed = glance(text).map(|kind| (kind, true));
+        pointed.or_else(|| self.voice.screen.is_some().then_some((Glance::Look, false)))
+    }
+
+    fn look_at(&mut self, text: &str, spoken: Spoken, aloud: bool, must: bool) {
         if self.chat.guest {
             return self.tell("Unlock your phone first, then ask again.");
         }
         let found = Found::default();
         self.voice.reply = None;
         self.voice.noted.clear();
-        self.voice.looking = Some(Looking { text: text.to_string(), spoken, aloud, found: found.clone() });
+        self.voice.looking = Some(Looking { text: text.to_string(), spoken, aloud, must, found: found.clone() });
         let wake = self.wake.clone();
         std::thread::spawn(move || {
             let seen = crate::screen::glance();
@@ -311,17 +330,19 @@ impl Desk<'_> {
         let Some((done, looking)) = done.and_then(|done| Some((done, self.voice.looking.take()?))) else {
             return false;
         };
-        let (name, text) = match done {
-            Ok(seen) => seen,
-            Err(problem) => {
+        match done {
+            Ok((name, text)) => {
+                self.voice.screen = Some(name.clone());
+                self.chat.look(name, text);
+            }
+            Err(problem) if looking.must => {
                 self.tell(&problem);
                 return true;
             }
-        };
-        let kept = self.chat.attachment.replace((format!("Screen of {name}"), text));
+            Err(_) => {}
+        }
         let fills = looking.spoken.reply;
         let reply = self.ask(&looking.text, looking.spoken);
-        self.chat.attachment = kept;
         self.voice.fills = fills && reply.is_some();
         if let Some(reply) = reply.filter(|_| looking.aloud) {
             self.voice.follow(reply);
@@ -371,7 +392,15 @@ impl Desk<'_> {
         self.voice.dictating = false;
         self.voice.pair = None;
         self.voice.part.clear();
+        self.look_away();
         self.voice.listen(Mode::Off, &self.wake);
+    }
+
+    pub fn write(&mut self, on: bool) {
+        self.voice.typing = on;
+        if on && matches!(self.voice.mode, Mode::Talk) {
+            self.voice.listen(Mode::Off, &self.wake);
+        }
     }
 
     pub fn mute(&mut self) {
@@ -390,7 +419,8 @@ impl Desk<'_> {
                 self.start();
             }
             Stage::Idle => self.page(),
-            Stage::Listening => self.voice.finish(),
+            Stage::Listening if self.voice.speaking_now => self.voice.finish(),
+            Stage::Listening => self.voice.listen(Mode::Off, &self.wake),
             _ => self.halt(),
         }
     }
@@ -420,10 +450,10 @@ impl Desk<'_> {
         let language = crate::voice::language(text, &self.voice.language);
         let text = self.routine(text).unwrap_or_else(|| text.to_string());
         let spoken = Spoken { language, ..Spoken::default() };
-        match glance(&text) {
-            Some(kind) => {
+        match self.looks(&text) {
+            Some((kind, must)) => {
                 let reply = kind == Glance::Reply;
-                self.look_at(&text, Spoken { reply, ..spoken }, false);
+                self.look_at(&text, Spoken { reply, ..spoken }, false, must);
             }
             None => {
                 self.ask(&text, spoken);
@@ -520,9 +550,9 @@ impl Desk<'_> {
             unsure: !heard.sure && routine.is_none(),
             ..Spoken::default()
         };
-        if let Some(kind) = glance(text) {
+        if let Some((kind, must)) = self.looks(text) {
             let reply = kind == Glance::Reply;
-            return self.look_at(text, Spoken { reply, ..spoken }, true);
+            return self.look_at(text, Spoken { reply, ..spoken }, true, must);
         }
         if let Some(reply) = self.ask(text, spoken) {
             self.voice.follow(reply);
@@ -587,10 +617,8 @@ impl Desk<'_> {
             Event::Woke => self.call(),
             Event::Silence => {
                 self.voice.mode = Mode::Off;
-                self.voice.open = false;
-                self.voice.floating = false;
+                self.voice.speaking_now = false;
                 self.voice.call = false;
-                self.voice.pair = None;
             }
             Event::Failed(problem) => {
                 self.quiet();
@@ -632,7 +660,8 @@ impl Desk<'_> {
 
     fn rest(&mut self) {
         let look = self.sight().look();
-        let busy = look.stage != Stage::Idle || self.voice.typing || self.voice.muted || self.voice.fills;
+        let answered = self.voice.reply.is_some() || !look.problem.is_empty();
+        let busy = look.stage != Stage::Idle || self.voice.typing || self.voice.muted || answered;
         if !self.voice.floating || busy {
             self.voice.rested = None;
             return;
@@ -665,28 +694,27 @@ impl Desk<'_> {
     }
 
     pub fn drive(&mut self) -> bool {
-        let (wanted, reminders, number, urdu, languages) = {
+        let (wanted, reminders, number, pace, languages) = {
             let settings = &self.state.read().settings;
             (
                 settings.hey_orryn,
                 settings.voice_reminders,
                 settings.voice_number,
-                settings.speak_urdu,
+                settings.voice_pace,
                 settings.languages.clone(),
             )
         };
         let setup = self.voice.files.now();
         let ready = setup == Setup::Ready;
         let mut changed = false;
-        if matches!(setup, Setup::Getting(_)) {
+        if matches!(setup, Setup::Getting(_)) || matches!(self.voice.pack.now(), Setup::Getting(_)) {
             self.out.push(Effect::After(Duration::from_millis(250)));
             changed = true;
         }
-        self.voice.set_voice(number);
-        self.voice.urdu = urdu;
+        self.voice.set_voice(number, pace);
         match &self.voice.pair {
-            Some((one, two)) => self.voice.choose(&[one.clone(), two.clone()]),
-            None => self.voice.choose(&languages),
+            Some((one, two)) => self.voice.choose(&[one.clone(), two.clone()], true),
+            None => self.voice.choose(&languages, false),
         }
         if self.voice.lost() {
             self.voice.let_go();
@@ -730,5 +758,78 @@ impl Desk<'_> {
             changed = true;
         }
         changed
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use parking_lot::RwLock;
+
+    use super::*;
+    use crate::state::OrrynState;
+
+    fn at_desk<R>(mode: Mode, act: impl FnOnce(&mut Desk) -> R) -> (R, Voice) {
+        let state: SharedState = Arc::new(RwLock::new(OrrynState::ephemeral()));
+        let mut chat = Chat::restore(&state);
+        let mut voice = Voice::default();
+        voice.floating = true;
+        voice.mode = mode;
+        let mut desk = Desk {
+            voice: &mut voice,
+            chat: &mut chat,
+            state: &state,
+            wake: Arc::new(|| {}),
+            out: Vec::new(),
+        };
+        let done = act(&mut desk);
+        (done, voice)
+    }
+
+    #[test]
+    fn silence_turns_the_microphone_off_and_leaves_the_panel_open() {
+        let (_, voice) = at_desk(Mode::Talk, |desk| {
+            desk.voice.reply = Some(7);
+            desk.event(Event::Silence);
+            desk.rest();
+        });
+        assert!(voice.floating);
+        assert!(matches!(voice.mode, Mode::Off));
+        assert!(voice.rested.is_none(), "a panel with an answer does not count down to closing");
+    }
+
+    #[test]
+    fn a_problem_stays_on_the_panel_until_it_is_read() {
+        let (_, voice) = at_desk(Mode::Talk, |desk| {
+            desk.event(Event::Failed("No microphone".into()));
+            desk.rest();
+        });
+        assert!(voice.floating && voice.rested.is_none());
+        assert_eq!(voice.problem.as_deref(), Some("No microphone"));
+    }
+
+    #[test]
+    fn the_button_stops_listening_when_nobody_speaks() {
+        let (_, voice) = at_desk(Mode::Talk, |desk| desk.press());
+        assert!(matches!(voice.mode, Mode::Off));
+        assert!(voice.floating);
+    }
+
+    #[test]
+    fn typing_turns_the_microphone_off() {
+        let (_, voice) = at_desk(Mode::Talk, |desk| desk.write(true));
+        assert!(voice.typing && matches!(voice.mode, Mode::Off));
+    }
+
+    #[test]
+    fn follow_ups_about_a_screen_work_in_any_language() {
+        let (_, _) = at_desk(Mode::Off, |desk| {
+            assert!(matches!(desk.looks("What is on this screen?"), Some((Glance::Look, true))));
+            for follow in ["And the second one?", "और नीचे क्या लिखा है؟", "¿Y cuánto cuesta?", "وماذا عن الثاني؟"] {
+                desk.voice.screen = None;
+                assert!(desk.looks(follow).is_none(), "{follow}");
+                desk.voice.screen = Some("Safari".into());
+                assert!(matches!(desk.looks(follow), Some((Glance::Look, false))), "{follow}");
+            }
+        });
     }
 }

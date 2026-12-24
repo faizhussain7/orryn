@@ -10,6 +10,7 @@ pub mod scripted;
 mod llama;
 #[cfg(feature = "llm")]
 mod load;
+pub mod loops;
 #[cfg(feature = "llm")]
 mod opening;
 #[cfg(feature = "llm")]
@@ -55,6 +56,7 @@ pub struct GenerationStats {
     pub tokens: usize,
     pub tok_per_sec: f32,
     pub truncated: bool,
+    pub looped: bool,
 }
 
 static ASKING: AtomicU32 = AtomicU32::new(0);

@@ -14,15 +14,23 @@ pub struct Follow<'a> {
     marks: &'a Thoughts,
     at: At,
     held: String,
+    strays: Vec<String>,
 }
 
 impl<'a> Follow<'a> {
-    pub fn new(marks: &'a Thoughts) -> Self {
+    pub fn new(marks: &'a Thoughts, strays: Vec<String>) -> Self {
         Self {
             marks,
             at: At::Start,
             held: String::new(),
+            strays,
         }
+    }
+
+    fn plain(&self, text: &str) -> String {
+        self.strays
+            .iter()
+            .fold(text.to_string(), |text, stray| text.replace(stray, ""))
     }
 
     pub fn begin_thinking(&mut self) -> &'static str {
@@ -68,11 +76,13 @@ impl<'a> Follow<'a> {
                     .into_iter()
                     .max()
                     .unwrap_or(0);
-                out.extend(self.held.drain(..self.held.len() - keep));
+                let rest = self.held.split_off(self.held.len() - keep);
+                let ready = std::mem::replace(&mut self.held, rest);
+                out.push_str(&self.plain(&ready));
                 return out;
             };
             if self.at != At::Start {
-                out.push_str(&self.held[..at]);
+                out.push_str(&self.plain(&self.held[..at]));
             }
             out.push_str(shown);
             let rest = self.held[at + mark.len()..].trim_start_matches('\n').to_string();
@@ -82,7 +92,8 @@ impl<'a> Follow<'a> {
     }
 
     pub fn finish(&mut self) -> String {
-        std::mem::take(&mut self.held)
+        let held = std::mem::take(&mut self.held);
+        self.plain(&held)
     }
 }
 
@@ -108,7 +119,8 @@ mod tests {
     }
 
     fn told(marks: &Thoughts, opened: bool, pieces: &[&str]) -> String {
-        let mut follow = Follow::new(marks);
+        let strays = ["<|channel>", "<channel|>"].map(String::from).into();
+        let mut follow = Follow::new(marks, strays);
         let mut out = String::new();
         if opened {
             out.push_str(follow.begin_thinking());
@@ -145,6 +157,18 @@ mod tests {
     }
 
     #[test]
+    fn a_mark_that_opens_no_thought_is_never_shown() {
+        for pieces in [
+            &["<|channel>", "bash", "\nls -a"][..],
+            &["Sure. ", "<|channel>", "bash", "\nls -a"],
+            &["<|channel>"],
+        ] {
+            let text = told(&channel(), false, pieces);
+            assert!(!text.contains("channel"), "{text}");
+        }
+    }
+
+    #[test]
     fn a_plain_answer_is_left_alone() {
         let marks = Thoughts::default();
         assert_eq!(told(&marks, false, &["\n", "a < b", " and ", "<th", "> done"]), "a < b and <th> done");
@@ -153,7 +177,7 @@ mod tests {
     #[test]
     fn an_unfinished_thought_is_still_a_thought() {
         let marks = Thoughts::default();
-        let mut follow = Follow::new(&marks);
+        let mut follow = Follow::new(&marks, Vec::new());
         let text = follow.push("<think>") + &follow.push("\nstill going");
         assert!(follow.thinking());
         assert!(split(&text).thinking);

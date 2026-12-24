@@ -50,8 +50,8 @@ pub fn apps() -> Vec<String> {
 }
 
 #[cfg(target_os = "android")]
-pub fn speak(code: &str, text: &str, to: &Path) -> bool {
-    let args = serde_json::json!({ "language": code, "text": text, "path": to.display().to_string() });
+pub fn speak(code: &str, text: &str, pace: f32, to: &Path) -> bool {
+    let args = serde_json::json!({ "language": code, "text": text, "pace": pace, "path": to.display().to_string() });
     super::call("speakToFile", args).unwrap_or(false)
 }
 
@@ -94,7 +94,7 @@ pub fn apps() -> Vec<String> {
 }
 
 #[cfg(target_os = "macos")]
-pub fn speak(code: &str, text: &str, to: &Path) -> bool {
+pub fn speak(code: &str, text: &str, pace: f32, to: &Path) -> bool {
     use std::io::Write;
     use std::process::{Command, Stdio};
 
@@ -112,6 +112,7 @@ pub fn speak(code: &str, text: &str, to: &Path) -> bool {
         return false;
     };
     let made = Command::new("/usr/bin/say")
+        .args(["-r", &format!("{:.0}", 175.0 * pace)])
         .args(["-v", name, "--file-format=WAVE", "--data-format=LEI16@22050", "-f", "-", "-o"])
         .arg(to)
         .stdin(Stdio::piped())
@@ -126,7 +127,7 @@ pub fn speak(code: &str, text: &str, to: &Path) -> bool {
 }
 
 #[cfg(target_os = "windows")]
-pub fn speak(code: &str, text: &str, to: &Path) -> bool {
+pub fn speak(code: &str, text: &str, pace: f32, to: &Path) -> bool {
     use windows::Media::SpeechSynthesis::SpeechSynthesizer;
     use windows::Storage::Streams::DataReader;
     use windows::core::HSTRING;
@@ -141,6 +142,7 @@ pub fn speak(code: &str, text: &str, to: &Path) -> bool {
         };
         let speaker = SpeechSynthesizer::new()?;
         speaker.SetVoice(&voice)?;
+        speaker.Options()?.SetSpeakingRate(f64::from(pace))?;
         let stream = speaker
             .SynthesizeTextToStreamAsync(&HSTRING::from(text))?
             .join()?;
@@ -163,6 +165,6 @@ pub fn apps() -> Vec<String> {
 }
 
 #[cfg(not(any(target_os = "android", target_os = "macos", target_os = "windows")))]
-pub fn speak(_: &str, _: &str, _: &Path) -> bool {
+pub fn speak(_: &str, _: &str, _: f32, _: &Path) -> bool {
     false
 }

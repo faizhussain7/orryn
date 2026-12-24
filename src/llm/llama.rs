@@ -17,6 +17,7 @@ use serde_json::{Value, json};
 
 use super::template::Template;
 use super::thoughts::Follow;
+use super::loops;
 use super::{ChatMsg, GenerationStats, InferenceEngine};
 
 const START_CTX: u32 = if cfg!(target_os = "android") {
@@ -69,6 +70,7 @@ struct CachedRuntime {
     cached_tokens: Vec<LlamaToken>,
     marks: Vec<Mark>,
     rewinds: bool,
+    window: Option<usize>,
     template: Template,
     thinks: bool,
 }
@@ -154,6 +156,15 @@ fn special_token_text(model: &LlamaModel, token: LlamaToken) -> String {
     let vocab = model.vocab();
     let bytes = vocab.token_to_piece(token, true, None);
     String::from_utf8_lossy(&bytes).into_owned()
+}
+
+fn attention_window(model: &LlamaModel) -> Option<usize> {
+    let arch = model.meta_val_str("general.architecture").ok()?;
+    model
+        .meta_val_str(&format!("{arch}.attention.sliding_window"))
+        .ok()?
+        .parse()
+        .ok()
 }
 
 fn context_limit(model: &LlamaModel) -> u32 {
@@ -342,6 +353,7 @@ fn ensure_runtime<'a>(
             cached_tokens: Vec::new(),
             marks: Vec::new(),
             rewinds: !model_ref.is_hybrid() && !model_ref.is_recurrent(),
+            window: attention_window(model_ref),
             template,
             thinks: false,
         });
@@ -349,16 +361,6 @@ fn ensure_runtime<'a>(
     guard
         .as_mut()
         .ok_or_else(|| "Model runtime unavailable".to_string())
-}
-
-fn repeating(text: &str) -> bool {
-    if text.len() < 1200 {
-        return false;
-    }
-    let from = (text.len() - 100..text.len())
-        .find(|at| text.is_char_boundary(*at))
-        .unwrap_or(0);
-    text.matches(&text[from..]).count() >= 4
 }
 
 fn sampler(
@@ -625,11 +627,25 @@ fn mark(rt: &mut CachedRuntime) {
     }
 }
 
+fn remembers(oldest: i32, at: usize, window: Option<usize>) -> bool {
+    let needed = window.map_or(0, |window| (at + 1).saturating_sub(window));
+    usize::try_from(oldest).is_ok_and(|oldest| oldest <= needed)
+}
+
+fn shared_start(rt: &CachedRuntime, tokens: &[LlamaToken]) -> usize {
+    rt.cached_tokens
+        .iter()
+        .zip(&tokens[..tokens.len().saturating_sub(1)])
+        .take_while(|(old, new)| old == new)
+        .count()
+}
+
 fn rewind(rt: &mut CachedRuntime, shared: usize) -> Result<usize, String> {
     let ctx = rt.ctx.as_mut().ok_or("Inference context missing")?;
     if shared == rt.cached_tokens.len() {
         return Ok(shared);
     }
+    let whole = remembers(ctx.kv_cache_seq_pos_min(0), shared, rt.window);
     let cut = |ctx: &mut LlamaContext, at: usize| {
         matches!(
             ctx.clear_kv_cache_seq(Some(0), Some(at as u32), None),
@@ -638,7 +654,7 @@ fn rewind(rt: &mut CachedRuntime, shared: usize) -> Result<usize, String> {
     };
     let mut kept = 0;
     if shared > 0 {
-        if cut(ctx, shared) {
+        if whole && cut(ctx, shared) {
             kept = shared;
         } else {
             rt.rewinds = false;
@@ -710,13 +726,7 @@ fn feed(
     batch: &mut LlamaBatch,
     cancel: &AtomicBool,
 ) -> Result<bool, String> {
-    let shared = rt
-        .cached_tokens
-        .iter()
-        .zip(&tokens[..tokens.len().saturating_sub(1)])
-        .take_while(|(old, new)| old == new)
-        .count();
-    let kept = rewind(rt, shared)?;
+    let kept = rewind(rt, shared_start(rt, tokens))?;
     let pause = tokens.len().saturating_sub(MARK_GAP);
     let mut run = |rt: &mut CachedRuntime| {
         if !rt.rewinds && pause > rt.cached_tokens.len() {
@@ -865,7 +875,11 @@ impl InferenceEngine for LlamaEngine {
                 _ => prompt.push_str(opening),
             }
             let mut tokens = vocab.tokenize(prompt.as_bytes(), add_bos, true);
-            grow(rt, (tokens.len() + reserve) as u32)?;
+            let needed = (tokens.len() + reserve) as u32;
+            if needed.min(rt.ctx_limit) > rt.n_ctx {
+                rewind(rt, shared_start(rt, &tokens))?;
+                grow(rt, needed)?;
+            }
             let max_prompt = (rt.n_ctx as usize).saturating_sub(reserve);
             if tokens.len() <= max_prompt {
                 break (tokens, opened);
@@ -895,6 +909,7 @@ impl InferenceEngine for LlamaEngine {
                 tokens: 0,
                 tok_per_sec: 0.0,
                 truncated: false,
+                looped: false,
             });
         }
         let mut pos = tokens.len() as i32;
@@ -932,7 +947,13 @@ impl InferenceEngine for LlamaEngine {
         let mut emitted_any = false;
         let mut finished = false;
         let mut wanted = true;
-        let mut follow = Follow::new(&marks);
+        let strays = [&marks.open, &marks.close]
+            .into_iter()
+            .flat_map(|mark| vocab.tokenize(mark.as_bytes(), false, true))
+            .filter(|token| vocab.token_to_piece(*token, false, None).is_empty())
+            .map(|token| special_token_text(model, token))
+            .collect();
+        let mut follow = Follow::new(&marks, strays);
         if thought_opened && !opening.contains("</think>") {
             let mark = follow.begin_thinking();
             if opening.is_empty() {
@@ -943,6 +964,8 @@ impl InferenceEngine for LlamaEngine {
         let mut thought = 0usize;
         let mut thought_log = String::new();
         let mut stuck = false;
+        let mut answer = String::new();
+        let mut looped = false;
         let mut closing: VecDeque<LlamaToken> = VecDeque::new();
         let started = Instant::now();
 
@@ -986,7 +1009,7 @@ impl InferenceEngine for LlamaEngine {
                     thought_log.drain(..cut);
                 }
                 let spent = budget > 0 && thought == budget;
-                if spent || !stuck && thought % 32 == 0 && repeating(&thought_log) {
+                if spent || !stuck && thought % 32 == 0 && loops::wandering(&thought_log) {
                     stuck = true;
                     closing = leave.clone();
                 }
@@ -1004,9 +1027,13 @@ impl InferenceEngine for LlamaEngine {
                 emitted_any = true;
                 wanted &= on_chunk(text);
             }
+            if !follow.thinking() {
+                answer.push_str(text);
+                looped = generated % 32 == 0 && loops::stuck(&answer, self.page);
+            }
 
             generated += 1;
-            if !wanted {
+            if !wanted || looped {
                 finished = true;
                 break;
             }
@@ -1036,22 +1063,83 @@ impl InferenceEngine for LlamaEngine {
             tokens: generated,
             tok_per_sec: generated as f32 / elapsed,
             truncated: !finished,
+            looped,
         })
     }
 }
 
 #[cfg(test)]
-mod loop_tests {
-    use super::repeating;
+mod memory_tests {
+    use super::*;
+
+    const FAR: f32 = 6.0;
+
+    fn next(rt: &mut CachedRuntime, tokens: &[LlamaToken]) -> Vec<f32> {
+        let mut batch = LlamaBatch::new(N_BATCH, 1);
+        assert!(feed(rt, tokens, &mut batch, &AtomicBool::new(false)).unwrap());
+        let last = batch.n_tokens() - 1;
+        rt.ctx.as_ref().unwrap().get_logits_ith(last).to_vec()
+    }
+
+    fn best(scores: &[f32]) -> usize {
+        (0..scores.len()).max_by(|a, b| scores[*a].total_cmp(&scores[*b])).unwrap()
+    }
 
     #[test]
-    fn a_thought_that_repeats_itself_is_caught() {
-        let said =
-            "We will also need to handle the case when the user clicks reset: we'll set left=0.\n";
-        assert!(repeating(&said.repeat(30)));
-        let varied: String = (0..60)
-            .map(|n| format!("Step {n} does something different here.\n"))
-            .collect();
-        assert!(!repeating(&varied));
+    fn a_memory_with_a_missing_start_is_never_read_as_whole() {
+        assert!(remembers(0, 900, None));
+        assert!(!remembers(5, 900, None));
+        assert!(!remembers(-1, 900, None));
+        assert!(remembers(0, 900, Some(512)));
+        assert!(remembers(389, 900, Some(512)));
+        assert!(!remembers(390, 900, Some(512)));
+        assert!(!remembers(400, 40, Some(512)));
+    }
+
+    #[test]
+    #[ignore = "needs ORRYN_MODEL, the path of a model file"]
+    fn a_restored_conversation_reads_like_a_fresh_one() {
+        let path = PathBuf::from(std::env::var("ORRYN_MODEL").expect("ORRYN_MODEL"));
+        let mut slot = None;
+        let rt = ensure_runtime(&mut slot, &path).unwrap();
+        let model: &LlamaModel = unsafe { &*rt.model };
+        let words = |system: &str, ask: &str| {
+            let messages = [ChatMsg::User(ask.into())];
+            let (prompt, bos) = LlamaEngine::render_prompt(rt, model, &messages, &[], system, false);
+            model.vocab().tokenize(prompt.as_bytes(), bos, true)
+        };
+        let long = "Answer the person in plain words and keep every reply short and kind. ".repeat(120);
+        let first = words(&long, "Hi, how are you?");
+        let second = words("You are a helpful assistant.", "Good, tell me what you can do for me!");
+        let third = words(&long, "What are photo sizes?");
+        let say = |rt: &mut CachedRuntime, tokens: &[LlamaToken]| {
+            let mut tokens = tokens.to_vec();
+            let from = tokens.len();
+            let scores = next(rt, &tokens);
+            tokens.push(LlamaToken(best(&scores) as i32));
+            while tokens.len() < from + 40 && !model.vocab().is_eog(tokens[tokens.len() - 1]) {
+                let token = best(&next(rt, &tokens));
+                tokens.push(LlamaToken(token as i32));
+            }
+            let text: String = tokens[from..].iter().map(|t| special_token_text(model, *t)).collect();
+            (scores, text)
+        };
+        for restore in [false, true] {
+            for tokens in [&second, &third] {
+                reset(rt);
+                let (fresh, wanted) = say(rt, tokens);
+                reset(rt);
+                next(rt, &first);
+                if restore {
+                    let ctx = rt.ctx.as_mut().unwrap();
+                    let state = ctx.state_seq_get(0, LlamaStateSeqFlags::empty()).unwrap();
+                    ctx.clear_kv_cache();
+                    ctx.state_seq_set(&state, 0).unwrap();
+                }
+                let (kept, got) = say(rt, tokens);
+                let far = kept.iter().zip(&fresh).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+                assert!(far < FAR, "restored {restore}, off by {far}\nfresh {wanted:?}\nkept {got:?}");
+            }
+        }
     }
 }

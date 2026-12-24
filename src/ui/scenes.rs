@@ -60,6 +60,28 @@ pub const SCENES: &[Scene] = &[
         sample_facts(app);
         app.tab = Tab::Models;
     }),
+    ("models-new", |app| {
+        sample_facts(app);
+        app.tab = Tab::Models;
+    }),
+    ("models-light", |app| {
+        sample_model(app);
+        sample_facts(app);
+        app.tab = Tab::Models;
+        app.state.write().settings.dark_mode = false;
+    }),
+    ("models-saved", |app| {
+        sample_model(app);
+        app.library.saved_only = true;
+        app.tab = Tab::Models;
+    }),
+    ("models-nothing", |app| {
+        app.tab = Tab::Models;
+        app.search = rune::TextEdit::new("zzgemma");
+        app.search.focused = true;
+        app.library.type_search("zzgemma");
+        app.library.search = "zzgemma".into();
+    }),
     ("model-detail", |app| {
         sample_model(app);
         sample_facts(app);
@@ -115,6 +137,11 @@ pub const SCENES: &[Scene] = &[
         conversation(app);
         app.sheet = Some(Sheet::Palette);
     }),
+    ("palette-find", |app| {
+        conversation(app);
+        app.palette = rune::TextEdit::new("voice");
+        app.sheet = Some(Sheet::Palette);
+    }),
     ("menu", |app| {
         conversation(app);
         app.menu = Some((1, 120.0, 160.0));
@@ -130,6 +157,16 @@ pub const SCENES: &[Scene] = &[
     ("panel", |app| float(app, crate::voice::Stage::Listening)),
     ("panel-think", |app| float(app, crate::voice::Stage::Thinking)),
     ("panel-answer", |app| float(app, crate::voice::Stage::Speaking)),
+    ("panel-idle", |app| {
+        float(app, crate::voice::Stage::Listening);
+        app.voice.said.clear();
+        app.voice.part.clear();
+        app.voice.reply = None;
+    }),
+    ("panel-watch", |app| {
+        float(app, crate::voice::Stage::Speaking);
+        app.voice.screen = Some("Safari".into());
+    }),
     ("panel-light", |app| {
         float(app, crate::voice::Stage::Speaking);
         app.state.write().settings.dark_mode = false;

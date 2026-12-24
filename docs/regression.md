@@ -12,14 +12,18 @@ Run `scripts/regress.sh` before every release (add `--android` to build the phon
 | Pages | `src/regression/pages.rs` | A matrix of bad pages that must be caught and good pages that must pass, the starter pages passing their own checks, what every page document carries (safe areas, tweak and status hooks, policy), and the page runtime being valid JavaScript. |
 | Reading | `src/regression/reading.rs` | Long files keep their start and the part you asked about, headings and table rows are found, short files are given whole. |
 | Page messages | `src/ui/pages.rs` tests | Every message a page can send is understood, and broken or oversized ones are ignored. |
-| Thinking loops | `src/llm/llama.rs` tests | A repeating thought is caught. |
+| Loops | `src/llm/loops.rs`, `src/llm/llama.rs` tests | A reply or thought that goes round in circles is caught and cut. |
+| Conversation memory | `src/llm/llama.rs` tests | A memory with a missing start is never read as whole. With `ORRYN_MODEL=<model file> cargo test --lib -- --ignored a_restored_conversation`, a real model must answer the same from a restored conversation as from a fresh one. |
 | Model formats | `src/llm/template.rs`, `src/llm/thoughts.rs`, `src/llm/grammar.rs` tests | Thought marks and tool-call formats are learned from sample templates, marks never leak into an answer, and every tool gets a whole grammar in every format. |
-| Talking | `src/voice/*.rs` tests | A pause is not the end, only heard words are kept after an interruption, sentences that were said never change, quick commands in 20 languages, the language of the voice, Hindi or Urdu, when the screen may be read, and when live translation starts and stops. |
+| Talking | `src/voice/*.rs` tests | A pause is not the end, only heard words are kept after an interruption, sentences that were said never change, quick commands in 20 languages, a conversation keeps its language until the person clearly changes it, noise never becomes words, Hindi or Urdu, when the screen may be read, and when live translation starts and stops. |
+| The panel | `src/assistant.rs` tests | Silence turns the microphone off and leaves the panel open, a problem stays until it is read, the button stops listening, typing turns the microphone off, and follow-ups about a screen work in any language. |
+| Screens | `src/regression/screens.rs` | Every question about a screen still has what was on it, a changed screen is read again, stopping forgets it, and it is never saved. |
+| Finding models | `src/library.rs` tests | An older answer never replaces a newer search, typing narrows the list at once, and your own models are searched on the device. |
 | Routines | `src/routines.rs` tests | A timed routine runs once a day and never hours late, answers to its name, and understands the ways people write a time. |
 | Locked phone and translation | `src/regression/turns.rs` | From the lock screen the model gets no memories and no device tools. A translated sentence is sent alone, without tools or earlier messages. |
 | Opening prompt | `src/tools/regression.rs`, `src/regression/turns.rs` | It stays small, is the same for every question, and never says the opposite of what the tools do. |
 | Java | `scripts/regress.sh` | Every Java file compiles except the three that need the Rune library. This is the check that would have caught the 2.1.0 build failure. |
-| Screens and generated cards, real pixels | `scripts/regress.sh` | Renders Home, Routines, Activity, Voice, the desktop panel and every card scene, dark and light, narrow and wide, with the real app and fails on a crash or blank picture. |
+| Screens and generated cards, real pixels | `scripts/regress.sh` | Renders Home, Models, the search, Routines, Activity, Voice, the desktop panel and every card scene, dark and light, narrow and wide, with the real app and fails on a crash or blank picture. |
 | Both builds | `scripts/regress.sh` | Desktop and Android Rust builds. |
 
 ## The rule

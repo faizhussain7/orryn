@@ -1,7 +1,7 @@
 use rune::{El, TextEdit, Tx, col, icon, row};
-use rune_kit::{Kit, Switch, TextArea, TextInput};
+use rune_kit::{Kit, Switch, TextArea};
 
-use super::super::theme::{Kind, Pal, button, field, icon_button, label, pill};
+use super::super::theme::{Kind, Pal, button, entry, field, icon_button, label, pill};
 use super::super::{App, MOBILE, icons};
 use super::rows::{card, group};
 use crate::routines::{EVERY_DAY, Routine, clock, minutes};
@@ -130,8 +130,8 @@ fn form(pal: &Pal, kit: &Kit, draft: &Draft) -> El {
             "Name. Say it to start the routine",
             field(
                 pal,
-                TextInput::new(&draft.name)
-                    .placeholder("Good morning")
+                &draft.name,
+                entry(&draft.name, "Good morning")
                     .on_edit(|app: &mut App| &mut edit(app).name)
                     .build(kit)
                     .key("routine-name"),
@@ -142,6 +142,7 @@ fn form(pal: &Pal, kit: &Kit, draft: &Draft) -> El {
             "What Orryn does",
             field(
                 pal,
+                &draft.ask,
                 TextArea::new(&draft.ask)
                     .placeholder("What is on my calendar today?")
                     .on_edit(|app: &mut App| &mut edit(app).ask)
@@ -149,14 +150,15 @@ fn form(pal: &Pal, kit: &Kit, draft: &Draft) -> El {
                     .key("routine-ask"),
             )
             .w_full()
+            .px(16.0)
             .min_h(84.0),
         ))
         .child(named(
             "Time, if it should also start by itself",
             field(
                 pal,
-                TextInput::new(&draft.time)
-                    .placeholder("7:30")
+                &draft.time,
+                entry(&draft.time, "7:30")
                     .on_edit(|app: &mut App| &mut edit(app).time)
                     .on_submit(|app: &mut App, tx| save(app, tx))
                     .build(kit)

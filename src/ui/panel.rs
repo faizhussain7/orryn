@@ -6,10 +6,10 @@ use rune::{
     OverlayInput, OverlayLevel, OverlayOptions, OverlaySpec, ScreenEdge, ScrollSpec, ShaderSpec,
     TextEdit, Transition, Tx, col, el, icon, row,
 };
-use rune_kit::{Kit, Markdown, TextInput};
+use rune_kit::{Kit, Markdown};
 
 use super::motion::{self, arrive};
-use super::theme::{Kind, Pal, button, icon_button, label, strong};
+use super::theme::{Kind, Pal, TALL, button, entry, field, icon_button, label, strong};
 use super::{App, SUMMON, icons, logo};
 use crate::agent::Answer;
 use crate::assistant::{Ask, Look};
@@ -23,6 +23,7 @@ const WIDTH: f32 = 440.0;
 const ROOM: f32 = 28.0;
 const SIZE: (f32, f32) = (WIDTH + ROOM * 2.0, 620.0);
 const TOP: f32 = if cfg!(target_os = "macos") { 18.0 } else { 0.0 };
+const ASK: &str = "Ask Orryn";
 const FADE: Duration = Duration::from_millis(160);
 
 const WAVE: &str = r#"
@@ -32,20 +33,25 @@ fn fs_main(in: RuneShaderIn) -> @location(0) vec4<f32> {
     let mode = rune_param(4u);
     let size = u_rune.size;
     let p = in.uv * size;
-    let count = 9.0;
+    let count = max(floor(size.x / 14.0) * 2.0 + 1.0, 3.0);
     let step = size.x / count;
     let index = min(floor(p.x / step), count - 1.0);
-    let middle = abs(index - (count - 1.0) * 0.5);
-    let level = rune_param(5u + u32(middle * 2.0));
-    var tall = 0.12;
+    let middle = (count - 1.0) * 0.5;
+    let away_from_middle = abs(index - middle) / middle;
+    let place = away_from_middle * 11.0;
+    let low = u32(floor(place));
+    let high = min(low + 1u, 11u);
+    let level = mix(rune_param(5u + low), rune_param(5u + high), place - floor(place));
+    var tall = 0.1;
     var light = 0.5;
-    if (mode > 0.5 && mode < 1.5) {
-        tall = 0.14 + level * 0.86 * (1.0 - middle * 0.11);
-        light = 0.95;
-    } else if (mode > 1.5 && mode < 2.5) {
-        let beat = 0.5 + 0.5 * sin(u_rune.time * 5.2 - index * 0.72);
-        tall = 0.14 + beat * 0.34;
-        light = 0.45 + beat * 0.5;
+    if (mode < 1.5) {
+        let calm = 1.0 - away_from_middle * 0.65;
+        tall = 0.1 + level * 0.9 * calm;
+        light = 0.4 + 0.6 * calm;
+    } else {
+        let beat = 0.5 + 0.5 * sin(u_rune.time * 5.2 - index * 0.42);
+        tall = 0.1 + beat * 0.3;
+        light = 0.35 + beat * 0.5;
     }
     let half_width = 1.35;
     let half_tall = max(size.y * tall * 0.5, half_width);
@@ -112,7 +118,7 @@ fn write(panel: &mut Panel, tx: &mut Tx) {
             handle.release_keys();
         }
     }
-    tell(move |app, _| app.voice.typing = typing);
+    tell(move |app, tx| app.voice_write(typing, tx));
 }
 
 pub fn show(app: &App) {
@@ -193,35 +199,79 @@ fn view(panel: &Panel, _: &mut Cx<Panel>) -> El {
         .h_full()
         .items_center()
         .pt(ROOM)
-        .child(card(&panel.look, &panel.levels, &panel.timers, &panel.field, panel.typing, &pal, &kit, false))
+        .child(card(panel, &pal, &kit, false))
 }
 
 fn wave(pal: &Pal, levels: &Levels, stage: Stage, still: bool) -> El {
-    let mode = match stage {
-        Stage::Listening | Stage::Speaking => 1.0,
-        Stage::Thinking => 2.0,
-        Stage::Idle | Stage::Waiting => 0.0,
-    };
+    let thinking = stage == Stage::Thinking;
     let mut shader = ElementShader::new(ShaderSpec::new(WAVE))
-        .uniform_color(if stage == Stage::Idle { pal.muted } else { pal.accent })
-        .uniform_f32(mode);
+        .uniform_color(pal.accent)
+        .uniform_f32(if thinking { 2.0 } else { 1.0 });
     for bands in &levels.bands {
         shader = shader.live_vec4(bands);
     }
-    if stage == Stage::Thinking && !still {
+    if thinking && !still {
         shader = shader.with_clock();
     }
-    el().key("panel-wave").size(54.0, 26.0).shrink().fill(pal.card).shader(shader)
+    el().key("panel-wave").h(28.0).grow(1.0).min_w(0.0).fill(pal.raised).shader(shader)
 }
 
 fn round(pal: &Pal, key: &'static str, glyph: &'static rune::Icon, name: &str) -> El {
     icon_button(pal, key, glyph, name).size(36.0, 36.0).radius(18.0).hit()
 }
 
-fn head(look: &Look, levels: &Levels, pal: &Pal, still: bool) -> El {
-    let (name, glyph) = match look.stage {
-        Stage::Idle => ("Start listening", &icons::MIC),
-        Stage::Listening => ("Done speaking", &icons::CHECK),
+fn head(look: &Look, pal: &Pal, still: bool) -> El {
+    row()
+        .key("panel-head")
+        .w_full()
+        .h(52.0)
+        .shrink()
+        .pl(18.0)
+        .pr(10.0)
+        .gap(10.0)
+        .center_y()
+        .window_drag()
+        .child(logo::mark(pal, "panel-mark", 20.0, look.stage == Stage::Thinking && !still))
+        .child(
+            label(look.title.clone(), 13.5, pal.secondary)
+                .key(format!("panel-{}", look.title))
+                .transition(Transition::opacity())
+                .truncate()
+                .grow(1.0)
+                .min_w(0.0),
+        )
+        .child(round(pal, "panel-open", &icons::OPEN, "Open in Orryn").on_press(|_: &mut Panel| {
+            tell(|app, tx| app.leave_panel(tx));
+            if let Some(summon) = SUMMON.get() {
+                summon();
+            }
+        }))
+        .child(round(pal, "panel-close", &icons::CLOSE, "Close").on_press(|_: &mut Panel| leave()))
+}
+
+impl Panel {
+    fn sends(&self) -> bool {
+        self.typing && !self.field.text.trim().is_empty()
+    }
+
+    fn press(&mut self, tx: &mut Tx) {
+        if self.sends() {
+            return send(self, tx);
+        }
+        if self.typing {
+            write(self, tx);
+        }
+        tell(|app, tx| app.voice_press(tx));
+    }
+}
+
+fn dock(panel: &Panel, pal: &Pal, kit: &Kit, still: bool) -> El {
+    let stage = panel.look.stage;
+    let (name, glyph) = match stage {
+        _ if panel.sends() => ("Send", &icons::SEND),
+        _ if panel.typing => ("Talk", &icons::MIC),
+        Stage::Idle => ("Talk", &icons::MIC),
+        Stage::Listening => ("Stop listening", &icons::STOP_FULL),
         _ => ("Stop", &icons::STOP_FULL),
     };
     let main = row()
@@ -231,51 +281,121 @@ fn head(look: &Look, levels: &Levels, pal: &Pal, still: bool) -> El {
         .help(name)
         .focusable(true)
         .hit()
-        .size(36.0, 36.0)
-        .radius(18.0)
+        .size(TALL, TALL)
+        .radius(TALL / 2.0)
         .center()
         .shrink()
         .fill(pal.accent)
-        .press_scale(0.93)
-        .on_press(|_: &mut Panel| tell(|app, tx| app.voice_press(tx)))
-        .child(
-            icon(glyph, 16.0)
-                .key(glyph.name)
-                .transition(motion::swap())
-                .color(pal.accent_fg),
-        );
+        .press_scale(0.94)
+        .on_press(Panel::press)
+        .child(icon(glyph, 20.0).key(glyph.name).transition(motion::swap()).color(pal.accent_fg));
+    let input = if panel.typing {
+        field(
+            pal,
+            &panel.field,
+            entry(&panel.field, ASK)
+                .on_edit(|panel: &mut Panel| &mut panel.field)
+                .on_submit(send)
+                .build(kit)
+                .key("panel-field"),
+        )
+        .radius(TALL / 2.0)
+        .fill(pal.raised)
+    } else {
+        let sound = matches!(stage, Stage::Listening | Stage::Thinking | Stage::Speaking);
+        row()
+            .key("panel-type")
+            .role("button")
+            .label("Type to Orryn")
+            .help("Type instead")
+            .focusable(true)
+            .h(TALL)
+            .px(18.0)
+            .radius(TALL / 2.0)
+            .center_y()
+            .fill(pal.raised)
+            .on_press(write)
+            .child(if sound {
+                wave(pal, &panel.levels, stage, still)
+            } else {
+                label(ASK, 15.0, pal.muted)
+            })
+    };
     row()
-        .key("panel-head")
+        .key("panel-dock")
         .w_full()
-        .h(60.0)
+        .px(12.0)
+        .pt(4.0)
+        .pb(12.0)
+        .gap(8.0)
         .shrink()
-        .pl(18.0)
-        .pr(12.0)
-        .gap(12.0)
         .center_y()
-        .window_drag()
-        .child(logo::mark(pal, "panel-mark", 24.0, look.stage == Stage::Thinking && !still))
-        .child(
-            strong(look.title.clone(), 14.5, pal.text)
-                .key(format!("panel-{}", look.title))
-                .transition(Transition::opacity())
-                .truncate()
-                .grow(1.0)
-                .min_w(0.0),
-        )
-        .child(wave(pal, levels, look.stage, still))
-        .child(
-            row()
-                .gap(4.0)
-                .center_y()
-                .shrink()
-                .child(round(pal, "panel-type", &icons::KEYBOARD, "Type instead").on_press(write))
-                .child(main)
-                .child(
-                    round(pal, "panel-close", &icons::CLOSE, "Close")
-                        .on_press(|_: &mut Panel| leave()),
-                ),
-        )
+        .child(input.hit().grow(1.0).min_w(0.0))
+        .child(main)
+}
+
+fn token(pal: &Pal, key: &'static str, glyph: &'static rune::Icon, title: &str, name: &str, on: bool) -> El {
+    let ink = if on { pal.accent } else { pal.secondary };
+    row()
+        .key(key)
+        .role("button")
+        .label(name.to_string())
+        .help(name)
+        .focusable(true)
+        .hit()
+        .h(36.0)
+        .px(12.0)
+        .gap(7.0)
+        .radius(18.0)
+        .center_y()
+        .shrink()
+        .fill(if on { pal.accent_soft } else { pal.raised })
+        .hover(pal.border)
+        .press_scale(0.96)
+        .child(icon(glyph, 15.0).color(ink))
+        .child(label(title.to_string(), 13.0, if on { pal.text } else { pal.secondary }).max_w(150.0).truncate())
+        .children(on.then(|| icon(&icons::CLOSE, 12.0).color(pal.muted)))
+}
+
+fn actions(look: &Look, pal: &Pal) -> El {
+    let mut line = row().key("panel-actions").w_full().gap(8.0).flex_wrap().center_y();
+    if look.fills {
+        let written = look.answer.clone();
+        line = line.child(button(pal, "panel-insert", "Insert", Kind::Primary).hit().on_press(
+            move |_: &mut Panel| {
+                let written = written.clone();
+                tell(move |app, tx| app.voice_insert(written, tx));
+            },
+        ));
+    }
+    if !look.pair.is_empty() {
+        line = line.child(
+            token(pal, "panel-pair", &icons::TRANSLATE, &look.pair, "Stop translating", true)
+                .on_press(|_: &mut Panel| tell(|app, tx| app.voice_translate(None, tx))),
+        );
+    }
+    let watching = !look.screen.is_empty();
+    let (title, name) = if watching {
+        (look.screen.as_str(), "Stop looking at this app")
+    } else {
+        ("This screen", "Ask about this screen")
+    };
+    line = line.child(token(pal, "panel-screen", &icons::SCREEN, title, name, watching).on_press(
+        move |_: &mut Panel| {
+            tell(move |app, tx| match watching {
+                true => app.voice_look_away(tx),
+                false => app.voice_see(crate::screen::ASK, tx),
+            })
+        },
+    ));
+    if !look.answer.is_empty() && look.stage != Stage::Thinking {
+        let copied = look.answer.clone();
+        line = line.child(
+            token(pal, "panel-copy", &icons::COPY, "Copy", "Copy the answer", false)
+                .on_press(move |_: &mut Panel, tx: &mut Tx| tx.copy(copied.clone())),
+        );
+    }
+    line
 }
 
 fn decide(pal: &Pal, ask: &Ask) -> El {
@@ -311,48 +431,53 @@ fn decide(pal: &Pal, ask: &Ask) -> El {
     )
 }
 
-pub fn card(
-    look: &Look,
-    levels: &Levels,
-    timers: &[Timer],
-    field: &TextEdit,
-    typing: bool,
-    pal: &Pal,
-    kit: &Kit,
-    still: bool,
-) -> El {
-    let mut whole = col()
-        .key("panel")
-        .role("dialog")
-        .label("Orryn")
-        .hit()
-        .w(WIDTH)
-        .shrink()
-        .radius(30.0)
-        .fill(pal.card)
-        .border(1.0, pal.border_strong.alpha(0.7))
-        .shadow(10.0, 26.0, pal.shade())
-        .motion(motion::MOVE)
-        .child(head(look, levels, pal, still));
-    let mut body = col().key("panel-body").w_full().px(18.0).pb(16.0).gap(10.0).shrink();
-    let mut some = false;
-    if !look.pair.is_empty() {
-        some = true;
-        let off = super::home::close_pair(pal)
-            .hit()
-            .on_press(|_: &mut Panel| tell(|app, tx| app.voice_translate(None, tx)));
-        body = body.child(row().w_full().child(super::home::pair(pal, &look.pair, off)));
-    }
+fn countdown(pal: &Pal, timer: &Timer) -> El {
+    let id = timer.id.clone();
+    row()
+        .key(format!("panel-{id}"))
+        .w_full()
+        .h(48.0)
+        .pl(14.0)
+        .pr(6.0)
+        .gap(10.0)
+        .radius(16.0)
+        .center_y()
+        .fill(pal.raised)
+        .transition(arrive())
+        .child(icon(&icons::BELL, 16.0).color(pal.accent))
+        .child(label(timer.name.clone(), 13.5, pal.secondary).truncate().grow(1.0).min_w(0.0))
+        .child(strong(clock(timer.left(now())), 16.0, pal.text).shrink())
+        .child(round(pal, "panel-timer-off", &icons::CLOSE, "Cancel this timer").on_press(
+            move |_: &mut Panel| {
+                let id = id.clone();
+                tell(move |app, _| app.timers.cancel(&id));
+            },
+        ))
+}
+
+pub fn still(app: &App, pal: &Pal, kit: &Kit) -> El {
+    let panel = Panel {
+        look: app.sight().look(),
+        dark: app.dark(),
+        levels: app.voice.levels.clone(),
+        timers: app.spoken_timers(),
+        field: app.composer.clone(),
+        typing: app.voice.typing,
+    };
+    card(&panel, pal, kit, true)
+}
+
+fn card(panel: &Panel, pal: &Pal, kit: &Kit, still: bool) -> El {
+    let look = &panel.look;
+    let mut body = col().key("panel-body").w_full().px(18.0).pt(2.0).pb(12.0).gap(12.0).shrink();
     if !look.said.is_empty() {
-        some = true;
-        body = body.child(label(look.said.clone(), 13.5, pal.muted).w_full().wrap().max_lines(3));
+        let (size, ink, lines) = if look.answer.is_empty() { (19.0, pal.text, 5) } else { (13.5, pal.muted, 2) };
+        body = body.child(label(look.said.clone(), size, ink).w_full().wrap().max_lines(lines));
     }
     if !look.problem.is_empty() {
-        some = true;
         body = body.child(label(look.problem.clone(), 13.5, pal.danger).w_full().wrap());
     }
     if !look.answer.is_empty() {
-        some = true;
         body = body.child(
             col()
                 .key("panel-answer")
@@ -369,94 +494,36 @@ pub fn card(
             );
         }
     } else if !look.doing.is_empty() {
-        some = true;
         body = body.child(label(look.doing.clone(), 13.5, pal.secondary).w_full().wrap().max_lines(2));
     }
+    if !look.offer.is_empty() {
+        let get = look.offers.then(|| {
+            button(pal, "panel-pack", "Download", Kind::Secondary)
+                .hit()
+                .on_press(|_: &mut Panel| tell(|app, tx| app.voice_languages(tx)))
+        });
+        body = body.child(super::voice::offer(pal, &look.offer, get));
+    }
     if let Some(ask) = &look.ask {
-        some = true;
         body = body.child(decide(pal, ask));
     }
-    for timer in timers {
-        some = true;
-        let id = timer.id.clone();
-        body = body.child(
-            row()
-                .key(format!("panel-{id}"))
-                .w_full()
-                .h(48.0)
-                .pl(14.0)
-                .pr(6.0)
-                .gap(10.0)
-                .radius(16.0)
-                .center_y()
-                .fill(pal.raised)
-                .transition(arrive())
-                .child(icon(&icons::BELL, 16.0).color(pal.accent))
-                .child(label(timer.name.clone(), 13.5, pal.secondary).truncate().grow(1.0).min_w(0.0))
-                .child(strong(clock(timer.left(now())), 16.0, pal.text).shrink())
-                .child(round(pal, "panel-timer-off", &icons::CLOSE, "Cancel this timer").on_press(
-                    move |_: &mut Panel| {
-                        let id = id.clone();
-                        tell(move |app, _| app.timers.cancel(&id));
-                    },
-                )),
-        );
+    body = body.children(panel.timers.iter().map(|timer| countdown(pal, timer)));
+    if look.ask.is_none() {
+        body = body.child(actions(look, pal));
     }
-    if typing {
-        some = true;
-        body = body.child(
-            super::theme::field(
-                pal,
-                TextInput::new(field)
-                    .placeholder("Ask anything")
-                    .on_edit(|panel: &mut Panel| &mut panel.field)
-                    .on_submit(send)
-                    .build(kit)
-                    .key("panel-field"),
-            )
-            .hit()
-            .w_full()
-            .h(40.0)
-            .radius(20.0)
-            .fill(pal.raised),
-        );
-    }
-    if look.empty() && look.stage == Stage::Listening && !typing && timers.is_empty() {
-        some = true;
-        body = body.child(
-            row().w_full().child(button(pal, "panel-screen", "What is on this screen?", Kind::Secondary).hit().on_press(
-                |_: &mut Panel| tell(|app, tx| app.voice_see("What is on this screen? Sum it up.", tx)),
-            )),
-        );
-    }
-    if !look.answer.is_empty() && !typing {
-        let copied = look.answer.clone();
-        let written = look.answer.clone();
-        body = body.child(
-            row()
-                .w_full()
-                .gap(8.0)
-                .children(look.fills.then(|| {
-                    button(pal, "panel-insert", "Insert", Kind::Primary).hit().on_press(move |_: &mut Panel| {
-                        let written = written.clone();
-                        tell(move |app, tx| app.voice_insert(written, tx));
-                    })
-                }))
-                .child(button(pal, "panel-open", "Open in Orryn", Kind::Secondary).hit().on_press(
-                    |_: &mut Panel| {
-                        tell(|app, tx| app.leave_panel(tx));
-                        if let Some(summon) = SUMMON.get() {
-                            summon();
-                        }
-                    },
-                ))
-                .child(button(pal, "panel-copy", "Copy", Kind::Ghost).hit().on_press(
-                    move |_: &mut Panel, tx: &mut Tx| tx.copy(copied.clone()),
-                )),
-        );
-    }
-    if some {
-        whole = whole.child(body);
-    }
-    whole
+    col()
+        .key("panel")
+        .role("dialog")
+        .label("Orryn")
+        .hit()
+        .w(WIDTH)
+        .shrink()
+        .radius(30.0)
+        .fill(pal.card)
+        .border(1.0, pal.border_strong.alpha(0.7))
+        .shadow(10.0, 26.0, pal.shade())
+        .motion(motion::MOVE)
+        .child(head(look, pal, still))
+        .child(body)
+        .child(dock(panel, pal, kit, still))
 }

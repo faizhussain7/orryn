@@ -26,6 +26,9 @@ enum Order {
     Typing(bool),
     Type(String),
     See,
+    LookAway,
+    Unpair,
+    Languages,
     Insert,
     Answer(u64, bool),
     App,
@@ -127,12 +130,15 @@ fn run(orders: &Receiver<Order>, again: &Sender<Order>) {
             Order::Leave => desk.leave(),
             Order::Press => desk.press(),
             Order::Mute => desk.mute(),
-            Order::Typing(on) => desk.voice.typing = on,
+            Order::Typing(on) => desk.write(on),
+            Order::LookAway => desk.look_away(),
+            Order::Unpair => desk.translate(None),
+            Order::Languages => desk.voice.pack.get(desk.wake.clone()),
             Order::Type(text) => {
                 desk.voice.typing = false;
                 desk.typed(&text);
             }
-            Order::See => desk.see("What is on this screen? Give me the main points."),
+            Order::See => desk.see(crate::screen::ASK),
             Order::Insert => {
                 let answer = desk.sight().look().answer;
                 let text = crate::background::readable(&answer);
@@ -212,6 +218,9 @@ pub extern "system" fn Java_com_mfhapps_orryn_OrrynAssist_nativeDo(mut env: JNIE
         "typing" => Order::Typing(true),
         "typed" => Order::Typing(false),
         "see" => Order::See,
+        "unsee" => Order::LookAway,
+        "unpair" => Order::Unpair,
+        "languages" => Order::Languages,
         "insert" => Order::Insert,
         "app" => Order::App,
         _ => return,
@@ -280,7 +289,7 @@ fn write(id: u64, only: Vec<String>, orders: &Receiver<Dictation>, again: Sender
     if voice.files.now() != Setup::Ready {
         return assist::dictated(id, "missing", "");
     }
-    voice.choose(&only);
+    voice.choose(&only, false);
     voice.listen(Mode::Talk, &wake);
     assist::dictated(id, "ready", "");
     let mut last = String::new();

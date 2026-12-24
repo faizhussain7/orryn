@@ -4,13 +4,13 @@ use std::time::Instant;
 use rune::{El, ScrollSpec, Transition, Tx, col, el, icon, row};
 use rune_kit::{
     Kit, Markdown, MenuItem, ProgressCircle, Skeleton, Spinner, SwipeAction, SwipeRow, TextArea,
-    TextInput, context_menu,
+    context_menu,
 };
 
 use super::logo::mark;
 use super::motion::{arrive, chevron, step as step_in, swap, unfold};
 use super::surface;
-use super::theme::{Kind, Pal, button, display, icon_button, label, panel, pill};
+use super::theme::{Kind, Pal, button, display, find, finder, icon_button, label, panel, pill};
 use super::{App, COLUMN, Layout, Sheet, Tab, cards, downloaded, icons};
 use crate::access::Access;
 use crate::agent::{AgentStep, Answer, StepKind, StepStatus};
@@ -1175,11 +1175,13 @@ pub fn history(app: &App, pal: &Pal, kit: &Kit) -> El {
     }
     if state.sessions.len() > 5 {
         list = list.child(
-            TextInput::new(&app.history_search)
-                .placeholder("Search chats")
-                .on_edit(|app: &mut App| &mut app.history_search)
-                .build(kit)
-                .w_full(),
+            find(
+                pal,
+                &app.history_search,
+                finder(&app.history_search, "Find a chat")
+                    .on_edit(|app: &mut App| &mut app.history_search)
+                    .build(kit),
+            ),
         );
     }
     let needle = app.history_search.text.trim().to_lowercase();

@@ -1,9 +1,11 @@
 use rune::{El, ScrollSpec, Tx, col, el, icon, row};
-use rune_kit::{Kit, Markdown, Skeleton, Spinner, TextInput};
+use rune_kit::{Kit, Markdown, Skeleton, Spinner};
 
+use super::voice::words;
 use super::theme::{
-    Kind, Pal, button, chip, display, divider, icon_button, label, panel, pill, section_title,
-    strong, field};
+    Kind, Pal, button, chip, display, divider, find, finder, icon_button, label, panel, pill,
+    section_title, strong,
+};
 use super::{App, COLUMN, Layout, Sheet, icons};
 use crate::device::human_bytes;
 use crate::models::{
@@ -93,27 +95,23 @@ fn actions(app: &App, pal: &Pal, model: &ModelInfo, width: f32, key: &str) -> El
     let cancel = model.id.clone();
     match status_of(app, model) {
         ModelStatus::Downloading => {
-            let (percent, detail) = app.state.read().downloads.get(&model.id).map_or_else(
-                || (0, "Starting…".to_string()),
+            let (percent, amount, pace) = app.state.read().downloads.get(&model.id).map_or_else(
+                || (0, "Starting…".to_string(), String::new()),
                 |p| {
-                    if p.waiting {
-                        return (p.percent(), "Waiting for connection".to_string());
-                    }
-                    let total = if p.total > 0 {
-                        format!(" of {}", human_bytes(p.total))
+                    let percent = p.percent();
+                    let amount = if p.total > 0 {
+                        format!("{percent}% of {}", human_bytes(p.total))
                     } else {
-                        String::new()
+                        human_bytes(p.downloaded)
                     };
-                    (
-                        p.percent(),
-                        format!(
-                            "{}{total} · {}/s{} · {} connections",
-                            human_bytes(p.downloaded),
-                            human_bytes(p.speed_bps),
-                            time_left(p),
-                            p.connections
-                        ),
-                    )
+                    let pace = if p.waiting {
+                        "Waiting for connection".to_string()
+                    } else if p.speed_bps == 0 {
+                        "Starting…".to_string()
+                    } else {
+                        format!("{}/s{}", human_bytes(p.speed_bps), time_left(p))
+                    };
+                    (percent, amount, pace)
                 },
             );
             col()
@@ -133,10 +131,12 @@ fn actions(app: &App, pal: &Pal, model: &ModelInfo, width: f32, key: &str) -> El
                         .gap(8.0)
                         .center_y()
                         .child(
-                            label(format!("{percent}% · {detail}"), 11.5, pal.secondary)
+                            col()
                                 .grow(1.0)
                                 .min_w(0.0)
-                                .truncate(),
+                                .gap(2.0)
+                                .child(label(amount, 13.0, pal.secondary).w_full().truncate())
+                                .children((!pace.is_empty()).then(|| label(pace, 12.0, pal.muted).w_full().truncate())),
                         )
                         .child(
                             button(pal, format!("{key}-pause"), "Pause", Kind::Secondary).on_press(
@@ -301,33 +301,21 @@ fn card(app: &App, pal: &Pal, model: &ModelInfo, width: f32) -> El {
 
     let mut credit = vec![maker_of(app, &model.repo)];
     credit.extend(facts.and_then(|f| f.license.as_deref()).map(license_name));
+    let downloads = facts.map_or(model.downloads, |f| f.downloads);
+    if downloads > 0 && width > 480.0 {
+        credit.push(format!("{} downloads", compact_count(downloads)));
+    }
 
-    let mut specs = vec![model.size_label.clone(), model.quant.clone()];
+    let mut specs = vec![model.size_label.clone()];
     specs.extend(facts.and_then(|f| f.context_length).map(context_name));
     if facts.and_then(|f| f.tool_calling) == Some(true) {
-        specs.push("tools".into());
+        specs.push("Tools".into());
     }
-    let mut popularity = Vec::new();
-    let downloads = facts.map_or(model.downloads, |f| f.downloads);
-    if downloads > 0 {
-        popularity.push(format!("{} downloads", compact_count(downloads)));
-    }
-    let likes = facts.map_or(model.likes, |f| f.likes);
-    if likes > 0 {
-        popularity.push(format!("{} likes", compact_count(likes)));
-    }
-    let mut chips = row().grow(1.0).min_w(0.0).gap(6.0).flex_wrap();
-    for spec in specs.into_iter().filter(|s| !s.is_empty()) {
-        chips = chips.child(chip(spec, pal.secondary, pal.raised).shrink());
-    }
-
-    if let Some(good) = app.state.read().settings.tool_ratings.get(&model.id).copied() {
-        let color = if good { pal.success } else { pal.secondary };
-        chips = chips.child(chip(crate::tools::rating::label(good), color, pal.raised).shrink());
-    }
+    specs.extend(app.state.read().settings.tool_ratings.get(&model.id).map(|good| crate::tools::rating::label(*good).into()));
+    specs.retain(|spec| !spec.is_empty());
 
     let status = status_of(app, model);
-    let mut head = row()
+    let head = row()
         .key(format!("{key}-open"))
         .role("button")
         .label(format!("Details for {}", model.name))
@@ -343,189 +331,274 @@ fn card(app: &App, pal: &Pal, model: &ModelInfo, width: f32) -> El {
             app.sheet = Some(Sheet::Model(Box::new(inspect.clone())));
             tx.request_poll();
         })
-        .child(maker_logo(app, pal, &model.repo, 42.0))
+        .child(maker_logo(app, pal, &model.repo, 44.0))
         .child(
             col()
                 .grow(1.0)
                 .min_w(0.0)
                 .gap(3.0)
                 .child(
-                    strong(
-                        model.name.split(" · ").next().unwrap_or(&model.name),
-                        15.0,
-                        pal.text,
-                    )
-                    .w_full()
-                    .truncate(),
-                )
-                .child(
-                    label(credit.join(" · "), 12.0, pal.muted)
+                    strong(model.name.split(" · ").next().unwrap_or(&model.name), 15.0, pal.text)
                         .w_full()
                         .truncate(),
-                ),
-        );
-    if status != ModelStatus::Downloaded {
-        head = head.child(state_chip(app, pal, model));
-    }
+                )
+                .child(label(credit.join(" · "), 12.5, pal.muted).w_full().truncate()),
+        )
+        .children((status != ModelStatus::Downloaded).then(|| state_chip(app, pal, model)));
 
-    let action = actions(app, pal, model, width - 36.0, &key);
-    let card = panel(pal).key(key.clone()).shrink().gap(12.0).child(head);
+    let action = actions(app, pal, model, width - 34.0, &key);
     let foot = if status == ModelStatus::Downloading {
         action
-    } else if popularity.is_empty() {
-        return card.child(
-            row()
-                .w_full()
-                .gap(10.0)
-                .center_y()
-                .child(chips)
-                .child(action.shrink()),
-        );
     } else {
         row()
             .w_full()
-            .gap(10.0)
+            .gap(12.0)
             .center_y()
-            .child(
-                label(popularity.join(" · "), 11.5, pal.muted)
-                    .grow(1.0)
-                    .min_w(0.0)
-                    .truncate(),
-            )
+            .child(label(specs.join(" · "), 13.0, pal.secondary).grow(1.0).min_w(0.0).wrap())
             .child(action.shrink())
     };
-
-    card.child(row().w_full().child(chips)).child(foot)
+    panel(pal).key(key.clone()).shrink().gap(12.0).child(head).child(foot)
 }
 
-fn device_hero(pal: &Pal, device: &crate::device::DeviceProfile) -> El {
-    let stat = |value: String, name: &str| {
-        col()
-            .grow(1.0)
-            .min_w(0.0)
-            .gap(2.0)
-            .child(strong(value, 19.0, pal.text).truncate())
-            .child(label(name, 11.0, pal.muted))
-    };
-    panel(pal)
-        .shrink()
-        .child(label(device.model.clone(), 12.0, pal.secondary))
-        .child(
-            row()
-                .w_full()
-                .gap(10.0)
-                .child(stat(format!("{} GB", device.ram_tier_gb), "memory"))
-                .child(stat(human_bytes(device.free_disk_bytes), "free space"))
-                .child(stat(human_bytes(device.max_model_bytes), "largest model")),
-        )
+fn capacity(pal: &Pal, device: &crate::device::DeviceProfile) -> El {
+    let here = if super::MOBILE { "phone" } else { "computer" };
+    let line = format!(
+        "This {here} has {} GB of memory and runs models up to about {}. {} of storage is free.",
+        device.ram_tier_gb,
+        human_bytes(device.max_model_bytes),
+        human_bytes(device.free_disk_bytes),
+    );
+    label(line, 13.0, pal.muted).w_full().wrap().px(4.0)
 }
 
 fn search(app: &mut App, tx: &mut Tx) {
-    app.library.search = app.search.text.trim().to_string();
-    app.library.saved_only = false;
     tx.blur();
     let wake = app.wake();
-    app.library.refresh(&app.state, wake);
+    app.library.search_typed(true, &app.state, wake);
+}
+
+impl App {
+    pub fn find_model(&mut self, words: &str, tx: &mut Tx) {
+        self.go(super::Tab::Models, tx);
+        self.library.saved_only = false;
+        self.search = rune::TextEdit::new(words);
+        self.library.type_search(words);
+        search(self, tx);
+    }
+
+    fn forget_search(&mut self, tx: &mut Tx) {
+        self.search.clear();
+        self.library.type_search("");
+        search(self, tx);
+    }
+}
+
+fn show_all(app: &mut App) {
+    app.library.series = ModelSeries::All;
+    app.library.category = ModelCategory::All;
+    let mut state = app.state.write();
+    state.settings.set_filter(CatalogFilter::All);
+    state.save_settings();
 }
 
 fn reset_filters(app: &mut App) {
-    app.library.series = ModelSeries::All;
-    app.library.category = ModelCategory::All;
+    show_all(app);
     let mut state = app.state.write();
     state.settings.set_filter(CatalogFilter::Compatible);
     state.save_settings();
 }
 
+fn first_pick<'a>(app: &App, models: &'a [ModelInfo]) -> Option<&'a ModelInfo> {
+    const POPULAR: usize = 24;
+    let talks = |model: &ModelInfo| ModelCategory::Instruct.matches(&model.category) || ModelCategory::Chat.matches(&model.category);
+    let mut known: Vec<&ModelInfo> =
+        models.iter().filter(|model| talks(model) && fit_of(app, model) == Fit::Smooth).collect();
+    known.sort_by_key(|model| std::cmp::Reverse(model.downloads));
+    known.truncate(POPULAR);
+    known.into_iter().max_by(|a, b| a.params_b.unwrap_or(0.0).total_cmp(&b.params_b.unwrap_or(0.0)))
+}
+
+fn nothing(pal: &Pal, width: f32, title: &str, hint: &str, act: El) -> El {
+    let room = (width - 40.0).min(400.0);
+    panel(pal)
+        .items_center()
+        .py(32.0)
+        .gap(10.0)
+        .child(icon(&icons::MODELS, 24.0).color(pal.muted))
+        .child(words(title, 16.0, pal.text, room))
+        .child(words(hint, 13.5, pal.muted, room))
+        .child(act)
+}
+
+fn empty(app: &App, pal: &Pal, width: f32, saved: bool, hidden: usize) -> El {
+    let words = app.library.typed.clone();
+    let clear = |title: &str| {
+        button(pal, "empty-clear", title, Kind::Primary)
+            .on_press(|app: &mut App, tx: &mut Tx| app.forget_search(tx))
+    };
+    if saved && words.is_empty() {
+        return nothing(
+            pal,
+            width,
+            "No models on this device yet",
+            "Download one and Orryn works without internet.",
+            button(pal, "empty-browse", "Browse models", Kind::Primary)
+                .on_press(|app: &mut App| app.library.saved_only = false),
+        );
+    }
+    if saved {
+        return nothing(
+            pal,
+            width,
+            &format!("None of your models match “{words}”"),
+            "Look for it on Hugging Face instead.",
+            button(pal, "empty-online", "Search Hugging Face", Kind::Primary).on_press(
+                |app: &mut App, tx: &mut Tx| {
+                    app.library.saved_only = false;
+                    search(app, tx);
+                },
+            ),
+        );
+    }
+    if hidden > 0 {
+        return nothing(
+            pal,
+            width,
+            "Found, but not a good fit",
+            &format!("{hidden} models are hidden because they are too large for this device or do not match your filters."),
+            button(pal, "empty-all", "Show them anyway", Kind::Primary).on_press(show_all),
+        );
+    }
+    nothing(
+        pal,
+        width,
+        &format!("Nothing on Hugging Face matches “{words}”"),
+        "Orryn runs models in the GGUF format. Try a shorter name, like gemma or qwen.",
+        clear("Clear search"),
+    )
+}
+
 pub fn view(app: &App, pal: &Pal, kit: &Kit, layout: Layout) -> El {
     let width = (layout.content_w - 28.0).min(COLUMN);
     let query = app.library.query(&app.state);
+    let saved = query.saved_only;
     let models = app.library.filtered(&app.state);
     let (loading, error, device) = {
         let state = app.state.read();
-        (
-            state.catalog_loading,
-            state.catalog_error.clone(),
-            state.device.clone(),
-        )
+        (state.catalog_loading, state.catalog_error.clone(), state.device.clone())
     };
+    let loading = !saved && (loading || app.library.waiting());
+    let mine = super::downloaded(app).len();
+    let searching = !app.library.typed.is_empty();
 
     let mut page = col()
         .w(width)
-        .gap(10.0)
+        .gap(12.0)
         .pt(14.0 + layout.under_bar)
         .pb(14.0 + layout.over_dock)
         .shrink();
+    let add = || {
+        button(pal, "add-model", "Add a file", Kind::Secondary)
+            .on_press(|app: &mut App, tx: &mut Tx| app.pick_model(tx))
+    };
     if layout.wide {
-        page = page.child(display("Models", 28.0, pal.text));
+        page = page.child(
+            row()
+                .w_full()
+                .center_y()
+                .child(display("Models", 28.0, pal.text).grow(1.0))
+                .children((!super::MOBILE).then(add)),
+        );
     }
-    page = page.child(device_hero(pal, &device));
-    page = page.child(
-        row()
-            .w_full()
-            .gap(8.0)
-            .center_y()
-            .child(
-                field(
-                    pal,
-                    TextInput::new(&app.search)
-                        .placeholder("Search Hugging Face")
-                        .on_edit(|app: &mut App| &mut app.search)
-                        .on_submit(search)
-                        .build(kit),
-                )
-                .grow(1.0)
-                .min_w(0.0),
-            )
-            .child(button(pal, "search-go", "Search", Kind::Secondary).on_press(search))
-            .children((!super::MOBILE).then(|| {
-                button(pal, "add-model", "Add file", Kind::Secondary)
-                    .on_press(|app: &mut App, tx: &mut Tx| app.pick_model(tx))
-            })),
-    );
+    let hint = if saved { "Find in your models" } else { "Find a model on Hugging Face" };
+    page = page.child(find(
+        pal,
+        &app.search,
+        finder(&app.search, hint)
+            .on_edit(|app: &mut App| &mut app.search)
+            .on_change(|app: &mut App, tx| {
+                let words = app.search.text.clone();
+                app.library.type_search(&words);
+                tx.wake_after(std::time::Duration::from_millis(460));
+            })
+            .on_submit(search)
+            .build(kit)
+            .key("model-search"),
+    ));
 
     let filters = query.active_filter_count();
-    page = page.child(
-        row()
-            .w_full()
-            .gap(6.0)
-            .center_y()
-            .child(
-                pill(pal, "view-catalog", "Catalog", !query.saved_only)
-                    .on_press(|app: &mut App| app.library.saved_only = false),
-            )
-            .child(
-                pill(pal, "view-saved", "Saved", query.saved_only)
-                    .on_press(|app: &mut App| app.library.saved_only = true),
-            )
-            .child(el().grow(1.0))
-            .child(
-                pill(
-                    pal,
-                    "open-filters",
-                    if filters > 0 {
-                        format!("Filters ({filters})")
-                    } else {
-                        "Filters".into()
-                    },
-                    filters > 0,
-                )
+    let yours = if mine > 0 { format!("On this device ({mine})") } else { "On this device".into() };
+    let mut places = row()
+        .w_full()
+        .gap(8.0)
+        .center_y()
+        .child(pill(pal, "view-catalog", "Discover", !saved).on_press(|app: &mut App, tx: &mut Tx| {
+            app.library.saved_only = false;
+            search(app, tx);
+        }))
+        .child(pill(pal, "view-saved", yours, saved).on_press(|app: &mut App| app.library.saved_only = true))
+        .child(el().grow(1.0));
+    if !saved {
+        let title = if filters > 0 { format!("Filters ({filters})") } else { "Filters".into() };
+        places = places.child(
+            button(pal, "open-filters", title, if filters > 0 { Kind::Primary } else { Kind::Ghost })
                 .on_press(|app: &mut App| app.sheet = Some(Sheet::Filters)),
-            ),
-    );
+        );
+    } else if !layout.wide && !super::MOBILE {
+        places = places.child(add());
+    }
+    page = page.child(places);
 
-    if loading || !app.library.status.is_empty() {
-        let mut status = row().w_full().gap(8.0).center_y().h(18.0);
-        if loading {
-            status = status.child(Spinner::new().build(kit).size(13.0, 13.0));
+    if !saved {
+        let mut sorts = row().w_full().gap(20.0).px(4.0).flex_wrap();
+        for (index, sort) in CatalogSort::ALL.into_iter().enumerate() {
+            let on = app.library.sort == sort;
+            sorts = sorts.child(
+                col()
+                    .key(format!("sort-{index}"))
+                    .role("button")
+                    .a11y_selected(on)
+                    .label(format!("Sort by {}", sort.label()))
+                    .focusable(true)
+                    .min_h(36.0)
+                    .center()
+                    .on_press(move |app: &mut App| {
+                        app.library.sort = sort;
+                        if !app.frozen {
+                            let wake = app.wake();
+                            app.library.refresh(&app.state, wake);
+                        }
+                    })
+                    .child(if on {
+                        strong(sort.label(), 13.5, pal.accent)
+                    } else {
+                        label(sort.label(), 13.5, pal.secondary)
+                    }),
+            );
         }
+        page = page.child(sorts);
+    }
+    if !searching && !saved {
+        page = page.child(capacity(pal, &device));
+    }
+
+    let status = if app.library.status.is_empty() && loading { "Searching…" } else { &app.library.status };
+    if !status.is_empty() {
         page = page.child(
-            status.child(
-                label(app.library.status.clone(), 11.5, pal.muted)
-                    .grow(1.0)
-                    .min_w(0.0)
-                    .truncate()
-                    .role("status"),
-            ),
+            row()
+                .w_full()
+                .px(4.0)
+                .gap(8.0)
+                .center_y()
+                .min_h(20.0)
+                .children(loading.then(|| Spinner::new().build(kit).size(14.0, 14.0)))
+                .child(
+                    label(status, 13.0, pal.muted)
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .truncate()
+                        .role("status"),
+                ),
         );
     }
     if loading && models.is_empty() {
@@ -539,86 +612,65 @@ pub fn view(app: &App, pal: &Pal, kit: &Kit, layout: Layout) -> El {
             );
         }
     }
-    if let Some(error) = error {
+    if let Some(error) = error.filter(|_| !saved) {
         page = page.child(
             row()
                 .w_full()
-                .gap(10.0)
+                .gap(12.0)
+                .center_y()
+                .child(label(error, 13.0, pal.danger).grow(1.0).min_w(0.0).wrap().role("alert"))
+                .child(button(pal, "catalog-retry", "Try again", Kind::Secondary).on_press(|app: &mut App| {
+                    let wake = app.wake();
+                    app.library.refresh(&app.state, wake);
+                })),
+        );
+    }
+
+    let hidden = if saved || !searching || loading { 0 } else { app.library.hidden(&app.state) };
+    if models.is_empty() && !loading {
+        page = page.child(empty(app, pal, width, saved, hidden));
+    }
+    let plain = !saved && !searching && filters == 0;
+    let pick = first_pick(app, &models).filter(|_| plain && mine == 0).cloned();
+    if let Some(pick) = &pick {
+        page = page
+            .child(section_title(pal, "Start with this one"))
+            .child(
+                label("The most capable of the popular models that runs well here.", 13.0, pal.muted)
+                    .w_full()
+                    .wrap()
+                    .px(4.0),
+            )
+            .child(card(app, pal, pick, width))
+            .child(section_title(pal, "All models"));
+    }
+    let rest = models.iter().filter(|model| pick.as_ref().is_none_or(|pick| pick.id != model.id));
+    page = page.children(rest.map(|model| card(app, pal, model, width)));
+
+    if hidden > 0 && !models.is_empty() && !loading {
+        page = page.child(
+            row()
+                .w_full()
+                .px(4.0)
+                .gap(12.0)
                 .center_y()
                 .child(
-                    label(error, 12.0, pal.danger)
+                    label(format!("{hidden} more are too large or filtered out"), 13.0, pal.muted)
                         .grow(1.0)
                         .min_w(0.0)
-                        .wrap()
-                        .role("alert"),
+                        .wrap(),
                 )
-                .child(
-                    button(pal, "catalog-retry", "Try again", Kind::Secondary).on_press(
-                        |app: &mut App| {
-                            let wake = app.wake();
-                            app.library.refresh(&app.state, wake);
-                        },
-                    ),
-                ),
+                .child(button(pal, "show-hidden", "Show all", Kind::Secondary).on_press(show_all)),
         );
     }
-
-    if models.is_empty() && !loading {
-        let (title, hint) = if query.saved_only {
-            (
-                "No saved models yet",
-                "Download a compact GGUF model to run AI offline on this device.",
-            )
-        } else {
-            (
-                "No matching models",
-                "Change the filters or search for something broader.",
-            )
-        };
-        page = page.child(
-            panel(pal)
-                .items_center()
-                .py(28.0)
-                .child(icon(&icons::MODELS, 22.0).color(pal.muted))
-                .child(strong(title, 13.0, pal.text))
-                .child(label(hint, 12.0, pal.muted).w_full().wrap())
-                .child(
-                    button(
-                        pal,
-                        "empty-action",
-                        if query.saved_only {
-                            "Browse catalog"
-                        } else {
-                            "Reset filters"
-                        },
-                        Kind::Primary,
-                    )
-                    .on_press(|app: &mut App| {
-                        if app.library.saved_only {
-                            app.library.saved_only = false;
-                        } else {
-                            reset_filters(app);
-                        }
-                    }),
-                ),
-        );
-    }
-    page = page.children(models.iter().map(|m| card(app, pal, m, width)));
-
-    if app.library.next_page.is_some() && !query.saved_only {
-        let title = if app.library.loading_more {
-            "Loading…"
-        } else {
-            "Load more from Hugging Face"
-        };
-        page = page.child(
-            button(pal, "load-more", title, Kind::Secondary)
-                .w_full()
-                .on_press(|app: &mut App| {
-                    let wake = app.wake();
-                    app.library.load_more(&app.state, wake);
-                }),
-        );
+    if app.library.next_page.is_some() && !saved {
+        let title = if app.library.loading_more { "Loading…" } else { "Show more" };
+        page = page.child(button(pal, "load-more", title, Kind::Secondary).h(44.0).radius(22.0).w_full().on_press(
+            |app: &mut App| {
+                let wake = app.wake();
+                app.library.load_more(&app.state, wake);
+            },
+        ));
     }
 
     col()
@@ -634,25 +686,6 @@ pub fn filters(app: &App, pal: &Pal, _kit: &Kit) -> El {
     let query = app.library.query(&app.state);
     let group = || row().w_full().gap(6.0).flex_wrap();
 
-    let mut sorts = group();
-    for (index, sort) in CatalogSort::ALL.into_iter().enumerate() {
-        sorts = sorts.child(
-            pill(
-                pal,
-                format!("sort-{index}"),
-                sort.label(),
-                app.library.sort == sort,
-            )
-            .on_press(move |app: &mut App| {
-                app.library.sort = sort;
-                app.library.saved_only = false;
-                if !app.frozen {
-                    let wake = app.wake();
-                    app.library.refresh(&app.state, wake);
-                }
-            }),
-        );
-    }
     let mut fits = group();
     for (index, fit) in CatalogFilter::ALL.into_iter().enumerate() {
         fits = fits.child(
@@ -694,9 +727,7 @@ pub fn filters(app: &App, pal: &Pal, _kit: &Kit) -> El {
     col()
         .w_full()
         .gap(8.0)
-        .child(section_title(pal, "Sort Hugging Face by"))
-        .child(sorts)
-        .child(section_title(pal, "Device fit"))
+        .child(section_title(pal, "On this device"))
         .child(fits)
         .child(section_title(pal, "Model series"))
         .child(series)
@@ -846,9 +877,8 @@ pub fn detail(app: &App, pal: &Pal, kit: &Kit, model: &ModelInfo) -> El {
             .w_full()
             .gap(8.0)
             .child(tile("Size", model.size_label.clone()))
-            .child(tile("Params", params))
-            .child(tile("Context", context))
-            .child(tile("Quant", model.quant.clone())),
+            .child(tile("Parameters", params))
+            .child(tile("Context", context)),
     );
 
     if let Some(facts) = facts.filter(|f| !f.tags.is_empty()) {

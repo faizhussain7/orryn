@@ -1,7 +1,8 @@
-use rune::{Color, El, Family, TextStyle, col, el, icon, row, text};
-use rune_kit::{Kit, PaletteSeed};
+use rune::{Color, El, Family, TextEdit, TextStyle, col, el, icon, row, text};
+use rune_kit::{Kit, PaletteSeed, TextInput};
 
 pub const DISPLAY: Family = Family::Named("Marcellus");
+pub const TALL: f32 = 48.0;
 
 #[derive(Clone, Copy)]
 pub struct Pal {
@@ -167,13 +168,22 @@ pub fn button(p: &Pal, key: impl Into<String>, title: impl Into<String>, kind: K
         .child(text(title).font(style(13.0, 600.0)).color(fg))
 }
 
-pub fn field(p: &Pal, input: El) -> El {
-    input
-        .h(36.0)
-        .px(8.0)
-        .radius(18.0)
-        .fill(p.card)
-        .border(1.0, p.border)
+pub fn field(p: &Pal, edit: &TextEdit, input: El) -> El {
+    let edge = if edit.focused { p.accent } else { p.border_strong };
+    input.no_focus_ring().min_h(TALL).px(8.0).radius(16.0).fill(p.card).border(1.0, edge)
+}
+
+pub fn entry(edit: &TextEdit, hint: &str) -> TextInput {
+    TextInput::new(edit).plain().placeholder(hint).label(hint).text_style(style(15.0, 400.0)).height(TALL).width(None)
+}
+
+pub fn finder(edit: &TextEdit, hint: &str) -> TextInput {
+    let input = entry(edit, hint).leading_icon(&super::icons::SEARCH).leading_icon_size(18.0);
+    if edit.text.is_empty() { input } else { input.clear_button() }
+}
+
+pub fn find(p: &Pal, edit: &TextEdit, input: El) -> El {
+    field(p, edit, input).radius(TALL / 2.0)
 }
 
 pub fn icon_button(p: &Pal, key: impl Into<String>, glyph: &'static rune::Icon, name: &str) -> El {

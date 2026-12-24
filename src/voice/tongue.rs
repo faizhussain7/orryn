@@ -2,7 +2,7 @@ use std::collections::HashSet;
 use std::path::Path;
 
 use super::router;
-use super::words::{LANGUAGES, Language};
+use super::words::{CLUES, Clues};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[repr(u8)]
@@ -59,6 +59,12 @@ impl Script {
     }
 }
 
+pub struct Read {
+    pub text: String,
+    pub code: &'static str,
+    pub sure: bool,
+}
+
 pub struct Letters {
     text: Vec<String>,
     script: Vec<Script>,
@@ -66,54 +72,16 @@ pub struct Letters {
 }
 
 struct Known {
-    from: &'static Language,
+    from: &'static Clues,
     words: HashSet<String>,
     detector: whatlang::Detector,
     phrases: Vec<(&'static str, Vec<u16>)>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Heard {
-    pub text: String,
-    pub code: &'static str,
-    pub sure: bool,
-}
-
-#[derive(Clone, Debug, Default)]
-pub struct Home {
-    pub device: Vec<String>,
-    pub now: String,
-    pub only: Vec<String>,
-}
-
-impl Home {
-    fn allows(&self, code: &str) -> bool {
-        self.only.is_empty() || self.only.iter().any(|one| same(one, code))
-    }
-
-    fn expects(&self, code: &str) -> f32 {
-        let list = if self.only.is_empty() { &self.device } else { &self.only };
-        let place = match list.iter().position(|one| same(one, code)) {
-            Some(0) => FIRST,
-            Some(_) => OTHER,
-            None => 0.0,
-        };
-        if same(&self.now, code) { place.max(NOW) + 0.4 } else { place }
-    }
-}
-
-fn same(a: &str, b: &str) -> bool {
-    a == b || matches!((a, b), ("hi", "ur") | ("ur", "hi"))
-}
-
 const BLANK: usize = 0;
-const FIRST: f32 = 3.4;
-const OTHER: f32 = 0.8;
-const NOW: f32 = 2.8;
 const WORDS: f32 = 6.5;
 const SPELLING: f32 = 2.0;
 const PHRASE: f32 = 6.5;
-const DOUBT: f32 = 3.5;
 
 impl Letters {
     pub fn load(path: &Path) -> Option<Self> {
@@ -137,13 +105,13 @@ impl Letters {
             .collect();
         let places: std::collections::HashMap<&str, u16> =
             text.iter().enumerate().skip(4).map(|(at, letter)| (letter.as_str(), at as u16)).collect();
-        let known = LANGUAGES
+        let known = CLUES
             .iter()
             .map(|from| {
                 let phrases: Vec<&'static str> =
                     from.calls.iter().copied().chain(router::commands(from.code, from.scripts)).collect();
                 let words = from.words.split(' ').chain(phrases.iter().flat_map(|phrase| phrase.split(' ')));
-                let rivals = LANGUAGES
+                let rivals = CLUES
                     .iter()
                     .filter(|other| other.scripts == from.scripts)
                     .filter_map(|other| whatlang::Lang::all().iter().copied().find(|lang| super::speak::code(*lang) == Some(other.code)))
@@ -207,57 +175,43 @@ impl Letters {
         (text.split_whitespace().collect::<Vec<_>>().join(" "), total)
     }
 
-    pub fn hear(&self, scores: &[f32], width: usize, home: &Home) -> Heard {
+    pub fn hear(&self, scores: &[f32], width: usize, codes: &[&str]) -> Option<Read> {
         let sound = self.read(scores, width);
         let letters = sound.letters();
         if letters < 2 {
-            return Heard::default();
+            return None;
         }
         let space = self.text.iter().position(|letter| letter == " ").unwrap_or(BLANK) as u16;
         let top = sound.top();
-        let mut read: Vec<(&[Script], String, f32)> = Vec::new();
-        let mut best: Option<(f32, Heard)> = None;
-        for known in self.known.iter().filter(|known| home.allows(known.from.code)) {
-            let scripts = known.from.scripts;
-            if !read.iter().any(|(done, ..)| *done == scripts) {
-                let (text, score) = self.write(&sound, scripts);
-                let size = if scripts.contains(&Script::Han) { letters * 2 } else { letters };
-                read.push((scripts, text, (top - score) / size as f32));
-            }
-            let Some((_, text, lead)) = read.iter().find(|(done, ..)| *done == scripts) else {
-                continue;
-            };
-            let words = known.words(text);
-            let expected = home.expects(known.from.code);
-            let by_words = words * WORDS + known.spelling(text) - lead;
-            let phrase = known
-                .phrases
-                .iter()
-                .filter(|(_, ids)| (ids.len() > 2 || scripts.contains(&Script::Han)) && ids.len() <= letters * 2 + 2 && letters * 3 <= ids.len() * 4)
-                .map(|(phrase, ids)| ((top - fit(scores, width, ids, space)) / ids.len().max(letters) as f32, *phrase, ids.len()))
-                .min_by(|a, b| a.0.total_cmp(&b.0));
-            let by_phrase = phrase.map_or(f32::MIN, |(loss, ..)| PHRASE - loss * 2.2);
-            let proven = words > 0.3 || phrase.is_some_and(|(loss, ..)| loss < 1.4);
-            let doubt = if expected < NOW && (letters < 4 || !proven) { DOUBT } else { 0.0 };
-            let points = expected + by_words.max(by_phrase) - doubt;
-            if best.as_ref().is_some_and(|(most, _)| *most >= points) {
-                continue;
-            }
-            let limit = match phrase {
-                _ if letters < 4 && expected >= NOW => 6.0,
-                Some((.., size)) if size < 6 => 1.0,
-                _ if *lead < 0.3 && words > 0.5 => 0.5,
-                _ if *lead < 0.3 || expected < NOW => 1.4,
-                _ => 3.0,
-            };
-            let known_phrase = phrase.filter(|(loss, ..)| *loss <= limit).map(|(_, phrase, _)| phrase);
-            best = Some((points, Heard {
-                text: known_phrase.map_or_else(|| text.clone(), str::to_string),
-                code: known.from.code,
-                sure: known_phrase.is_some() && letters > 3 || *lead < 1.0 && words > 0.25,
-            }));
-        }
-        best.map(|(_, heard)| heard).filter(|heard| !heard.text.is_empty()).unwrap_or_default()
+        self.known
+            .iter()
+            .filter(|known| codes.contains(&known.from.code))
+            .map(|known| {
+                let (text, score) = self.write(&sound, known.from.scripts);
+                let lead = (top - score) / letters as f32;
+                let words = known.words(&text);
+                let phrase = known
+                    .phrases
+                    .iter()
+                    .filter(|(_, ids)| ids.len() > 2 && ids.len() <= letters * 2 + 2 && letters * 3 <= ids.len() * 4)
+                    .map(|(phrase, ids)| ((top - fit(scores, width, ids, space)) / ids.len().max(letters) as f32, *phrase, ids.len()))
+                    .min_by(|a, b| a.0.total_cmp(&b.0));
+                let limit = match phrase {
+                    Some((.., size)) if size < 6 => 1.0,
+                    _ if lead < 0.3 && words > 0.5 => 0.5,
+                    _ if lead < 0.3 => 1.4,
+                    _ => 3.0,
+                };
+                let by_phrase = phrase.map_or(f32::MIN, |(loss, ..)| PHRASE - loss * 2.2);
+                let points = by_phrase.max(words * WORDS + known.spelling(&text) - lead);
+                let said = phrase.filter(|(loss, ..)| *loss <= limit).map(|(_, phrase, _)| phrase);
+                let sure = said.is_some() || lead < 1.0 && words > 0.25;
+                let text = said.map_or(text, str::to_string);
+                (points, Read { text, code: known.from.code, sure })
+            })
+            .max_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, read)| read)
+            .filter(|read| !read.text.is_empty())
     }
 }
 
@@ -265,47 +219,30 @@ impl Known {
     fn words(&self, text: &str) -> f32 {
         let text = router::simple(text);
         let size = text.chars().filter(|c| *c != ' ').count();
-        let hit = if self.from.scripts.contains(&Script::Han) {
-            let mut rest = text.as_str();
-            let mut hit = 0.0;
-            while let Some(c) = rest.chars().next() {
-                let word = self.words.iter().filter(|word| rest.starts_with(word.as_str())).map(String::len).max();
-                hit += word.map_or(0.0, |size| match rest[..size].chars().count() {
-                    1 => 0.4,
-                    more => more as f32,
-                });
-                rest = &rest[word.unwrap_or(c.len_utf8())..];
-            }
-            hit
-        } else {
-            text.split(' ')
-                .map(|word| {
-                    let size = word.chars().count();
-                    if self.words.contains(word) {
-                        size as f32
-                    } else if size > 3 && self.words.iter().any(|one| {
-                        one.chars().count().abs_diff(size) < 2 && router::likeness(word, one) >= 0.74
-                    }) {
-                        size as f32 * 0.6
-                    } else {
-                        0.0
-                    }
-                })
-                .sum()
-        };
+        let hit: f32 = text.split(' ')
+            .map(|word| {
+                let size = word.chars().count();
+                if self.words.contains(word) {
+                    size as f32
+                } else if size > 3 && self.words.iter().any(|one| {
+                    one.chars().count().abs_diff(size) < 2 && router::likeness(word, one) >= 0.74
+                }) {
+                    size as f32 * 0.6
+                } else {
+                    0.0
+                }
+            })
+            .sum();
         hit / (size as f32 + 3.0)
     }
 
     fn spelling(&self, text: &str) -> f32 {
         let marks = text.chars().flat_map(char::to_lowercase).filter(|c| self.from.marks.contains(*c)).count();
         let mut points = (marks as f32 * 0.5).min(1.5);
-        if self.from.scripts.contains(&Script::Kana) && !text.chars().any(|c| Script::of(c) == Script::Kana) {
-            points -= 2.0;
-        }
         let size = text.chars().filter(|c| c.is_alphabetic()).count();
         if size >= 8
             && let Some(found) = self.detector.detect(text)
-            && super::speak::code(found.lang()).is_some_and(|code| same(code, self.from.code))
+            && super::speak::code(found.lang()) == Some(self.from.code)
         {
             points += SPELLING * found.confidence() as f32 * (size as f32 / 20.0).min(1.0);
         }

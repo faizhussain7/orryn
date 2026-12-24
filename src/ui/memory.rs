@@ -1,8 +1,8 @@
 use rune::{El, ScrollSpec, Tx, col, row};
-use rune_kit::{Kit, SwipeAction, SwipeRow, TextInput};
+use rune_kit::{Kit, SwipeAction, SwipeRow};
 
 use super::logo::mark;
-use super::theme::{Kind, Pal, button, display, icon_button, label, pill, field};
+use super::theme::{Kind, Pal, button, display, entry, field, icon_button, label, pill};
 use super::{App, COLUMN, Layout, icons};
 use crate::state::OrrynState;
 
@@ -134,8 +134,8 @@ pub fn view(app: &App, pal: &Pal, kit: &Kit, layout: Layout) -> El {
             .child(
                 field(
                     pal,
-                    TextInput::new(&app.memory_input)
-                        .placeholder("Something Orryn should remember")
+                    &app.memory_input,
+                    entry(&app.memory_input, "Something Orryn should remember")
                         .on_edit(|app: &mut App| &mut app.memory_input)
                         .on_submit(|app: &mut App, tx| {
                             let fact = app.memory_input.text.clone();

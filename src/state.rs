@@ -67,7 +67,7 @@ pub struct AppSettings {
     #[serde(default)]
     pub voice_number: u8,
     #[serde(default)]
-    pub speak_urdu: bool,
+    pub voice_pace: u8,
     #[serde(default)]
     pub languages: Vec<String>,
     #[serde(default)]
@@ -118,7 +118,7 @@ impl Default for AppSettings {
             hey_orryn: false,
             voice_reminders: false,
             voice_number: 0,
-            speak_urdu: false,
+            voice_pace: 0,
             languages: Vec::new(),
             routines: Vec::new(),
             set_up: false,

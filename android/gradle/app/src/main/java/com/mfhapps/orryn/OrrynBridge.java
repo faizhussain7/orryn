@@ -177,8 +177,8 @@ public final class OrrynBridge {
             case "removesEcho": return OrrynVoice.removesEcho();
             case "speakToFile":
                 return OrrynVoice.speakToFile(app, args.getString("language"), args.getString("text"),
-                        args.getString("path"));
-            case "assistSeen": return OrrynAssist.seen;
+                        (float) args.optDouble("pace", 1), args.getString("path"));
+            case "assistSeen": return OrrynAssist.read();
             case "assistShow": return OrrynAssist.show(args);
             case "assistHide": return OrrynAssist.hide();
             case "assistApp": return OrrynAssist.app(app, args);

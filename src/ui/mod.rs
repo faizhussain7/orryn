@@ -53,6 +53,7 @@ pub const TITLE_BAR: f32 = 40.0;
 const MOBILE: bool = cfg!(any(target_os = "android", target_os = "ios"));
 const TALK_KEYS: &str = if cfg!(target_os = "macos") { "⌥ ⇧ Space" } else { "Alt Shift Space" };
 const DICTATE_KEYS: &str = if cfg!(target_os = "macos") { "⌥ ⇧ D" } else { "Alt Shift D" };
+const SEARCH_ALL: &str = "Search all of Orryn";
 const TOAST: Duration = Duration::from_millis(1900);
 const SPLASH: Duration = Duration::from_millis(1200);
 const SIDEBAR_W: f32 = 244.0;
@@ -872,6 +873,8 @@ impl App {
             changed |= self.meter.changed();
         }
 
+        let wake = self.wake();
+        self.library.search_typed(false, &self.state, wake);
         let downloads = self.library.active_downloads();
         changed |= self.library.sync(&self.state);
         if self.library.downloading().is_some() {
@@ -1085,8 +1088,7 @@ fn view(app: &App, cx: &mut Cx<App>) -> El {
     let kit = pal.kit();
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     if app.frozen && app.voice.floating {
-        let look = app.sight().look();
-        let card = panel::card(&look, &app.voice.levels, &app.spoken_timers(), &app.composer, app.voice.typing, &pal, &kit, true);
+        let card = panel::still(app, &pal, &kit);
         return col().w_full().h_full().fill(pal.border).items_center().pt(24.0).child(card);
     }
     let (width, full_height) = cx.window_size();
@@ -1589,7 +1591,7 @@ fn sidebar(app: &App, pal: &Pal) -> El {
         if slim { "Show sidebar" } else { "Hide sidebar" },
     )
     .on_press(|app: &mut App, tx: &mut Tx| app.toggle_sidebar(tx));
-    let search = theme::icon_button(pal, "palette-open", &icons::SEARCH, "Command palette")
+    let search = theme::icon_button(pal, "palette-open", &icons::SEARCH, SEARCH_ALL)
         .on_press(|app: &mut App, tx: &mut Tx| app.open_palette(tx));
     let history = theme::icon_button(pal, "all-chats", &icons::HISTORY, "All chats")
         .on_press(|app: &mut App| app.sheet = Some(Sheet::History));
@@ -1634,8 +1636,29 @@ fn sidebar(app: &App, pal: &Pal) -> El {
             .center_y()
             .child(logo::mark(pal, "brand", 22.0, false))
             .child(display("Orryn", 22.0, pal.text).grow(1.0))
-            .child(search)
             .child(toggle),
+    )
+    .child(
+        row()
+            .key("search-all")
+            .role("button")
+            .label(SEARCH_ALL)
+            .focusable(true)
+            .w_full()
+            .h(38.0)
+            .shrink()
+            .px(12.0)
+            .gap(9.0)
+            .radius(19.0)
+            .center_y()
+            .border(1.0, pal.border_strong)
+            .hover(pal.raised)
+            .press_scale(0.98)
+            .transition(fade())
+            .on_press(|app: &mut App, tx: &mut Tx| app.open_palette(tx))
+            .child(icon(&icons::SEARCH, 16.0).color(pal.muted).shrink())
+            .child(label(SEARCH_ALL, 13.0, pal.muted).truncate().grow(1.0).min_w(0.0))
+            .child(label(if cfg!(target_os = "macos") { "⌘K" } else { "Ctrl K" }, 11.5, pal.muted).shrink()),
     )
     .child(
         button(pal, "new-chat", "New chat", Kind::Primary)
@@ -1737,10 +1760,10 @@ fn top_bar(app: &App, pal: &Pal) -> El {
                     .on_press(|app: &mut App, tx: &mut Tx| app.new_chat(tx)),
             );
     }
-    bar.child(
-        theme::icon_button(pal, "palette-open", &icons::SEARCH, "Command palette")
-            .on_press(|app: &mut App, tx: &mut Tx| app.open_palette(tx)),
-    )
+    bar.children((!matches!(app.tab, Tab::Models | Tab::Settings)).then(|| {
+        theme::icon_button(pal, "palette-open", &icons::SEARCH, SEARCH_ALL)
+            .on_press(|app: &mut App, tx: &mut Tx| app.open_palette(tx))
+    }))
 }
 
 fn tab_bar(app: &App, pal: &Pal, width: f32, inset: f32) -> El {
@@ -1826,7 +1849,7 @@ fn sheets(
     let (key, title, body) = match sheet {
         Sheet::Palette => (
             "palette",
-            "Commands".to_string(),
+            SEARCH_ALL.to_string(),
             palette::view(app, pal, kit),
         ),
         Sheet::History => ("history", "Chats".into(), chat::history(app, pal, kit)),

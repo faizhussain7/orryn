@@ -8,7 +8,7 @@ use super::{App, Tab, icons, logo};
 use crate::agent::Answer;
 use crate::assistant::{Desk, Effect, Sight};
 use crate::device::human_bytes;
-use crate::voice::{Setup, Stage, download_size};
+use crate::voice::{Setup, Stage};
 
 pub static SUMMON: OnceLock<fn()> = OnceLock::new();
 
@@ -164,6 +164,19 @@ impl App {
         tx.request_poll();
     }
 
+    pub fn voice_write(&mut self, on: bool, tx: &mut Tx) {
+        self.at_desk(tx, |desk| desk.write(on));
+    }
+
+    pub fn voice_look_away(&mut self, tx: &mut Tx) {
+        self.at_desk(tx, |desk| desk.look_away());
+    }
+
+    pub fn voice_languages(&mut self, tx: &mut Tx) {
+        self.voice.pack.get(self.wake());
+        tx.request_poll();
+    }
+
     pub fn voice_press(&mut self, tx: &mut Tx) {
         self.at_desk(tx, |desk| desk.press());
         self.tap(tx);
@@ -235,7 +248,7 @@ fn dial(app: &App, pal: &Pal, stage: Stage, ink: rune::Color, side: f32) -> El {
         ))
 }
 
-fn words(text: &str, size: f32, color: rune::Color, width: f32) -> El {
+pub(super) fn words(text: &str, size: f32, color: rune::Color, width: f32) -> El {
     let right = text.chars().any(|c| matches!(c as u32, 0x0590..=0x08ff));
     if right {
         return row()
@@ -256,9 +269,9 @@ fn words(text: &str, size: f32, color: rune::Color, width: f32) -> El {
     line
 }
 
-fn setup(pal: &Pal, state: &Setup, width: f32) -> El {
+fn setup(app: &App, pal: &Pal, state: &Setup, width: f32) -> El {
     let body = col().key("voice-setup").w(width).items_center().gap(16.0).transition(arrive());
-    let size = human_bytes(download_size());
+    let size = human_bytes(app.voice.needs());
     match state {
         Setup::Getting(part) => body
             .child(display("Getting the voice files", 26.0, pal.text))
@@ -295,13 +308,29 @@ fn setup(pal: &Pal, state: &Setup, width: f32) -> El {
                         Kind::Primary,
                     )
                     .on_press(|app: &mut App, tx: &mut Tx| {
-                        let wake = app.wake();
-                        app.voice.files.get(wake);
+                        app.voice.get_files(&app.wake());
                         tx.request_poll();
                     }),
                 )
         }
     }
+}
+
+pub(super) fn offer(pal: &Pal, text: &str, get: Option<El>) -> El {
+    row()
+        .key("language-offer")
+        .w_full()
+        .pl(14.0)
+        .pr(8.0)
+        .py(8.0)
+        .min_h(52.0)
+        .gap(12.0)
+        .radius(16.0)
+        .center_y()
+        .fill(pal.raised)
+        .transition(arrive())
+        .child(label(text.to_string(), 13.0, pal.secondary).grow(1.0).min_w(0.0).wrap())
+        .children(get.map(|get| get.shrink()))
 }
 
 fn controls(app: &App, pal: &Pal, stage: Stage, muted: bool) -> El {
@@ -314,10 +343,11 @@ fn controls(app: &App, pal: &Pal, stage: Stage, muted: bool) -> El {
         if muted { "Start listening" } else { "Mute the microphone" },
     )
     .on_press(|app: &mut App, tx: &mut Tx| app.mute_voice(tx));
-    let (name, glyph, strong) = match stage {
-        Stage::Idle => ("Start listening", &icons::MIC, true),
-        Stage::Listening => ("Done speaking", &icons::CHECK, app.voice.speaking_now),
-        _ => ("Stop", &icons::STOP_FULL, true),
+    let (name, glyph) = match stage {
+        Stage::Idle => ("Talk", &icons::MIC),
+        Stage::Listening if app.voice.speaking_now => ("Done speaking", &icons::STOP_FULL),
+        Stage::Listening => ("Stop listening", &icons::STOP_FULL),
+        _ => ("Stop", &icons::STOP_FULL),
     };
     let main = row()
         .key("voice-main")
@@ -328,14 +358,14 @@ fn controls(app: &App, pal: &Pal, stage: Stage, muted: bool) -> El {
         .size(64.0, 64.0)
         .radius(32.0)
         .center()
-        .fill(if strong { pal.accent } else { pal.raised })
+        .fill(pal.accent)
         .press_scale(0.93)
         .on_press(|app: &mut App, tx: &mut Tx| app.voice_press(tx))
         .child(
             icon(glyph, 26.0)
                 .key(glyph.name)
                 .transition(motion::swap())
-                .color(if strong { pal.accent_fg } else { pal.secondary }),
+                .color(pal.accent_fg),
         );
     let keyboard = round("voice-type", &icons::KEYBOARD, "Type instead").on_press(
         |app: &mut App, tx: &mut Tx| {
@@ -427,6 +457,13 @@ pub fn view(app: &App, pal: &Pal, window: [f32; 2], insets: [f32; 4]) -> Option<
                 ));
             }
         }
+        if !look.offer.is_empty() {
+            let get = look.offers.then(|| {
+                button(pal, "voice-pack", "Download", Kind::Secondary)
+                    .on_press(|app: &mut App, tx: &mut Tx| app.voice_languages(tx))
+            });
+            caption = caption.child(offer(pal, &look.offer, get).max_w(440.0));
+        }
         middle = middle.child(caption);
         if let Some(ask) = app.sight().asking() {
             middle = middle.child(
@@ -434,7 +471,7 @@ pub fn view(app: &App, pal: &Pal, window: [f32; 2], insets: [f32; 4]) -> Option<
             );
         }
     } else {
-        middle = middle.child(setup(pal, &files, width));
+        middle = middle.child(setup(app, pal, &files, width));
     }
 
     let middle = col()
