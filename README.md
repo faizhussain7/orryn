@@ -19,12 +19,41 @@
 
 <p align="center">
   <a href="https://github.com/faizhussain7/orryn/releases/latest"><b>Download</b></a> &nbsp;|&nbsp;
+  <a href="#what-orryn-is">What it is</a> &nbsp;|&nbsp;
   <a href="#new-in-410">What's new</a> &nbsp;|&nbsp;
   <a href="#private-by-design">Privacy</a> &nbsp;|&nbsp;
   <a href="#how-it-compares">Compare</a> &nbsp;|&nbsp;
   <a href="#what-it-is-built-with">Built with</a> &nbsp;|&nbsp;
   <a href="#get-started">Build it</a>
 </p>
+
+## What Orryn is
+
+Orryn is a personal AI app for Android, macOS and Windows. You can chat with it, talk to it, or call it over whatever you are doing. It writes and explains, reads your documents, answers questions about the app in front of you, and carries out tasks in your files and other apps.
+
+The part that thinks is an open model you choose and download once. It runs on your phone or computer, so there is no Orryn server in the middle, no account to make, and chat keeps working with the internet off.
+
+**From question to answer**
+
+1. **You pick a model.** Orryn looks at your device's memory, processor and free space, and marks each model from Hugging Face as *Runs well*, *Slower*, *Tight fit* or *Too large*. It suggests one to start with.
+2. **You download it once.** The file is checked against its published SHA-256. From then on it is yours, offline.
+3. **You ask**, by typing, by speaking, or from another app.
+4. **It works on it.** If the answer needs your calendar, a file, a web page or another app, the model picks the tool by itself, and Orryn asks you first where it matters.
+5. **You get an answer you can use**: text, a table, a chart, a checklist or a small working page. The chat and every step behind it are saved encrypted.
+
+**Things to ask it**
+
+| You say | What happens |
+|---|---|
+| "What is on this screen?" | Orryn reads the text of the app in front and explains it |
+| "Reply that I will be late" | It writes the reply, and **Insert** puts it in the box you were typing in |
+| "What does this contract say about leaving early?" | With the PDF attached, it finds the passages that match and answers from them |
+| "What do I have on Thursday?" | It asks to see your calendar, then answers |
+| "Make me a tip calculator" | A working calculator appears in the chat |
+| "Send Sara the address in Messages" | It opens the app, finds the chat, types the message, and asks before it presses Send |
+| "Set a timer for ten minutes" | It starts at once, without waiting for the model |
+
+**It suits you if** you want an AI for things you would rather not upload, you are often without a good connection, or you like choosing the model yourself.
 
 ## Watch it
 
@@ -56,11 +85,11 @@
 - **Search everything** with <kbd>Cmd</kbd>/<kbd>Ctrl</kbd> <kbd>K</kbd>: chats by what was said in them, settings and models.
 - **Steadier chats.** A chat you open again no longer turns into nonsense, and a reply that starts to loop is stopped.
 
-[Full release notes](docs/releases/4.1.0.md)
+[Full release notes](docs/releases/4.1.0.md), and [every earlier version](https://github.com/faizhussain7/orryn/releases)
 
-## New in 4.0.0
+## Call it from anywhere
 
-**Orryn is now an assistant you can call from anywhere, not only an app you open.**
+Orryn is an assistant you can reach over any app, not only an app you open.
 
 <table>
   <tr>
@@ -80,11 +109,13 @@
 - **Routines.** Give a request a short name such as "Good morning", then say it, type it, or let it start at a set time while Orryn is running.
 - **Quick commands without the model**: timers, volume, music, time, battery and opening apps.
 - **Replies you can use**: quizzes that keep score, timers that ring, cards to flip through, charts and sliders.
-- **A new Home, an Activity page** that lists what Orryn did and can undo saved files, and **Settings** sorted into short pages with a search.
+- **An Activity page** lists what Orryn did and can undo files it saved.
 
-Voice needs one download of about 407 MB. A second one of about 279 MB, used only for Hindi, Urdu, Arabic, Persian and other Indian languages, makes those clearer. [Every part is listed below](#what-it-is-built-with). Hearing, speaking and translating happen on your device. From a locked phone Orryn does not use your memories or device tools. [Full release notes](docs/releases/4.0.0.md)
+Voice needs one download of about 407 MB. A second one of about 279 MB, used only for Hindi, Urdu, Arabic, Persian and other Indian languages, makes those clearer. [Every part is listed below](#what-it-is-built-with). Hearing, speaking and translating happen on your device. From a locked phone Orryn does not use your memories or device tools.
 
-## New in 1.5.0
+## It gets things done
+
+Ask for the result, and Orryn works through the steps in front of you.
 
 <table>
   <tr>
@@ -100,12 +131,10 @@ Voice needs one download of about 407 MB. A second one of about 279 MB, used onl
     <td valign="top"><img src="docs/media/encrypted.png" alt="Illustration: chat messages turned into encrypted text with a lock"></td>
   </tr>
   <tr>
-    <td valign="top"><b>Every step, kept.</b> Thoughts, tools, commands and searches stay in order with their results. Tap one to open it. On the desktop, the sidebar now folds down to a slim strip.</td>
+    <td valign="top"><b>Every step, kept.</b> Thoughts, tools, commands and searches stay in order with their results. Tap one to open it. You can follow along, or read back later how it got there.</td>
     <td valign="top"><b>Kept under lock.</b> The steps are saved with the chat, encrypted like the rest of it.</td>
   </tr>
 </table>
-
-Attachments grew too: documents up to 60 MB, plus older Office files, RTF, EPUB, web pages and ZIP archives. [Full release notes](docs/releases/1.5.0.md)
 
 ## Private by design
 
@@ -116,7 +145,7 @@ Attachments grew too: documents up to 60 MB, plus older Office files, RTF, EPUB,
 | **The key** | Protected by Android Keystore, macOS Keychain or Windows Credential Manager |
 | **The browser** | Orryn's own, with its tabs, bookmarks and history kept apart from your everyday browser. The model can also use it: wait for a page, read exact parts, use tabs, take screenshots and download files you approve |
 | **What the model is told** | A short note about its tools and layouts, [public in the code](src/tools/registry.rs). With device tools, Web and Rich replies all off, there is no built-in system prompt. Saved memories and anything you attach or search for are added only when you use them |
-| **Limits** | No message cap and no plan. Your model and hardware set the pace, and one reply can take up to 24 steps |
+| **Limits** | No message cap and no plan. Your model and hardware set the pace, and one reply can take up to 40 steps on a phone or 80 on a computer |
 | **Downloaded models** | Checked against their published SHA-256 |
 | **When it goes online** | Listing and downloading models from Hugging Face, the voice files from GitHub and Hugging Face if you turn voice on, the web features you turn on, pages you open in the browser and an update check on GitHub at launch, and about twice a day on Android, that you can turn off |
 
@@ -160,51 +189,6 @@ Tables, code, diagrams and math are drawn as part of the reply. Ask for a calcul
   <img src="docs/media/compare.png" alt="Ten AI apps compared on running on your device, working offline, open source and an Android app. Orryn is the only one of the ten with all four." width="860">
 </p>
 
-**Built in, or added on**
-
-| | A browser | Using other apps for you |
-|---|---|---|
-| **Orryn** | **Built in, on your device** | **Built in**: reads the screen, taps and types on your device |
-| **LM Studio** | Through [MCP servers](https://lmstudio.ai/docs/app/plugins/mcp) you set up | Through MCP servers you set up |
-| **Jan** | Through an [MCP server and a Chrome extension](https://www.jan.ai/docs/desktop/mcp) | Through MCP servers you set up |
-| **Ollama** | [Web search](https://docs.ollama.com/capabilities/web-search), no browser listed | Not listed in its [docs](https://docs.ollama.com/) |
-| **Grok Bot** | On its [cloud computer](https://docs.grok.com/grok-bot/faq) | On its cloud computer. It can run commands on your desktop if you allow it |
-| **Claude Duet** | [In the cloud](https://support.claude.com/en/articles/17631495-get-started-with-claude-duet) | Through the accounts you connect |
-
-**What happens to your chats**
-
-| | |
-|---|---|
-| **Orryn** | Made and kept on your device, encrypted |
-| **ChatGPT** | [May be used for training](https://help.openai.com/en/articles/5722486-how-your-data-is-used-to-improve-model-performance) on personal plans unless you switch it off |
-| **Gemini** | [People may review some chats](https://support.google.com/gemini/answer/13594961?hl=en). Reviewed ones are kept for up to three years |
-| **Copilot** | [Can be used to personalise Bing and MSN](https://support.microsoft.com/en-us/privacy/microsoft-copilot/privacy-controls) unless you switch it off |
-| **Perplexity** | [Data retention for AI is on by default](https://www.perplexity.ai/help-center/en/articles/11564572-data-collection-at-perplexity). Data already used for training cannot be removed |
-
-**Next to cloud agents**
-
-| | Orryn | Grok Bot | Claude Duet |
-|---|---|---|---|
-| **Works on** | Your phone or computer | A [cloud computer](https://docs.grok.com/grok-bot/faq) | A [cloud computer](https://support.claude.com/en/articles/17631495-get-started-with-claude-duet) |
-| **Usage limits** | None from Orryn | [Weekly](https://docs.grok.com/x-subscription/grok-bot) | [Per session and weekly](https://support.claude.com/en/articles/11647753-how-do-usage-and-length-limits-work), depending on the plan |
-| **Account** | None | Required | Required |
-| **Price** | Free | Comes with paid plans | Comes with paid plans |
-| **System prompt** | Public in this repository | xAI [publishes prompts](https://github.com/xai-org/grok-prompts) for the Grok chat assistant. Grok Bot is not on that list | Anthropic [publishes one version](https://platform.claude.com/docs/en/release-notes/system-prompts) of the core prompt for its Claude apps and says other versions are not published |
-| **Keeps going with your device off** | No | Yes | Yes |
-
-**Next to other local apps**
-
-| | Orryn | LM Studio | Jan | Ollama |
-|---|---|---|---|---|
-| **Computers** | macOS, Windows | [macOS, Windows, Linux](https://lmstudio.ai/docs/app/system-requirements) | [macOS, Windows, Linux](https://github.com/janhq/jan) | [macOS, Windows, Linux](https://github.com/ollama/ollama) |
-| **Phones** | Android | [iPhone and iPad](https://lmstudio.ai/locally), as Locally | None listed | None listed |
-| **Cloud models** | None | [Optional, paid](https://lmstudio.ai/pricing) | [Optional](https://github.com/janhq/jan) | [Optional](https://docs.ollama.com/cloud) |
-| **App code** | MIT | [Closed](https://lmstudio.ai/app-terms) | Apache 2.0 | MIT |
-
-**Where the others are ahead.** Cloud agents run much larger models than a phone or laptop can, and they carry on when your device is off. LM Studio, Jan and Ollama also answer on your own computer when you use local models. They run on Linux too, and can act as a local server for other programs.
-
-<sub>Taken from each maker's public pages on 15 December 2026. Products and plans change, so check their pages. All product names belong to their owners, and none of them is connected with Orryn.</sub>
-
 ## What it is built with
 
 Orryn is one Rust app on every platform. The models are open, and all of them run on your device.
@@ -227,6 +211,21 @@ Orryn is one Rust app on every platform. The models are open, and all of them ru
 | **Clearer Hindi, Urdu, Arabic, Persian and other Indian languages**, only if you use them | Meta Omnilingual ASR | sherpa-onnx | 279 MB |
 
 Languages Supertonic does not speak use the voices your device already has. The voice files are downloaded only when you turn voice on, and checked against known SHA-256 sums.
+
+<details>
+<summary><b>How the code is laid out</b></summary>
+
+| Folder | What is in it |
+|---|---|
+| [src/ui/](src/ui/) | Every screen, for phone and desktop |
+| [src/llm/](src/llm/) | Loading a model, writing replies, thinking and stopping loops |
+| [src/agent.rs](src/agent.rs) and [src/tools/](src/tools/) | Working through a request step by step, and the tools the model can use |
+| [src/voice/](src/voice/) | Hearing, speaking, the wake word and languages |
+| [src/models/](src/models/) | Finding, judging and downloading models |
+| [src/platform/](src/platform/) | What differs between Android, macOS and Windows |
+| [browser/](browser/) | The built-in browser on computers |
+| [android/](android/) | The Android app around the shared code |
+</details>
 
 ## On the desktop too
 
@@ -256,7 +255,7 @@ One interface adapts to portrait, landscape and desktop windows, in dark or ligh
 - **Live usage in the message box**: how full the context is, with CPU and, where the system reports it, GPU.
 - **A download engine** written in Rust that adds connections while they help, with a queue, pause and resume, and an optional speed limit.
 - **Replies that keep going** on Android when you leave the app.
-- **Attachments**: text, code, PDF, Word, Excel, PowerPoint, OpenDocument, RTF, EPUB, web pages and ZIP archives. For long ones the model gets the passages that best match your question. Scans and photos are not read.
+- **Attachments** up to 60 MB: text, code, PDF, Word, Excel and PowerPoint (older files too), OpenDocument, RTF, EPUB, web pages and ZIP archives. For long ones the model gets the passages that best match your question. Scans and photos are not read.
 </details>
 
 <details>
@@ -290,7 +289,7 @@ One interface adapts to portrait, landscape and desktop windows, in dark or ligh
 - **Live links**: a map, video or page opens inside the chat on macOS and Windows, ready to use. On Android it opens in the built-in browser.
 </details>
 
-<sub>The phone and desktop screenshots show the real interface filled with sample data. The film mixes the same kind of screenshots with illustrations based on the interface, also with sample data. The comparison picture and the four pictures under New in 1.5.0 come from it. Replies are examples, not captured model output. Film music is from Mixkit under the <a href="https://mixkit.co/license/">Mixkit Stock Music Free License</a> and is not covered by this repository's MIT license.</sub>
+<sub>The phone and desktop screenshots show the real interface filled with sample data. The film mixes the same kind of screenshots with illustrations based on the interface, also with sample data. The comparison picture and the four pictures under It gets things done come from it. The product names in the comparison belong to their owners, and none of them is connected with Orryn. Replies are examples, not captured model output. Film music is from Mixkit under the <a href="https://mixkit.co/license/">Mixkit Stock Music Free License</a> and is not covered by this repository's MIT license.</sub>
 
 ## Get started
 
@@ -367,7 +366,8 @@ cargo test --no-default-features
 
 ## Known limits
 
-- Reply speed and quality depend on the model you pick and the device it runs on.
+- Reply speed and quality depend on the model you pick and the device it runs on. A model that fits on a phone or laptop is a small one, so check answers that matter.
+- Orryn works only while your device is on.
 - Android needs version 12 or later, and running a model needs a processor with dot-product instructions.
 - In the macOS browser, pages cannot show their own pop-up messages.
 - Voice is an early version. Hearing was tested on recordings (200 clips in English and 216 in 18 other languages), not with many real people, rooms or microphones. Very short phone calls and noisy recordings are still hard for it.
