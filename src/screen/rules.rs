@@ -1,0 +1,538 @@
+use super::steps::{Keys, Step, Target, Weight, Way};
+use super::{Item, NOW, PHONE, Screen, TYPED, Work, called, failed, item, plain_search, searches, short, words};
+use crate::access::Access;
+use crate::browse;
+use crate::platform::screens;
+use crate::tools::{Approval, Check, ToolCall};
+
+pub const SHADE: &str = "android.shade";
+
+fn refuse(text: impl Into<String>) -> Check {
+    Check::Refuse(failed(text))
+}
+
+pub fn under(screen: &Screen, x: u16, y: u16) -> Option<usize> {
+    let (x, y) = (i32::from(x), i32::from(y));
+    let holds = |place: &[i32; 4]| {
+        (place[0]..=place[0] + place[2]).contains(&x) && (place[1]..=place[1] + place[3]).contains(&y)
+    };
+    screen
+        .items
+        .iter()
+        .enumerate()
+        .filter_map(|(at, item)| Some((at, item.place.filter(holds)?)))
+        .min_by_key(|(_, place)| i64::from(place[2]) * i64::from(place[3]))
+        .map(|(at, _)| at + 1)
+}
+
+fn meet(id: &str, name: &str, access: Access, outside: bool, work: &mut Work) -> Check {
+    if let Some(kind) = blocked(id, name) {
+        return refuse(match kind {
+            "itself" => "Orryn itself is in front. Open the app you need first.".to_string(),
+            kind => format!("Orryn does not use {kind}. The user has to do that."),
+        });
+    }
+    work.offered = Some(id.to_string());
+    if work.apps.contains(id) || access.works_alone() {
+        return Check::Go;
+    }
+    Check::Ask(Approval {
+        id: 0,
+        title: "Let Orryn use this app?",
+        text: name.to_string(),
+        note: Some(if outside {
+            "It will read the screen, tap and type there. This reply has already read other content, so check that this is what you want.".into()
+        } else {
+            "It will read the screen, tap and type there until this reply ends.".into()
+        }),
+        accept: "Allow",
+        always: (!outside).then_some(Access::Run),
+        rest: true,
+    })
+}
+
+fn looks_only(step: &Step) -> bool {
+    matches!(
+        step,
+        Step::Look
+            | Step::Picture
+            | Step::Go(_)
+            | Step::Scroll { .. }
+            | Step::Find(_)
+            | Step::Wait { .. }
+            | Step::Point { .. }
+    )
+}
+
+pub fn blocked(id: &str, name: &str) -> Option<&'static str> {
+    const PARTS: &[(&str, &str)] = &[
+        ("orryn", "itself"),
+        ("com.android.systemui", "the system's own controls"),
+        ("packageinstaller", "installers and permission screens"),
+        ("permissioncontroller", "installers and permission screens"),
+        ("securityagent", "installers and permission screens"),
+        ("terminal", "terminals"),
+        ("termux", "terminals"),
+        ("iterm", "terminals"),
+        ("powershell", "terminals"),
+        ("alacritty", "terminals"),
+        ("ghostty", "terminals"),
+        ("wezterm", "terminals"),
+        ("scripteditor", "terminals"),
+        ("keychain", "password apps"),
+        ("password", "password apps"),
+        ("bitwarden", "password apps"),
+        ("dashlane", "password apps"),
+        ("keepass", "password apps"),
+        ("authenticator", "password apps"),
+        ("bank", "banking and payment apps"),
+        ("paytm", "banking and payment apps"),
+        ("phonepe", "banking and payment apps"),
+        ("paisa", "banking and payment apps"),
+        ("paypal", "banking and payment apps"),
+        ("wallet", "banking and payment apps"),
+        ("coinbase", "banking and payment apps"),
+        ("binance", "banking and payment apps"),
+    ];
+    const WORDS: &[(&str, &str)] = &[
+        ("cmd", "terminals"),
+        ("kitty", "terminals"),
+        ("warp", "terminals"),
+        ("regedit", "the registry"),
+        ("authy", "password apps"),
+        ("upi", "banking and payment apps"),
+        ("gpay", "banking and payment apps"),
+        ("sbi", "banking and payment apps"),
+        ("yono", "banking and payment apps"),
+        ("bhim", "banking and payment apps"),
+        ("cred", "banking and payment apps"),
+        ("venmo", "banking and payment apps"),
+        ("revolut", "banking and payment apps"),
+        ("groww", "banking and payment apps"),
+        ("zerodha", "banking and payment apps"),
+    ];
+    if id == SHADE {
+        return None;
+    }
+    let whole = format!("{id} {name}").to_lowercase();
+    let joined = whole.replace(' ', "");
+    let names = words(&whole);
+    PARTS
+        .iter()
+        .find(|(part, _)| joined.contains(part))
+        .or_else(|| {
+            WORDS
+                .iter()
+                .find(|(word, _)| names.iter().any(|name| name == word))
+        })
+        .map(|(_, kind)| *kind)
+}
+
+pub fn settings(screen: &Screen) -> bool {
+    const PARTS: &[&str] = &["systempreferences", "immersivecontrolpanel", "systemsettings"];
+    let whole = format!("{} {}", screen.id, screen.name).to_lowercase();
+    screen.id == SHADE || PARTS.iter().any(|part| whole.contains(part)) || words(&whole).iter().any(|word| word == "settings")
+}
+
+pub fn guarded(item: &Item) -> bool {
+    const GUARDED: &[&str] = &[
+        "privacy", "security", "password", "passwords", "passkey", "passkeys", "passcode", "pin",
+        "biometric", "biometrics", "fingerprint", "face", "touchid", "accessibility", "developer",
+        "administrator", "admin", "admins", "permission", "permissions", "erase", "reset", "recovery",
+        "profiles", "users", "accounts", "certificate", "certificates", "encryption", "filevault",
+        "firewall", "vpn", "unknown",
+    ];
+    words(&format!("{} {}", item.label, item.tag.replace(['_', '.', '-'], " ")))
+        .iter()
+        .any(|word| GUARDED.contains(&word.as_str()))
+}
+
+fn commits(item: &Item) -> bool {
+    const ACTS: &[&str] = &[
+        "send",
+        "post",
+        "publish",
+        "share",
+        "submit",
+        "pay",
+        "buy",
+        "purchase",
+        "order",
+        "checkout",
+        "book",
+        "subscribe",
+        "transfer",
+        "withdraw",
+        "donate",
+        "delete",
+        "remove",
+        "erase",
+        "clear",
+        "reset",
+        "empty",
+        "uninstall",
+        "install",
+        "update",
+        "call",
+        "dial",
+        "confirm",
+        "accept",
+        "agree",
+        "allow",
+        "grant",
+        "approve",
+        "authorize",
+        "authorise",
+        "sign",
+        "logout",
+        "log",
+        "block",
+        "report",
+        "reply",
+        "forward",
+        "leave",
+        "unsubscribe",
+        "follow",
+        "unfollow",
+        "invite",
+        "ok",
+        "yes",
+        "done",
+        "save",
+        "join",
+        "answer",
+        "decline",
+        "restart",
+        "reboot",
+        "power",
+        "shut",
+        "end",
+    ];
+    const CASUAL: &[&str] = &["ok", "yes", "done"];
+    let label = words(&item.label);
+    let button = label.len() <= 3;
+    let most = if item.label.chars().count() <= 60 {
+        label.len()
+    } else {
+        3
+    };
+    let tag = item.tag.rsplit(['/', '.', ':']).next().unwrap_or_default();
+    let unread = !item.label.chars().any(|c| c.is_ascii_alphanumeric());
+    unread
+        || label.iter().take(most).any(|word| {
+            ACTS.contains(&word.as_str()) && (button || !CASUAL.contains(&word.as_str()))
+        })
+        || words(&tag.replace('_', " "))
+            .iter()
+            .any(|word| ACTS[..12].contains(&word.as_str()))
+}
+
+pub fn risky(item: &Item, web: bool) -> bool {
+    if !web {
+        return commits(item);
+    }
+    if item.tag.split(' ').any(|word| word == "cookies") {
+        return false;
+    }
+    let named = item.label.chars().any(|c| c.is_ascii_alphanumeric());
+    match item.kind.as_str() {
+        "link" => named && words(&item.label).len() <= 3 && commits(item),
+        "tab" | "radio" => false,
+        _ => commits(item),
+    }
+}
+
+pub fn written(screen: &Screen) -> bool {
+    screen
+        .items
+        .iter()
+        .any(|item| item.edit && !item.value.is_empty() && !searches(item))
+}
+
+fn matters(item: &Item, screen: &Screen) -> bool {
+    const LIGHT: &[&str] = &[
+        "ok", "yes", "done", "save", "join", "answer", "decline", "log", "logout", "follow",
+        "unfollow", "update", "install", "accept", "agree", "allow", "clear",
+    ];
+    if !item.label.chars().any(|c| c.is_ascii_alphanumeric()) {
+        return written(screen);
+    }
+    let label = words(&item.label);
+    let most = if label.len() <= 4 { label.len() } else { 1 };
+    let heavy = Item {
+        label: label
+            .into_iter()
+            .take(most)
+            .filter(|word| !LIGHT.contains(&word.as_str()))
+            .collect::<Vec<_>>()
+            .join(" "),
+        ..item.clone()
+    };
+    heavy.label.is_empty() && written(screen) || !heavy.label.is_empty() && commits(&heavy)
+}
+
+fn scene(screen: &Screen, work: &Work) -> String {
+    let mut lines = Vec::new();
+    let heading: Vec<String> = screen
+        .items
+        .iter()
+        .filter(|item| item.kind == "text" && !item.label.is_empty())
+        .take(2)
+        .map(|item| short(&item.label, 50))
+        .collect();
+    if !heading.is_empty() {
+        lines.push(format!("On screen: {}", heading.join(" · ")));
+    }
+    if let Some(step) = work.done.last() {
+        lines.push(format!("Step before: {step}"));
+    }
+    for item in screen.items.iter().filter(|item| !item.value.is_empty()) {
+        lines.push(format!("Typed: {}", short(&item.value, 200)));
+    }
+    lines.join("\n")
+}
+
+pub fn check(call: &ToolCall, access: Access, outside: bool, work: &mut Work) -> Check {
+    work.alone = access.works_alone();
+    let web_now = super::on_web();
+    match call {
+        ToolCall::Browse { .. } => return Check::Go,
+        ToolCall::UseApp { app, .. } => {
+            return match screens::find(app.trim()) {
+                Ok(found) => meet(&found.id, &found.name, access, outside, work),
+                Err(error) => refuse(error),
+            };
+        }
+        ToolCall::Step(Step::Look | Step::Picture) if !web_now => {
+            return match screens::look() {
+                Ok(screen) => meet(&screen.id, &screen.name, access, outside, work),
+                Err(error) => refuse(error),
+            };
+        }
+        ToolCall::Step(Step::Go(to)) if !PHONE && *to != super::steps::Place::Back => {
+            return refuse("That is only on phones. Use open with an app's name, or change_setting.");
+        }
+        ToolCall::Step(Step::Go(_) | Step::Wait { .. } | Step::Look) => return Check::Go,
+        _ => {}
+    }
+    let Some(screen) = NOW.lock().clone().filter(|now| work.apps.contains(&now.id)) else {
+        return refuse(
+            "Nothing is open yet. Call use_app with the app's name and the task, do the step look to use what is in front, or browse with a site, first.",
+        );
+    };
+    let web = screen.web();
+    if web
+        && let Some(kind) = blocked(&browse::host_of(&screen.url), "")
+            .filter(|kind| kind.starts_with("bank") || kind.starts_with("password"))
+        && !matches!(call, ToolCall::Step(step) if looks_only(step))
+        && !matches!(call, ToolCall::Browser { action, .. } if browse::reads_only(action))
+    {
+        return refuse(format!(
+            "Orryn reads but does not press or type in {kind}. The user has to do that."
+        ));
+    }
+    let desk = Desk { screen: &screen, work, access, outside, web, settings: !web && settings(&screen) };
+    match call {
+        ToolCall::Step(step) => desk.step(step),
+        ToolCall::Browser { action, text, item: number, .. } => desk.browser(action, text, *number),
+        _ => refuse("Nothing was done."),
+    }
+}
+
+fn missing() -> Check {
+    refuse("There is no item with that number. Use a number from the screen.")
+}
+
+struct Desk<'a> {
+    screen: &'a Screen,
+    work: &'a Work,
+    access: Access,
+    outside: bool,
+    web: bool,
+    settings: bool,
+}
+
+impl Desk<'_> {
+    fn approval(&self, what: String, note: &str) -> Check {
+        let scene = scene(self.screen, self.work);
+        Check::Ask(Approval {
+            id: 0,
+            title: "Go ahead with this step?",
+            text: if scene.is_empty() { what } else { format!("{what}\n{scene}") },
+            note: Some(note.into()),
+            accept: "Allow",
+            always: None,
+            rest: true,
+        })
+    }
+
+    fn ask(&self, what: String) -> Check {
+        if self.access == Access::Full {
+            return Check::Go;
+        }
+        self.approval(what, "This can send, buy, change or delete something, so Orryn asks.")
+    }
+
+    fn step(&self, step: &Step) -> Check {
+        let name = &self.screen.name;
+        match step {
+            Step::Tap { on, .. } => self.tap(on),
+            Step::Type { into, text, enter } => self.typing(into, text, *enter),
+            Step::Key(keys) => self.keys(keys),
+            Step::Zoom { .. } | Step::Swipe { .. } | Step::Drag { .. } if self.web => {
+                refuse("On a page use tap, type and scroll, or the browser tool.")
+            }
+            Step::Swipe { way: Way::Left | Way::Right, on: Target::Item(number) } => match item(*number) {
+                Some(row) => self.ask(format!("Swipe {} in {name}", called(&row))),
+                None => missing(),
+            },
+            Step::Drag { from, to } => {
+                let bin = |label: &str| {
+                    words(label).iter().any(|word| ["trash", "bin", "delete", "remove"].contains(&word.as_str()))
+                };
+                let label = |on: &Target| match on {
+                    Target::Item(number) => item(*number).map_or_else(String::new, |found| called(&found)),
+                    _ => "a place on the screen".into(),
+                };
+                let (from, to) = (label(from), label(to));
+                if self.access.works_alone() && !bin(&to) {
+                    return Check::Go;
+                }
+                self.ask(format!("Drag {from} to {to} in {name}"))
+            }
+            _ => Check::Go,
+        }
+    }
+
+    fn tap(&self, on: &Target) -> Check {
+        let name = &self.screen.name;
+        let number = match on {
+            Target::Item(number) => Some(*number),
+            Target::At(x, y) => under(self.screen, *x, *y),
+            _ => return missing(),
+        };
+        let Some(number) = number else {
+            if self.web {
+                return refuse("Tap a numbered item on a page.");
+            }
+            if self.settings {
+                return refuse("In settings Orryn presses only items it can read. Use a number from the screen.");
+            }
+            if self.access == Access::Run && !written(self.screen) {
+                return Check::Go;
+            }
+            return self.ask(format!("Press a place in {name} that has no name"));
+        };
+        match item(number) {
+            Some(found) if self.web && !found.tap => refuse("That item is only text and cannot be tapped."),
+            Some(found) if self.settings && guarded(&found) => refuse(
+                "Orryn does not change security, privacy, password, account or permission settings. The user has to do that.",
+            ),
+            Some(found)
+                if self.settings
+                    && matches!(found.kind.as_str(), "on" | "off")
+                    && (self.outside || !self.access.works_alone()) =>
+            {
+                let to = if found.kind == "on" { "off" } else { "on" };
+                self.approval(
+                    format!("Switch {} {to} in {name}", called(&found)),
+                    "This changes how your device works, so Orryn asks.",
+                )
+            }
+            Some(found)
+                if found.kind != "field"
+                    && risky(&found, self.web)
+                    && (self.access != Access::Run || matters(&found, self.screen)) =>
+            {
+                self.ask(format!("Press {} in {name}", called(&found)))
+            }
+            Some(_) => Check::Go,
+            None => missing(),
+        }
+    }
+
+    fn typing(&self, into: &Target, text: &str, enter: bool) -> Check {
+        let name = &self.screen.name;
+        let field = match into {
+            Target::Item(number) => match item(*number) {
+                Some(found) => Some(found),
+                None => return missing(),
+            },
+            Target::Focus if self.web => return refuse("Give the number of the field to type in."),
+            Target::Focus => None,
+            _ => return refuse("Tap that place first, then type without a number."),
+        };
+        let start = text.trim_start().to_lowercase();
+        if text.chars().count() > TYPED || text.contains('\0') {
+            return refuse("That text is too long to type.");
+        }
+        if ["javascript:", "data:", "vbscript:"].iter().any(|scheme| start.starts_with(scheme)) {
+            return refuse("Orryn does not type scripts into apps.");
+        }
+        if let Some(found) = &field {
+            if found.kind == "password" {
+                return refuse("Orryn does not type into password fields. The user has to do that.");
+            }
+            if !found.edit {
+                return refuse("That item is not a text field.");
+            }
+            if words(&found.label).iter().any(|word| ["terminal", "console", "shell"].contains(&word.as_str())) {
+                return refuse("Orryn does not type into terminals inside apps. Use run_command.");
+            }
+        }
+        let easy = field.as_ref().is_some_and(|field| {
+            plain_search(field, text) || self.access == Access::Run && searches(field)
+        });
+        if !enter || easy {
+            return Check::Go;
+        }
+        let place = field.map_or_else(|| "the field in use".into(), |field| called(&field));
+        self.ask(format!("Type “{}” into {place} and press Enter in {name}", short(text, 300)))
+    }
+
+    fn keys(&self, keys: &Keys) -> Check {
+        let plain = keys.mods.is_empty();
+        if PHONE && !(plain && keys.key == "enter") {
+            return refuse("A phone has only the key enter. Use tap, type, scroll, swipe, back or home.");
+        }
+        if self.web && !(plain && ["enter", "escape"].contains(&keys.key.as_str())) {
+            return refuse("On a page only enter works as a key. Use tap, type and scroll.");
+        }
+        let quiet = self.access == Access::Run && !written(self.screen);
+        match keys.weight() {
+            Weight::Never(why) => refuse(why),
+            Weight::Heavy if plain && ["enter", "space"].contains(&keys.key.as_str()) && quiet => Check::Go,
+            Weight::Heavy => self.ask(format!("Press {keys} in {}", self.screen.name)),
+            Weight::Light => Check::Go,
+        }
+    }
+
+    fn browser(&self, action: &str, text: &str, number: usize) -> Check {
+        if !self.web {
+            return refuse("This works only on a page open in the browser. Use browse first.");
+        }
+        if !browse::ACTIONS.contains(&action) {
+            return refuse("Unknown browser action.");
+        }
+        let found = item(number);
+        let needs = ["select", "check", "hover", "drag", "upload", "download"].contains(&action);
+        if needs && found.is_none() {
+            return missing();
+        }
+        if ["select", "check"].contains(&action) && found.as_ref().is_some_and(|field| field.kind == "password") {
+            return refuse("Orryn does not use password fields. The user has to do that.");
+        }
+        if !browse::asks_first(action) {
+            return Check::Go;
+        }
+        let name = &self.screen.name;
+        self.ask(match action {
+            "upload" => format!("Attach the file {} to this page", short(text, 200)),
+            "download" => {
+                let what = found.map_or_else(String::new, |item| called(&item));
+                format!("Download {what} from {name} to your Downloads/Orryn folder")
+            }
+            _ => format!("Run this script on {name}:\n{}", short(text, 400)),
+        })
+    }
+}

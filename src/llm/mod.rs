@@ -170,6 +170,9 @@ pub trait InferenceEngine: Send + Sync {
     fn supports_tools(&self) -> bool {
         false
     }
+    fn sees(&self) -> bool {
+        false
+    }
     fn warm(&self, _tools: &[Value], _context: &str, _common: &str) {}
     fn generate_stream(
         &self,

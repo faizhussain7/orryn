@@ -1,10 +1,11 @@
 #[cfg(target_os = "macos")]
 use std::process::{Command, Stdio};
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::channel;
 use std::time::{Duration, Instant};
 
+use parking_lot::Mutex;
 use serde_json::{Value, json};
 
 #[cfg(target_os = "macos")]
@@ -12,11 +13,15 @@ use super::macos as system;
 #[cfg(target_os = "macos")]
 use super::macos_controls as controls;
 #[cfg(target_os = "macos")]
+use super::macos_overlay as overlay;
+#[cfg(target_os = "macos")]
 use super::macos_screen as screen;
 #[cfg(target_os = "windows")]
 use super::windows as system;
 #[cfg(target_os = "windows")]
 use super::windows_controls as controls;
+#[cfg(target_os = "windows")]
+use super::windows_overlay as overlay;
 #[cfg(target_os = "windows")]
 use super::windows_screen as screen;
 
@@ -24,6 +29,10 @@ const ANSWER: Duration = Duration::from_secs(120);
 const PAUSE: Duration = Duration::from_millis(150);
 const PATIENCE: Duration = Duration::from_millis(900);
 const SETTLING: Duration = Duration::from_secs(3);
+const REST: Duration = Duration::from_millis(900);
+const SLACK: Duration = Duration::from_millis(120);
+const TWICE: Duration = Duration::from_secs(1);
+const GLANCE: Duration = Duration::from_millis(30);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Status {
@@ -138,6 +147,50 @@ fn photos(limit: usize) -> String {
 }
 
 static MARK: AtomicU64 = AtomicU64::new(0);
+static WATCHED: AtomicUsize = AtomicUsize::new(0);
+static MOVED: Mutex<Option<Instant>> = Mutex::new(None);
+static ESCAPED: Mutex<Option<Instant>> = Mutex::new(None);
+
+pub fn moved(escape: bool) {
+    let now = Some(Instant::now());
+    *MOVED.lock() = now;
+    if escape {
+        *ESCAPED.lock() = now;
+    }
+}
+
+fn busy() -> bool {
+    let idle = screen::idle();
+    idle < REST && MOVED.lock().is_none_or(|own| idle + SLACK < own.elapsed())
+}
+
+fn watch(on: bool) {
+    if !on {
+        if WATCHED.fetch_sub(1, Ordering::SeqCst) == 1 {
+            overlay::pill(false);
+        }
+        return;
+    }
+    if WATCHED.fetch_add(1, Ordering::SeqCst) > 0 {
+        return;
+    }
+    overlay::pill(true);
+    let _ = std::thread::Builder::new().name("orryn-watch".into()).spawn(|| {
+        let (mut held, mut last) = (true, None::<Instant>);
+        while WATCHED.load(Ordering::SeqCst) > 0 {
+            let down = screen::escape_down();
+            let own = ESCAPED.lock().is_some_and(|at| at.elapsed() < SLACK);
+            if down && !held && !own {
+                if last.is_some_and(|at| at.elapsed() < TWICE) {
+                    crate::background::stop_all();
+                }
+                last = Some(Instant::now());
+            }
+            held = down;
+            std::thread::sleep(GLANCE);
+        }
+    });
+}
 
 pub fn marked(screen: Value) -> Value {
     let mut hash = DefaultHasher::new();
@@ -194,6 +247,27 @@ pub fn call(method: &str, args: &str) -> Result<String, String> {
         "screenTap" => screen::tap(text("id"), number("item"), text("label"), text("how"))?,
         "screenType" => screen::type_text(text("id"), number("item"), text("text"))?,
         "screenPress" => screen::press(text("id"), text("key"))?,
+        "screenAct" => screen::act(text("id"), &args["act"])?,
+        "screenPicture" => {
+            screen::picture(text("id"), text("path"))?;
+            json!(true)
+        }
+        "screenMark" => {
+            let place = args["place"].as_array().map(|place| {
+                let part = |at: usize| place.get(at).and_then(Value::as_f64).unwrap_or_default();
+                [part(0), part(1), part(2), part(3)]
+            });
+            match place {
+                Some(place) => overlay::mark(Some(screen::real(text("id"), place)?), text("say")),
+                None => overlay::mark(None, ""),
+            }
+            json!(true)
+        }
+        "screenWatch" => {
+            watch(args["on"] == true);
+            json!(true)
+        }
+        "screenBusy" => json!(busy()),
         "insert" => json!(screen::insert(text("text"))),
         "openApp" => json!(system::open_app(text("name"))),
         "media" => json!(system::media(text("action"))),

@@ -41,7 +41,7 @@ public final class OrrynReplyService extends Service {
 
     private PowerManager.WakeLock lock;
 
-    private static native void nativeStop();
+    static native void nativeStop();
 
     private static native void nativeAnswer(String token, boolean yes);
 

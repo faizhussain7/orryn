@@ -10,6 +10,7 @@ use crate::controls::Setting;
 use crate::device::human_bytes;
 use crate::genui::{MetricItem, NativeAction, ProgressItem, UiBlock};
 use crate::notify::Design;
+use crate::screen::steps::Step;
 use crate::state::SharedState;
 
 mod calls;
@@ -19,11 +20,16 @@ mod regression;
 mod registry;
 
 pub use calls::{
-    call_over, contains_tool_start, extract_llm_tool_calls, strip_tool_blocks, unread_call,
-    without_calls,
+    call_over, contains_tool_start, extract_llm_tool_calls, steps_so_far, strip_tool_blocks,
+    unread_call, without_calls,
 };
 use registry::{ON_PHONE, ONLINE, TOOLS, offered_here, works_here};
-pub use registry::{about_device, example, guide, openai_tool_schemas, page_guide};
+pub use registry::{about_device, example, guide, control_guide, openai_tool_schemas, page_guide};
+
+pub fn nothing_done(why: &str) -> ToolOutput {
+    let why = if why.is_empty() { "No step was given." } else { why };
+    plain_output("Nothing was done", false, format!("Nothing was done. {why}"))
+}
 
 pub fn may_repeat(tool: &str, arguments: &serde_json::Value) -> bool {
     let call = serde_json::json!({ "name": tool, "arguments": arguments }).to_string();
@@ -407,18 +413,11 @@ pub enum ToolCall {
         app: String,
         task: String,
     },
-    Tap {
-        item: usize,
-        how: crate::screen::Press,
+    Control {
+        steps: Vec<Step>,
+        problem: String,
     },
-    TypeText {
-        item: usize,
-        text: String,
-        enter: bool,
-    },
-    PressKey {
-        key: String,
-    },
+    Step(Step),
     Browser {
         action: String,
         item: usize,
@@ -472,9 +471,8 @@ impl ToolCall {
             self,
             Self::UseApp { .. }
                 | Self::Browse { .. }
-                | Self::Tap { .. }
-                | Self::TypeText { .. }
-                | Self::PressKey { .. }
+                | Self::Control { .. }
+                | Self::Step(_)
                 | Self::Browser { .. }
         )
     }
@@ -568,9 +566,8 @@ impl ToolCall {
             Self::ChangeSetting { setting, value } => setting.doing(value),
             Self::UseApp { .. }
             | Self::Browse { .. }
-            | Self::Tap { .. }
-            | Self::TypeText { .. }
-            | Self::PressKey { .. }
+            | Self::Control { .. }
+            | Self::Step(_)
             | Self::Browser { .. } => crate::screen::doing(self),
             Self::RunCommand { .. } => "Using the terminal…".into(),
             Self::WriteFile { path, .. } => format!("Writing \"{path}\"…"),
@@ -782,9 +779,8 @@ pub fn run_tool(call: &ToolCall, state: &SharedState, chat: &str) -> ToolOutput 
         | ToolCall::WriteFile { .. }
         | ToolCall::UseApp { .. }
         | ToolCall::Browse { .. }
-        | ToolCall::Tap { .. }
-        | ToolCall::TypeText { .. }
-        | ToolCall::PressKey { .. }
+        | ToolCall::Control { .. }
+        | ToolCall::Step(_)
         | ToolCall::Browser { .. } => {
             plain_output("Needs your OK", false, "Nothing was done.".into())
         }

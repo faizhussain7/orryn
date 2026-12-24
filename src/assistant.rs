@@ -603,7 +603,7 @@ impl Desk<'_> {
         let reply = quick.as_ref().filter(|quick| self.obey(quick)).and_then(|quick| self.voice.answer(quick));
         if let Some(reply) = reply {
             self.voice.noted = reply.clone();
-            if !matches!(quick, Some(Quick::Order(_, Order::Media(_) | Order::Volume(_)))) {
+            if !matches!(quick, Some(Quick::Order(_, Order::Media(_) | Order::Volume(_) | Order::Screen(_)))) {
                 if self.aloud() {
                     self.voice.announce(&reply, &self.wake);
                 }
@@ -640,6 +640,7 @@ impl Desk<'_> {
                 Media::Next => "next",
                 Media::Back => "back",
             }),
+            Order::Screen(step) => !self.chat.guest && self.state.read().settings.use_tools && crate::screen::order(step),
             Order::Volume(volume) => match volume {
                 Volume::Up => intents::volume("up", 0),
                 Volume::Down => intents::volume("down", 0),

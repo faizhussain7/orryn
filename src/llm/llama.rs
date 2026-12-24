@@ -1004,6 +1004,10 @@ impl InferenceEngine for LlamaEngine {
         true
     }
 
+    fn sees(&self) -> bool {
+        self.eyes.is_some()
+    }
+
     fn warm(&self, tools: &[Value], context: &str, common: &str) {
         if super::asked() {
             return;

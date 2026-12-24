@@ -3,8 +3,13 @@ use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
 use serde_json::{Value, json};
-use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, RECT};
+use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, POINT, RECT};
+use windows::Win32::Graphics::Gdi::{
+    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC,
+    DeleteObject, GetDC, GetDIBits, ReleaseDC, SRCCOPY, SelectObject,
+};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoIncrementMTAUsage};
+use windows::Win32::System::SystemInformation::GetTickCount;
 use windows::Win32::System::Threading::{
     OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
@@ -24,27 +29,29 @@ use windows::Win32::UI::Accessibility::{
     UIA_TogglePatternId, UIA_TreeItemControlTypeId, UIA_ValuePatternId,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP,
-    KEYEVENTF_UNICODE, MOUSE_EVENT_FLAGS, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
-    MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEINPUT, SendInput, VIRTUAL_KEY, VK_CONTROL,
-    VK_DELETE, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SPACE, VK_TAB,
-    VK_UP,
+    GetAsyncKeyState, GetLastInputInfo, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS, KEYBDINPUT,
+    KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, LASTINPUTINFO, MOUSE_EVENT_FLAGS, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN,
+    MOUSEEVENTF_LEFTUP, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_WHEEL, MOUSEINPUT, SendInput,
+    VIRTUAL_KEY, VK_BACK, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_F1, VK_HOME, VK_LEFT, VK_LWIN, VK_MENU,
+    VK_NEXT, VK_OEM_MINUS, VK_OEM_PLUS, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP, VkKeyScanW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, FindWindowW, GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId,
-    IsIconic, IsWindowVisible, SPI_GETWORKAREA, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SWP_NOZORDER,
-    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetCursorPos, SetForegroundWindow, SetWindowPos, ShowWindow,
-    SystemParametersInfoW,
+    EnumWindows, FindWindowW, GA_ROOT, GetAncestor, GetForegroundWindow, GetWindowRect, GetWindowTextW,
+    GetWindowThreadProcessId, IsIconic, IsWindowVisible, SPI_GETWORKAREA, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE,
+    SWP_NOZORDER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetCursorPos, SetForegroundWindow, SetWindowPos, ShowWindow,
+    SystemParametersInfoW, WindowFromPoint,
 };
 use windows::core::{BOOL, BSTR, PWSTR, w};
 
-use super::desktop::{marked, settled};
+use super::desktop::{marked, moved, settled};
 use super::windows::powershell;
 
 const OPENING: Duration = Duration::from_secs(12);
 const READING: Duration = Duration::from_secs(4);
 const MOST: usize = 90;
 const LABEL: usize = 140;
+const NOTCH: i32 = 120;
+const HOLD: Duration = Duration::from_millis(250);
 
 struct Seen {
     element: IUIAutomationElement,
@@ -414,6 +421,7 @@ fn read(patient: bool) -> Result<Value, String> {
         }
         std::thread::sleep(Duration::from_millis(300));
     };
+    let whole = frame(window).ok();
     let items: Vec<Value> = found
         .iter()
         .map(|item| {
@@ -424,6 +432,7 @@ fn read(patient: bool) -> Result<Value, String> {
                 "tap": item.kind != "text",
                 "edit": item.kind == "field",
                 "tag": item.tag,
+                "place": whole.map(|whole| share(&whole, &item.place)),
             })
         })
         .collect();
@@ -460,24 +469,127 @@ fn stroke(key: VIRTUAL_KEY, unit: u16, flags: KEYBD_EVENT_FLAGS) -> INPUT {
 
 fn send(inputs: &[INPUT]) {
     unsafe { SendInput(inputs, size_of::<INPUT>() as i32) };
+    moved(false);
     std::thread::sleep(Duration::from_millis(15));
 }
 
+fn chord(held: &[VIRTUAL_KEY], code: VIRTUAL_KEY) {
+    if code == VK_ESCAPE {
+        moved(true);
+    }
+    let down = held.iter().chain([&code]).map(|code| stroke(*code, 0, KEYBD_EVENT_FLAGS(0)));
+    let up = [&code].into_iter().chain(held.iter().rev()).map(|code| stroke(*code, 0, KEYEVENTF_KEYUP));
+    send(&down.chain(up).collect::<Vec<_>>());
+}
+
 fn key(code: VIRTUAL_KEY) {
-    send(&[
-        stroke(code, 0, KEYBD_EVENT_FLAGS(0)),
-        stroke(code, 0, KEYEVENTF_KEYUP),
-    ]);
+    chord(&[], code);
 }
 
 fn shortcut(letter: u8) {
-    let letter = VIRTUAL_KEY(letter.into());
-    send(&[
-        stroke(VK_CONTROL, 0, KEYBD_EVENT_FLAGS(0)),
-        stroke(letter, 0, KEYBD_EVENT_FLAGS(0)),
-        stroke(letter, 0, KEYEVENTF_KEYUP),
-        stroke(VK_CONTROL, 0, KEYEVENTF_KEYUP),
-    ]);
+    chord(&[VK_CONTROL], VIRTUAL_KEY(letter.into()));
+}
+
+fn combination(name: &str, held: &[Value]) -> Result<(), String> {
+    const NAMED: &[(&str, VIRTUAL_KEY)] = &[
+        ("enter", VK_RETURN),
+        ("tab", VK_TAB),
+        ("space", VK_SPACE),
+        ("delete", VK_BACK),
+        ("escape", VK_ESCAPE),
+        ("left", VK_LEFT),
+        ("right", VK_RIGHT),
+        ("up", VK_UP),
+        ("down", VK_DOWN),
+        ("page_up", VK_PRIOR),
+        ("page_down", VK_NEXT),
+        ("home", VK_HOME),
+        ("end", VK_END),
+    ];
+    let mut held: Vec<VIRTUAL_KEY> = held
+        .iter()
+        .filter_map(|part| match part.as_str()? {
+            "cmd" | "ctrl" => Some(VK_CONTROL),
+            "alt" => Some(VK_MENU),
+            "shift" => Some(VK_SHIFT),
+            "win" => Some(VK_LWIN),
+            _ => None,
+        })
+        .collect();
+    let numbered = name.strip_prefix('f').and_then(|number| number.parse::<u16>().ok()).filter(|at| (1..=12).contains(at));
+    let known = NAMED.iter().find(|(known, _)| *known == name).map(|(_, code)| *code);
+    if let Some(code) = known.or(numbered.map(|at| VIRTUAL_KEY(VK_F1.0 + at - 1))) {
+        chord(&held, code);
+        return Ok(());
+    }
+    let letter = name.chars().next().ok_or("That key is not supported")?;
+    if held.iter().all(|part| *part == VK_SHIFT) {
+        let upper = !held.is_empty();
+        write(&if upper { letter.to_uppercase().to_string() } else { letter.to_string() });
+        return Ok(());
+    }
+    let mut units = [0u16; 2];
+    let unit = letter.encode_utf16(&mut units)[0];
+    let found = unsafe { VkKeyScanW(unit) };
+    let code = if found >= 0 {
+        if found & 0x100 != 0 && !held.contains(&VK_SHIFT) {
+            held.push(VK_SHIFT);
+        }
+        found as u16 & 0xff
+    } else if letter.is_ascii_alphanumeric() {
+        letter.to_ascii_uppercase() as u16
+    } else {
+        return Err("That key is not on this keyboard".into());
+    };
+    chord(&held, VIRTUAL_KEY(code));
+    Ok(())
+}
+
+pub fn idle() -> Duration {
+    let mut last = LASTINPUTINFO { cbSize: size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
+    let read = unsafe { GetLastInputInfo(&mut last) }.as_bool();
+    let passed = unsafe { GetTickCount() }.wrapping_sub(last.dwTime);
+    if read { Duration::from_millis(passed.into()) } else { Duration::MAX }
+}
+
+pub fn escape_down() -> bool {
+    let state = unsafe { GetAsyncKeyState(VK_ESCAPE.0.into()) };
+    state < 0
+}
+
+fn frame(window: HWND) -> Result<RECT, String> {
+    let mut place = RECT::default();
+    unsafe { GetWindowRect(window, &mut place) }.map_err(said)?;
+    if place.right > place.left && place.bottom > place.top {
+        Ok(place)
+    } else {
+        Err("That app has no open window".into())
+    }
+}
+
+fn share(whole: &RECT, inner: &RECT) -> [i32; 4] {
+    let part = |value: i32, whole: i32| (i64::from(value) * 1000 / i64::from(whole)) as i32;
+    let (wide, high) = (whole.right - whole.left, whole.bottom - whole.top);
+    [
+        part(inner.left - whole.left, wide),
+        part(inner.top - whole.top, high),
+        part(inner.right - inner.left, wide),
+        part(inner.bottom - inner.top, high),
+    ]
+}
+
+fn at(whole: &RECT, x: f64, y: f64) -> POINT {
+    let part = |start: i32, end: i32, share: f64| start + (f64::from(end - start) * share / 1000.0) as i32;
+    POINT { x: part(whole.left, whole.right, x), y: part(whole.top, whole.bottom, y) }
+}
+
+fn belongs(window: HWND, at: POINT) -> Result<POINT, String> {
+    let hit = unsafe { WindowFromPoint(at) };
+    if unsafe { GetAncestor(hit, GA_ROOT) } == window || owner(hit) == owner(window) {
+        Ok(at)
+    } else {
+        Err("Something else covers that place".into())
+    }
 }
 
 pub fn arrange(how: &str) -> Result<bool, String> {
@@ -541,29 +653,159 @@ pub fn insert(text: &str) -> bool {
     true
 }
 
-fn click(place: RECT, how: &str) {
-    let _ = unsafe {
-        SetCursorPos(
-            (place.left + place.right) / 2,
-            (place.top + place.bottom) / 2,
-        )
-    };
-    let button = |flags: MOUSE_EVENT_FLAGS| INPUT {
+fn button(flags: MOUSE_EVENT_FLAGS, turn: i32) -> INPUT {
+    INPUT {
         r#type: INPUT_MOUSE,
         Anonymous: INPUT_0 {
             mi: MOUSEINPUT {
                 dwFlags: flags,
+                mouseData: turn as u32,
                 ..Default::default()
             },
         },
+    }
+}
+
+fn point(at: POINT) {
+    let _ = unsafe { SetCursorPos(at.x, at.y) };
+    moved(false);
+    std::thread::sleep(Duration::from_millis(12));
+}
+
+fn wheel(place: POINT, across: i32, down: i32) {
+    point(place);
+    for _ in 0..5 {
+        if down != 0 {
+            send(&[button(MOUSEEVENTF_WHEEL, -down * NOTCH)]);
+        }
+        if across != 0 {
+            send(&[button(MOUSEEVENTF_HWHEEL, across * NOTCH)]);
+        }
+    }
+}
+
+fn drag(from: POINT, to: POINT) {
+    const PARTS: i32 = 24;
+    point(from);
+    send(&[button(MOUSEEVENTF_LEFTDOWN, 0)]);
+    std::thread::sleep(HOLD);
+    for part in 1..=PARTS {
+        point(POINT { x: from.x + (to.x - from.x) * part / PARTS, y: from.y + (to.y - from.y) * part / PARTS });
+    }
+    std::thread::sleep(HOLD);
+    send(&[button(MOUSEEVENTF_LEFTUP, 0)]);
+}
+
+pub fn real(id: &str, [x, y, wide, high]: [f64; 4]) -> Result<(f64, f64, f64, f64), String> {
+    let whole = frame(ensure(id)?)?;
+    let (from, to) = (at(&whole, x, y), at(&whole, x + wide, y + high));
+    Ok((from.x.into(), from.y.into(), (to.x - from.x).into(), (to.y - from.y).into()))
+}
+
+pub fn picture(id: &str, path: &str) -> Result<(), String> {
+    let place = frame(ensure(id)?)?;
+    let (wide, high) = (place.right - place.left, place.bottom - place.top);
+    let mut pixels = vec![0u8; wide as usize * high as usize * 4];
+    let mut info = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: wide,
+            biHeight: -high,
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            ..Default::default()
+        },
+        ..Default::default()
     };
+    let taken = unsafe {
+        let screen = GetDC(None);
+        let memory = CreateCompatibleDC(Some(screen));
+        let bitmap = CreateCompatibleBitmap(screen, wide, high);
+        let before = SelectObject(memory, bitmap.into());
+        let copied = BitBlt(memory, 0, 0, wide, high, Some(screen), place.left, place.top, SRCCOPY).is_ok();
+        SelectObject(memory, before);
+        let (lines, to) = (high as u32, Some(pixels.as_mut_ptr().cast()));
+        let read = GetDIBits(screen, bitmap, 0, lines, to, &mut info, DIB_RGB_COLORS);
+        let _ = DeleteObject(bitmap.into());
+        let _ = DeleteDC(memory);
+        ReleaseDC(None, screen);
+        copied && read > 0
+    };
+    if !taken {
+        return Err("The picture could not be taken".into());
+    }
+    for pixel in pixels.chunks_exact_mut(4) {
+        pixel.swap(0, 2);
+        pixel[3] = 255;
+    }
+    image::save_buffer(path, &pixels, wide as u32, high as u32, image::ExtendedColorType::Rgba8)
+        .map_err(|_| "The picture could not be saved".to_string())
+}
+
+fn into_focus(text: &str) -> Result<(), String> {
+    let focused = unsafe { automation()?.GetFocusedElement() }.map_err(|_| "No field is in use. Tap one first")?;
+    if unsafe { focused.CurrentIsPassword() }.is_ok_and(|yes| yes.as_bool()) {
+        return Err("Orryn does not type into password fields".into());
+    }
+    let kind = unsafe { focused.CurrentControlType() }.unwrap_or_default();
+    if [UIA_ButtonControlTypeId, UIA_HyperlinkControlTypeId, UIA_CheckBoxControlTypeId].contains(&kind) {
+        return Err("No field is in use. Tap one first".into());
+    }
+    write(text);
+    Ok(())
+}
+
+pub fn act(id: &str, act: &Value) -> Result<Value, String> {
+    let window = if id.is_empty() { unsafe { GetForegroundWindow() } } else { ensure(id)? };
+    if window.is_invalid() || owner(window) == std::process::id() {
+        return Err("Open an app first".into());
+    }
+    let word = |key: &str| act[key].as_str().unwrap_or_default();
+    let spot = |x: &str, y: &str| {
+        let number = |key: &str| act[key].as_f64().unwrap_or(500.0);
+        belongs(window, at(&frame(window)?, number(x), number(y)))
+    };
+    let toward = |way: &str| match way {
+        "up" => (0, -1),
+        "down" => (0, 1),
+        "left" => (-1, 0),
+        _ => (1, 0),
+    };
+    match word("op") {
+        "look" => return read(true),
+        "touch" => {
+            let place = spot("x", "y")?;
+            click(RECT { left: place.x, top: place.y, right: place.x, bottom: place.y }, word("how"));
+        }
+        "key" => combination(word("key"), act["mods"].as_array().map_or(&[], Vec::as_slice))?,
+        "write" => into_focus(word("text"))?,
+        "go" if word("to") == "back" => chord(&[VK_MENU], VK_LEFT),
+        "go" if word("to") == "home" => combination("d", &[json!("win")])?,
+        "scroll" => {
+            let (across, down) = toward(word("way"));
+            wheel(spot("x", "y")?, across, down);
+        }
+        "swipe" => {
+            let (across, down) = toward(word("way"));
+            wheel(spot("x", "y")?, -across, -down);
+        }
+        "drag" => drag(spot("x", "y")?, spot("to_x", "to_y")?),
+        "zoom" => chord(&[VK_CONTROL], if act["closer"] == true { VK_OEM_PLUS } else { VK_OEM_MINUS }),
+        _ => return Err("That step is not supported here".into()),
+    }
+    after()
+}
+
+fn click(place: RECT, how: &str) {
+    point(POINT { x: (place.left + place.right) / 2, y: (place.top + place.bottom) / 2 });
     let (down, up) = if how == "menu" {
         (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP)
     } else {
         (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP)
     };
     for _ in 0..if how == "double" { 2 } else { 1 } {
-        send(&[button(down), button(up)]);
+        send(&[button(down, 0), button(up, 0)]);
     }
 }
 
@@ -714,20 +956,6 @@ pub fn press(id: &str, name: &str) -> Result<Value, String> {
     let window = ensure(id)?;
     match name {
         "enter" => key(VK_RETURN),
-        "back" | "escape" => key(VK_ESCAPE),
-        "tab" => key(VK_TAB),
-        "space" => key(VK_SPACE),
-        "left" => key(VK_LEFT),
-        "right" => key(VK_RIGHT),
-        "up" => key(VK_UP),
-        "down" => key(VK_DOWN),
-        "copy" => shortcut(b'C'),
-        "paste" => shortcut(b'V'),
-        "select_all" => shortcut(b'A'),
-        "undo" => shortcut(b'Z'),
-        "find" => shortcut(b'F'),
-        "new" => shortcut(b'N'),
-        "save" => shortcut(b'S'),
         "scroll_down" | "scroll_up" => {
             let down = name == "scroll_down";
             if !scrolled(window, down).unwrap_or(false) {

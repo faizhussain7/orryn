@@ -160,6 +160,14 @@ public final class OrrynBridge {
                         args.getString("text"));
             case "screenPress":
                 return OrrynControlService.press(args.getString("id"), args.getString("key"));
+            case "screenAct":
+                return OrrynControlService.act(args.getString("id"), args.getJSONObject("act"));
+            case "screenPicture":
+                return OrrynControlService.picture(args.getString("id"), args.getString("path"));
+            case "screenMark":
+                return OrrynControlService.mark(args.getString("id"), args.optJSONArray("place"),
+                        args.getString("say"));
+            case "screenWatch": return OrrynControlService.watch(args.getBoolean("on"));
             case "webGo": return OrrynWeb.go(activity.get(), args.getString("url"), args.getString("guard"), args.optBoolean("keep"));
             case "webShot": return OrrynWeb.shot();
             case "webDownload": return OrrynWeb.download(args.getString("op"));

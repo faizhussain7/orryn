@@ -23,7 +23,7 @@ pub fn page(app: &App, pal: &Pal, kit: &Kit, page: Page, width: f32) -> El {
         Page::Assistant => assistant(app, pal, kit, &settings),
         Page::Voice => voice(app, pal, kit, &settings, width),
         Page::Routines => routines::page(app, pal, kit),
-        Page::Activity => activity::page(app, pal),
+        Page::Activity => activity::page(app, pal, kit),
         Page::Replies => replies(pal, kit, &settings),
         Page::Web => web(pal, kit, &settings),
         Page::General => general(app, pal, kit, &settings, width),

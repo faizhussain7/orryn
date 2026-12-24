@@ -118,6 +118,56 @@ fn every_browser_action_becomes_a_browser_call() {
     }
 }
 
+fn steps(text: &str) -> String {
+    match extract_llm_tool_calls(text).into_iter().next() {
+        Some((_, Ok(ToolCall::Control { steps, .. }))) => {
+            steps.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ")
+        }
+        other => panic!("{text} became {other:?}"),
+    }
+}
+
+#[test]
+fn every_way_of_asking_for_a_step_becomes_control() {
+    let call = |name: &str, args: Value| format!("<tool_call>{}</tool_call>", json!({ "name": name, "arguments": args }));
+    for (text, wanted) in [
+        (call("control", json!({ "steps": ["open Notes", "tap 2"] })), "open Notes, tap 2"),
+        (call("control", json!({ "steps": "open Notes; tap 2" })), "open Notes, tap 2"),
+        (call("control", json!(["tap 2"])), "tap 2"),
+        (call("tap", json!({ "item": 4 })), "tap 4"),
+        (call("click", json!({ "x": 500, "y": 300 })), "tap at 500 300"),
+        (call("type_text", json!({ "item": 3, "text": "it's me", "enter": true })), "type 3 'it's me' enter"),
+        (call("press_key", json!({ "key": "enter" })), "key enter"),
+        (call("scroll", json!({ "direction": "up" })), "scroll up"),
+        (call("go_back", json!({})), "back"),
+        ("<tool_call>control(steps=[\"tap 2\", \"type 3 'hi'\"])</tool_call>".into(), "tap 2, type 3 'hi'"),
+        ("<|tool_call>call:control{steps:[<|\"|>tap 2<|\"|>]}<tool_call|>".into(), "tap 2"),
+        ("<tool_call>{\"name\":\"control\",\"arguments\":{\"steps\":[\"tap 2\",\"tap 3\",\"ta".into(), "tap 2, tap 3"),
+    ] {
+        assert_eq!(steps(&text), wanted, "{text}");
+    }
+}
+
+#[test]
+fn steps_run_early_only_when_nothing_comes_before_them() {
+    let start = "<tool_call>{\"name\":\"control\",\"arguments\":{\"steps\":[\"tap 1\", ";
+    for text in [
+        start.to_string(),
+        "<tool_call>control(steps=[\"tap 1\", ".into(),
+        "<|tool_call>call:control{steps:[<|\"|>tap 1<|\"|>, ".into(),
+    ] {
+        assert_eq!(super::steps_so_far(&text), Some((vec!["tap 1".to_string()], false)), "{text}");
+    }
+    for text in [
+        format!("<tool_call>{{\"name\":\"use_app\",\"arguments\":{{\"app\":\"Notes\"}}}}</tool_call>{start}"),
+        "<tool_call>[use_app(app=\"Notes\"), control(steps=[\"tap 1\", ".into(),
+        "I control the steps [\"tap 1\", ".into(),
+        "<tool_call>{\"name\":\"browse\",\"arguments\":{\"target\":\"control steps\"}}".into(),
+    ] {
+        assert_eq!(super::steps_so_far(&text), None, "{text}");
+    }
+}
+
 #[test]
 fn a_tool_that_does_not_exist_is_never_made_up() {
     let text = "<tool_call>{\"name\":\"format_the_disk\",\"arguments\":{}}</tool_call>";

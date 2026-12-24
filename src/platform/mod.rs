@@ -7,6 +7,8 @@ mod macos;
 #[cfg(target_os = "macos")]
 mod macos_controls;
 #[cfg(target_os = "macos")]
+mod macos_overlay;
+#[cfg(target_os = "macos")]
 mod macos_screen;
 #[cfg(any(target_os = "android", target_os = "macos", target_os = "windows"))]
 pub mod shell;
@@ -15,6 +17,8 @@ pub mod voice;
 mod windows;
 #[cfg(target_os = "windows")]
 mod windows_controls;
+#[cfg(target_os = "windows")]
+mod windows_overlay;
 #[cfg(target_os = "windows")]
 mod windows_screen;
 
@@ -165,8 +169,54 @@ pub mod assist {
 }
 
 pub mod screens {
+    use std::sync::Arc;
+
+    use serde::Serialize;
+
     use super::*;
     use crate::screen::{App, Screen};
+
+    #[derive(Serialize)]
+    #[serde(tag = "op", rename_all = "lowercase")]
+    pub enum Act<'a> {
+        Look,
+        Touch { x: u16, y: u16, how: &'a str },
+        Key { mods: Vec<&'a str>, key: &'a str },
+        Write { text: &'a str },
+        Go { to: &'a str },
+        Scroll { x: u16, y: u16, way: &'a str },
+        Swipe { x: u16, y: u16, way: &'a str },
+        Drag { x: u16, y: u16, to_x: u16, to_y: u16 },
+        Zoom { x: u16, y: u16, closer: bool },
+    }
+
+    pub fn act(id: &str, act: &Act) -> Result<Screen, String> {
+        call("screenAct", json!({ "id": id, "act": act }))
+    }
+
+    pub fn mark(id: &str, on: Option<([i32; 4], &str)>) -> Result<(), String> {
+        let (place, say) = on.unzip();
+        call::<bool>("screenMark", json!({ "id": id, "place": place, "say": say.unwrap_or_default() })).map(|_| ())
+    }
+
+    pub fn watch(on: bool) {
+        let _ = call::<bool>("screenWatch", json!({ "on": on }));
+    }
+
+    pub fn busy() -> bool {
+        !cfg!(target_os = "android") && call("screenBusy", json!({})).unwrap_or(false)
+    }
+
+    pub fn picture(id: &str) -> Result<Arc<[u8]>, String> {
+        let folder = crate::paths::data_dir().join("incoming-photos");
+        std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
+        let path = folder.join(format!("{}.png", uuid::Uuid::new_v4().simple()));
+        let taken = call::<bool>("screenPicture", json!({ "id": id, "path": path }))
+            .and_then(|_| std::fs::read(&path).map_err(|e| e.to_string()))
+            .and_then(|bytes| crate::photo::prepare(&bytes));
+        let _ = std::fs::remove_file(&path);
+        taken
+    }
 
     pub fn find(app: &str) -> Result<App, String> {
         call("screenFind", json!({ "app": app }))

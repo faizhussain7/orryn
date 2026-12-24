@@ -12,8 +12,11 @@ use crate::models::{
     is_runnable_gguf, local_path,
 };
 use crate::paths;
+use crate::screen::{learned::Task, steps::Step};
 use crate::storage;
 use crate::suggest::Starters;
+
+const TASKS: usize = 60;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppSettings {
@@ -36,6 +39,8 @@ pub struct AppSettings {
     pub access: crate::access::Access,
     #[serde(default = "enabled")]
     pub show_cards: bool,
+    #[serde(default = "enabled")]
+    pub learn_tasks: bool,
     #[serde(default)]
     pub thinking: Thinking,
     #[serde(default)]
@@ -119,6 +124,7 @@ impl Default for AppSettings {
             use_tools: true,
             access: crate::access::Access::Ask,
             show_cards: true,
+            learn_tasks: true,
             thinking: Thinking::Auto,
             thinking_limit: 0,
             show_usage: true,
@@ -277,6 +283,7 @@ pub struct OrrynState {
     pub memories: Vec<MemoryItem>,
     pub sessions: Vec<ChatSession>,
     pub starters: Vec<Starters>,
+    pub tasks: Vec<Task>,
     pub model_status: HashMap<ModelId, ModelStatus>,
     pub downloads: HashMap<ModelId, DownloadProgress>,
     pub catalog: Vec<ModelInfo>,
@@ -334,8 +341,11 @@ impl OrrynState {
             &key,
         );
 
+        let tasks = storage::load_vault::<Task>(&dir, storage::TASKS_ENC, storage::TASKS_PLAIN, &key);
+
         let mut state = Self {
             starters: starters.items,
+            tasks: tasks.items,
             settings,
             storage_warning: memories.warning.or(sessions.warning),
             graphics_failed,
@@ -370,6 +380,7 @@ impl OrrynState {
             memories: Vec::new(),
             sessions: Vec::new(),
             starters: Vec::new(),
+            tasks: Vec::new(),
             model_status: HashMap::new(),
             downloads: HashMap::new(),
             catalog: fallback_catalog(&device),
@@ -552,6 +563,39 @@ impl OrrynState {
         self.drop_oldest();
         self.save_sessions();
         Ok(added)
+    }
+
+    pub fn practised(&self, request: &str) -> Option<Vec<Step>> {
+        let known = self.settings.learn_tasks.then(|| self.tasks.iter().find(|task| task.fits(request)))??;
+        Some(known.steps.clone())
+    }
+
+    pub fn learn_task(&mut self, mut task: Task) {
+        if !self.settings.learn_tasks {
+            return;
+        }
+        let known = self.tasks.iter().position(|known| known.fits(&task.asked));
+        task.used = known.map_or(0, |at| self.tasks.remove(at).used) + 1;
+        self.tasks.insert(0, task);
+        self.tasks.truncate(TASKS);
+        self.write_tasks();
+    }
+
+    pub fn forget_task(&mut self, request: &str) {
+        self.tasks.retain(|task| !task.fits(request));
+        self.write_tasks();
+    }
+
+    pub fn forget_tasks(&mut self) {
+        self.tasks.clear();
+        self.write_tasks();
+    }
+
+    fn write_tasks(&mut self) {
+        if !self.ephemeral {
+            let result = write_vault(false, storage::TASKS_ENC, &self.tasks);
+            self.note_save(&result);
+        }
     }
 
     pub fn save_starters(&mut self, starters: Starters) {

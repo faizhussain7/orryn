@@ -3,11 +3,18 @@ use serde_json::Value;
 use crate::controls::Setting;
 use crate::notify::{Design, Link};
 
+use crate::screen::steps;
+
 use super::registry::{COMPUTER_FACTS, FACTS, PHONE_FACTS, TOOLS, fact, tool_parameters_schema};
 use super::{DevicePerm, ToolCall, parse_event_draft};
 
 pub type Read = (crate::llm::ToolCallRecord, Result<ToolCall, String>);
 
+const ON_SCREEN: &[&str] = &[
+    "tap", "click", "double_tap", "double_click", "long_press", "right_click", "type", "type_text", "input_text",
+    "press", "press_key", "key", "scroll", "scroll_down", "scroll_up", "swipe", "drag", "zoom", "look", "back",
+    "go_back", "home", "go_home", "wait", "point",
+];
 const OPEN: &str = "<tool_call>";
 const CLOSE: &str = "</tool_call>";
 const MARKS: &[(&str, &str)] = &[
@@ -200,7 +207,7 @@ fn python_calls(text: &str) -> Vec<Value> {
             .unwrap_or_default();
         let mut args = serde_json::Map::new();
         let mut pieces = Vec::new();
-        let (mut quote, mut escaped, mut piece) = (None, false, String::new());
+        let (mut quote, mut escaped, mut deep, mut piece) = (None, false, 0usize, String::new());
         let mut end = inner.len();
         for (at, c) in inner.char_indices() {
             match quote {
@@ -217,14 +224,21 @@ fn python_calls(text: &str) -> Vec<Value> {
                     quote = Some(c);
                     piece.push('\u{1}');
                 }
-                None if c == ',' || c == ')' => {
+                None if deep == 0 && (c == ',' || c == ')') => {
                     pieces.push(std::mem::take(&mut piece));
                     if c == ')' {
                         end = at + 1;
                         break;
                     }
                 }
-                _ => piece.push(c),
+                _ => {
+                    match (quote, c) {
+                        (None, '[' | '{' | '(') => deep += 1,
+                        (None, ']' | '}' | ')') => deep = deep.saturating_sub(1),
+                        _ => {}
+                    }
+                    piece.push(c);
+                }
             }
         }
         for piece in pieces {
@@ -232,6 +246,7 @@ fn python_calls(text: &str) -> Vec<Value> {
                 let value = value.trim();
                 let found = match value.strip_prefix('\u{1}') {
                     Some(text) => Value::String(text.trim_end_matches('\u{1}').to_string()),
+                    None if value.starts_with("[\u{1}") => value.split('\u{1}').skip(1).step_by(2).collect(),
                     None => scalar(value),
                 };
                 args.insert(key.trim().to_string(), found);
@@ -299,6 +314,13 @@ pub fn extract_llm_tool_calls(text: &str) -> Vec<Read> {
                 seq += 1;
                 calls.extend(parse_tool_value(&call, seq));
             }
+        }
+        if calls.len() == before
+            && let Some((steps, _)) = steps_so_far(&format!("{btrim}]")).filter(|(steps, _)| !steps.is_empty())
+        {
+            seq += 1;
+            let call = serde_json::json!({ "name": "control", "arguments": { "steps": steps } });
+            calls.extend(parse_tool_value(&call, seq));
         }
         if calls.len() == before
             && let Some(spec) = TOOLS.iter().find(|spec| btrim.contains(spec.name))
@@ -403,6 +425,24 @@ pub fn extract_llm_tool_calls(text: &str) -> Vec<Read> {
     }
 
     calls
+}
+
+pub fn steps_so_far(text: &str) -> Option<(Vec<String>, bool)> {
+    let plain = QUOTES[..2].iter().fold(canonical(text), |text, quote| text.replace(quote, "\""));
+    if !contains_tool_start(&plain) {
+        return None;
+    }
+    let (before, after) = plain.split_once("control")?;
+    if ["</tool_call>", "</function>", "}", ")"].iter().any(|end| before.contains(end)) {
+        return None;
+    }
+    let after = &after[after.find("steps")? + "steps".len()..];
+    let list = after.find('[')?;
+    let between = |c: char| c.is_whitespace() || "\":=>".contains(c);
+    if after.contains("control") || !after[..list].chars().all(between) {
+        return None;
+    }
+    Some(steps::complete(&after[list + 1..]))
 }
 
 fn parse_xml_function_call(raw: &str, seq: usize) -> Option<Read> {
@@ -652,19 +692,11 @@ fn parse_tool_value(val: &Value, seq: usize) -> Option<Read> {
                 }
             })
         }
-        "tap" | "click" => Some(ToolCall::Tap {
-            item: arg_i64("item", 0).max(0) as usize,
-            how: crate::screen::Press::named(&arg_str("how")),
-        }),
-        "type_text" => Some(ToolCall::TypeText {
-            item: arg_i64("item", 0).max(0) as usize,
-            text: match args.get("text") {
-                Some(Value::String(text)) => text.clone(),
-                Some(Value::Null) | None => String::new(),
-                Some(other) => other.to_string(),
-            },
-            enter: arg_yes("enter"),
-        }),
+        "control" => {
+            let given = ["steps", "step", "actions", "action"].iter().find_map(|key| args.get(*key));
+            let (steps, problem) = steps::read_all(given.unwrap_or(&Value::Null));
+            Some(ToolCall::Control { steps, problem })
+        }
         "browser" if crate::browse::READY => {
             let action = arg_str("action").to_ascii_lowercase();
             crate::browse::ACTIONS
@@ -678,9 +710,12 @@ fn parse_tool_value(val: &Value, seq: usize) -> Option<Read> {
                     seconds: arg_i64("seconds", 8).max(1) as u64,
                 })
         }
-        "press_key" => Some(ToolCall::PressKey {
-            key: arg_str("key").to_ascii_lowercase(),
-        }),
+        verb if ON_SCREEN.contains(&verb) => {
+            let mut step = args.clone();
+            step["action"] = verb.into();
+            let (steps, problem) = steps::read_all(&step);
+            Some(ToolCall::Control { steps, problem })
+        }
         "plan" | "update_plan" | "todo" | "todo_write" => Some(ToolCall::Plan {
             steps: args
                 .get("steps")
@@ -806,12 +841,14 @@ fn fitted(name: &str, given: Option<&Value>, whole: &Value) -> Value {
         Some(Value::Object(args)) => args.clone(),
         Some(Value::String(text)) => match loose_json(text) {
             Some(Value::Object(args)) => args,
+            Some(list @ Value::Array(_)) => only.iter().map(|key| (key.clone(), list.clone())).collect(),
             _ => only
                 .iter()
                 .filter(|_| !text.trim().is_empty())
                 .map(|key| (key.clone(), Value::from(text.trim())))
                 .collect(),
         },
+        Some(list @ Value::Array(_)) => only.iter().map(|key| (key.clone(), list.clone())).collect(),
         Some(_) => serde_json::Map::new(),
         None => whole
             .as_object()
@@ -1137,8 +1174,8 @@ mod tests {
             extract_llm_tool_calls(&text).remove(0).1
         };
         assert!(matches!(
-            read("press_key", "{\"key\":\"scroll_down\"}"),
-            Ok(ToolCall::PressKey { key }) if key == "scroll_down"
+            read("control", "{\"steps\":[\"scroll down\"]}"),
+            Ok(ToolCall::Control { steps, .. }) if steps[0].to_string() == "scroll down"
         ));
         if crate::browse::READY {
             assert!(matches!(

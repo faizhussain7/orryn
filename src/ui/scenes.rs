@@ -88,7 +88,9 @@ pub const SCENES: &[Scene] = &[
     }),
     ("set-activity", |app| {
         done(app);
+        learned(app);
         setting(app, Page::Activity);
+        app.unfolded = Some("Learned tasks");
     }),
     ("set-activity-none", |app| setting(app, Page::Activity)),
     ("chat", conversation),
@@ -456,6 +458,17 @@ fn routines(app: &mut App) {
         one("Good morning", "What is on my calendar today, and how much battery do I have?", Some(450), 0b001_1111, true),
         one("Leaving home", "What is my next event, and where is it?", None, 0, true),
     ];
+}
+
+fn learned(app: &mut App) {
+    use crate::screen::{learned::Task, steps};
+    for (asked, lines) in [
+        ("Play my workout list", ["open Music", "tap 'Library'", "tap 'Workout'"]),
+        ("Turn on dark theme", ["open Settings", "tap 'Display'", "tap 'Dark theme'"]),
+    ] {
+        let steps = lines.iter().filter_map(|line| steps::read(line)).collect();
+        app.state.write().tasks.push(Task { asked: asked.into(), steps, used: 2 });
+    }
 }
 
 fn done(app: &mut App) {

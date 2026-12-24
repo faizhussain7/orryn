@@ -6,22 +6,36 @@ import android.app.KeyguardManager;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
+import android.graphics.Bitmap;
 import android.graphics.Path;
+import android.graphics.PointF;
 import android.graphics.Rect;
+import android.graphics.RectF;
+import android.hardware.HardwareBuffer;
 import android.os.Bundle;
 import android.os.Looper;
 import android.os.PowerManager;
 import android.os.SystemClock;
 import android.provider.Settings;
+import android.view.Display;
+import android.view.WindowManager;
 import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
+import android.view.accessibility.AccessibilityWindowInfo;
 
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.OutputStream;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 public final class OrrynControlService extends AccessibilityService {
     private static final int MOST_ITEMS = 70;
@@ -34,11 +48,19 @@ public final class OrrynControlService extends AccessibilityService {
     private static final long CONNECT_MS = 4_000;
     private static final long TOUCH_MS = 60;
     private static final long HOLD_MS = 700;
+    private static final long SWIPE_MS = 300;
+    private static final long DRAG_MS = 700;
+    private static final long PICTURE_MS = 5_000;
+    private static final String SYSTEM = "com.android.systemui";
+    private static final String SHADE = "android.shade";
 
     private static volatile OrrynControlService live;
     private static volatile long changed;
 
     private final List<AccessibilityNodeInfo> seen = new ArrayList<>();
+    private OrrynOverlay overlay;
+    private boolean shade;
+    private int watching;
 
     static boolean allowed(Context context) {
         if (live != null) {
@@ -74,6 +96,7 @@ public final class OrrynControlService extends AccessibilityService {
 
     @Override
     protected void onServiceConnected() {
+        overlay = new OrrynOverlay(this);
         live = this;
     }
 
@@ -124,9 +147,10 @@ public final class OrrynControlService extends AccessibilityService {
         while (target != null && !(menu ? target.isLongClickable() : target.isClickable())) {
             target = target.getParent();
         }
-        if (how.equals("pointer") || target == null || !target.performAction(menu
+        boolean plain = how.equals("press") || menu;
+        if (!plain || target == null || !target.performAction(menu
                 ? AccessibilityNodeInfo.ACTION_LONG_CLICK : AccessibilityNodeInfo.ACTION_CLICK)) {
-            service.touch(node, menu ? HOLD_MS : TOUCH_MS);
+            service.touch(node, how);
         }
         SystemClock.sleep(250);
         return service.read();
@@ -197,6 +221,392 @@ public final class OrrynControlService extends AccessibilityService {
         return service.read();
     }
 
+    static synchronized JSONObject act(String app, JSONObject act) throws JSONException {
+        OrrynControlService service = get();
+        String op = act.getString("op");
+        if (op.equals("go")) {
+            service.go(act.getString("to"));
+        } else {
+            if (!app.isEmpty()) {
+                service.ensure(app);
+            }
+            service.act(app, op, act);
+        }
+        SystemClock.sleep(250);
+        return service.read();
+    }
+
+    static synchronized boolean picture(String app, String path) throws IOException {
+        OrrynControlService service = get();
+        service.ensure(app);
+        service.overlay.aside(true);
+        try {
+            SystemClock.sleep(80);
+            service.capture(path);
+        } finally {
+            service.overlay.aside(false);
+        }
+        return true;
+    }
+
+    static synchronized boolean mark(String app, JSONArray place, String say) throws JSONException {
+        OrrynControlService service = get();
+        if (place == null) {
+            service.overlay.mark(null, "");
+            return true;
+        }
+        service.ensure(app);
+        PointF start = service.point(place.getDouble(0), place.getDouble(1));
+        PointF end = service.point(place.getDouble(0) + place.getDouble(2),
+                place.getDouble(1) + place.getDouble(3));
+        service.overlay.mark(new RectF(start.x, start.y, end.x, end.y), say);
+        return true;
+    }
+
+    static synchronized boolean watch(boolean on) {
+        OrrynControlService service = live;
+        if (service == null) {
+            return false;
+        }
+        service.watching = Math.max(0, service.watching + (on ? 1 : -1));
+        if (on ? service.watching == 1 : service.watching == 0) {
+            service.overlay.working(on, OrrynReplyService::nativeStop);
+        }
+        return true;
+    }
+
+    private Rect room() {
+        return getSystemService(WindowManager.class).getMaximumWindowMetrics().getBounds();
+    }
+
+    private PointF point(double x, double y) {
+        Rect room = room();
+        return new PointF((float) (room.width() * x / 1000), (float) (room.height() * y / 1000));
+    }
+
+    private JSONArray place(AccessibilityNodeInfo node, Rect room) {
+        Rect place = new Rect();
+        node.getBoundsInScreen(place);
+        return new JSONArray()
+                .put(place.left * 1000 / room.width()).put(place.top * 1000 / room.height())
+                .put(place.width() * 1000 / room.width()).put(place.height() * 1000 / room.height());
+    }
+
+    private void go(String to) {
+        unlocked();
+        int action;
+        switch (to) {
+            case "back":
+                action = GLOBAL_ACTION_BACK;
+                break;
+            case "home":
+                action = GLOBAL_ACTION_HOME;
+                break;
+            case "recent apps":
+                action = GLOBAL_ACTION_RECENTS;
+                break;
+            case "notifications":
+                action = GLOBAL_ACTION_NOTIFICATIONS;
+                break;
+            case "quick settings":
+                action = GLOBAL_ACTION_QUICK_SETTINGS;
+                break;
+            default:
+                throw new IllegalArgumentException("There is no such place");
+        }
+        shade = action == GLOBAL_ACTION_NOTIFICATIONS || action == GLOBAL_ACTION_QUICK_SETTINGS;
+        if (!performGlobalAction(action)) {
+            throw new IllegalStateException("That did nothing on this phone");
+        }
+        long end = SystemClock.uptimeMillis() + SETTLE_MS;
+        while (shade && !front().equals(SYSTEM) && SystemClock.uptimeMillis() < end) {
+            SystemClock.sleep(100);
+        }
+    }
+
+    private void act(String app, String op, JSONObject act) throws JSONException {
+        double x = act.optDouble("x", 500);
+        double y = act.optDouble("y", 500);
+        switch (op) {
+            case "look":
+                return;
+            case "touch":
+                press(app, point(x, y), act.getString("how"));
+                return;
+            case "write":
+                write(act.getString("text"));
+                return;
+            case "scroll":
+                scroll(app, x, y, act.getString("way"));
+                return;
+            case "swipe":
+                swipe(app, x, y, act.getString("way"), 300);
+                return;
+            case "drag":
+                drag(app, point(x, y), point(act.getDouble("to_x"), act.getDouble("to_y")));
+                return;
+            case "zoom":
+                zoom(app, point(x, y), act.getBoolean("closer"));
+                return;
+            default:
+                throw new IllegalArgumentException("A phone has no such step");
+        }
+    }
+
+    private void write(String text) {
+        AccessibilityNodeInfo node = findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
+        if (node == null || !node.isEditable()) {
+            throw new IllegalStateException("No field is in use. Tap one first");
+        }
+        if (node.isPassword()) {
+            throw new IllegalStateException("Orryn does not type into password fields");
+        }
+        CharSequence held = node.isShowingHintText() ? null : node.getText();
+        String before = held == null ? "" : held.toString();
+        int start = node.getTextSelectionStart();
+        int end = node.getTextSelectionEnd();
+        boolean known = start >= 0 && end >= start && end <= before.length();
+        String whole = known ? before.substring(0, start) + text + before.substring(end) : before + text;
+        Bundle value = new Bundle();
+        value.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, whole);
+        if (!node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, value)) {
+            throw new IllegalStateException("That field did not accept the text");
+        }
+    }
+
+    private AccessibilityNodeInfo shown(String app) {
+        if (!app.isEmpty()) {
+            return getRootInActiveWindow();
+        }
+        for (AccessibilityWindowInfo window : getWindows()) {
+            AccessibilityNodeInfo root = window.getType() == AccessibilityWindowInfo.TYPE_APPLICATION
+                    ? window.getRoot() : null;
+            if (root != null && !getPackageName().contentEquals(root.getPackageName())) {
+                return root;
+            }
+        }
+        throw new IllegalStateException("No other app is on the screen");
+    }
+
+    private static AccessibilityNodeInfo rolling(AccessibilityNodeInfo node, int x, int y, int action,
+            int depth) {
+        Rect place = new Rect();
+        if (node == null || depth > DEEPEST || !node.isVisibleToUser()) {
+            return null;
+        }
+        node.getBoundsInScreen(place);
+        if (!place.contains(x, y)) {
+            return null;
+        }
+        for (int at = node.getChildCount() - 1; at >= 0; at--) {
+            AccessibilityNodeInfo found = rolling(node.getChild(at), x, y, action, depth + 1);
+            if (found != null) {
+                return found;
+            }
+        }
+        for (AccessibilityNodeInfo.AccessibilityAction known : node.getActionList()) {
+            if (known.getId() == action) {
+                return node;
+            }
+        }
+        return null;
+    }
+
+    private void scroll(String app, double x, double y, String way) {
+        AccessibilityNodeInfo root = shown(app);
+        PointF at = point(x, y);
+        int action;
+        String finger;
+        switch (way) {
+            case "up":
+                action = AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_UP.getId();
+                finger = "down";
+                break;
+            case "left":
+                action = AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_LEFT.getId();
+                finger = "right";
+                break;
+            case "right":
+                action = AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_RIGHT.getId();
+                finger = "left";
+                break;
+            default:
+                action = AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_DOWN.getId();
+                finger = "up";
+                break;
+        }
+        AccessibilityNodeInfo list = rolling(root, (int) at.x, (int) at.y, action, 0);
+        if (list != null && list.performAction(action)) {
+            return;
+        }
+        boolean vertical = way.equals("up") || way.equals("down");
+        AccessibilityNodeInfo whole = vertical ? largest(root, 0) : null;
+        if (whole != null && whole.performAction(way.equals("down")
+                ? AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
+                : AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)) {
+            return;
+        }
+        if (app.isEmpty()) {
+            throw new IllegalStateException("Nothing here can be scrolled");
+        }
+        swipe(app, x, y, finger, 260);
+    }
+
+    private void swipe(String app, double x, double y, String way, int far) {
+        int across = way.equals("left") ? -1 : way.equals("right") ? 1 : 0;
+        int down = way.equals("up") ? -1 : way.equals("down") ? 1 : 0;
+        PointF from = point(inside(x - across * far), inside(y - down * far));
+        PointF to = point(inside(x + across * far), inside(y + down * far));
+        belongs(app, point(x, y));
+        Path path = new Path();
+        path.moveTo(from.x, from.y);
+        path.lineTo(to.x, to.y);
+        play(new GestureDescription.StrokeDescription(path, 0, SWIPE_MS));
+    }
+
+    private static double inside(double share) {
+        return Math.max(60, Math.min(940, share));
+    }
+
+    private void drag(String app, PointF from, PointF to) {
+        belongs(app, from);
+        Path rest = new Path();
+        rest.moveTo(from.x, from.y);
+        Path move = new Path();
+        move.moveTo(from.x, from.y);
+        move.lineTo(to.x, to.y);
+        Path end = new Path();
+        end.moveTo(to.x, to.y);
+        GestureDescription.StrokeDescription held =
+                new GestureDescription.StrokeDescription(rest, 0, HOLD_MS, true);
+        GestureDescription.StrokeDescription moved = held.continueStroke(move, 0, DRAG_MS, true);
+        play(held);
+        play(moved);
+        play(moved.continueStroke(end, 0, SWIPE_MS, false));
+    }
+
+    private void zoom(String app, PointF middle, boolean closer) {
+        belongs(app, middle);
+        float near = room().width() * 0.06f;
+        float far = room().width() * 0.3f;
+        GestureDescription.StrokeDescription[] fingers = new GestureDescription.StrokeDescription[2];
+        for (int at = 0; at < 2; at++) {
+            int side = at == 0 ? -1 : 1;
+            Path path = new Path();
+            path.moveTo(middle.x + side * (closer ? near : far), middle.y);
+            path.lineTo(middle.x + side * (closer ? far : near), middle.y);
+            fingers[at] = new GestureDescription.StrokeDescription(path, 0, SWIPE_MS);
+        }
+        play(fingers);
+    }
+
+    private void press(String app, PointF at, String how) {
+        belongs(app, at);
+        Path path = new Path();
+        path.moveTo(at.x, at.y);
+        if (how.equals("double")) {
+            play(new GestureDescription.StrokeDescription(path, 0, TOUCH_MS),
+                    new GestureDescription.StrokeDescription(path, TOUCH_MS * 3, TOUCH_MS));
+        } else {
+            play(new GestureDescription.StrokeDescription(path, 0,
+                    how.equals("menu") ? HOLD_MS : TOUCH_MS));
+        }
+    }
+
+    private void belongs(String app, PointF at) {
+        for (AccessibilityWindowInfo window : getWindows()) {
+            Rect place = new Rect();
+            window.getBoundsInScreen(place);
+            if (window.getType() == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY
+                    || !place.contains((int) at.x, (int) at.y)) {
+                continue;
+            }
+            if (window.getType() == AccessibilityWindowInfo.TYPE_INPUT_METHOD) {
+                throw new IllegalStateException("The keyboard covers that place. Go back first to close it");
+            }
+            AccessibilityNodeInfo root = window.getRoot();
+            CharSequence owner = root == null ? null : root.getPackageName();
+            String name = app.equals(SHADE) ? SYSTEM : app;
+            if (owner == null || !name.contentEquals(owner)) {
+                throw new IllegalStateException("Something else covers that place");
+            }
+            return;
+        }
+        throw new IllegalStateException("Nothing is at that place");
+    }
+
+    private void play(GestureDescription.StrokeDescription... strokes) {
+        GestureDescription.Builder gesture = new GestureDescription.Builder();
+        long length = 0;
+        for (GestureDescription.StrokeDescription stroke : strokes) {
+            gesture.addStroke(stroke);
+            length = Math.max(length, stroke.getStartTime() + stroke.getDuration());
+        }
+        CountDownLatch over = new CountDownLatch(1);
+        AtomicBoolean done = new AtomicBoolean();
+        overlay.aside(true);
+        try {
+            boolean sent = dispatchGesture(gesture.build(), new GestureResultCallback() {
+                @Override
+                public void onCompleted(GestureDescription played) {
+                    done.set(true);
+                    over.countDown();
+                }
+
+                @Override
+                public void onCancelled(GestureDescription played) {
+                    over.countDown();
+                }
+            }, null);
+            if (!sent || !over.await(length + 2_000, TimeUnit.MILLISECONDS) || !done.get()) {
+                throw new IllegalStateException("The touch was interrupted");
+            }
+        } catch (InterruptedException stopped) {
+            Thread.currentThread().interrupt();
+        } finally {
+            overlay.aside(false);
+        }
+    }
+
+    private void capture(String path) throws IOException {
+        CountDownLatch over = new CountDownLatch(1);
+        AtomicReference<Bitmap> taken = new AtomicReference<>();
+        AtomicReference<String> problem = new AtomicReference<>("The picture could not be taken");
+        takeScreenshot(Display.DEFAULT_DISPLAY, Runnable::run, new TakeScreenshotCallback() {
+            @Override
+            public void onSuccess(ScreenshotResult result) {
+                try (HardwareBuffer buffer = result.getHardwareBuffer()) {
+                    Bitmap shown = Bitmap.wrapHardwareBuffer(buffer, result.getColorSpace());
+                    taken.set(shown == null ? null : shown.copy(Bitmap.Config.ARGB_8888, false));
+                } finally {
+                    over.countDown();
+                }
+            }
+
+            @Override
+            public void onFailure(int code) {
+                if (code == ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT) {
+                    problem.set("Pictures can only be taken a second apart. Look instead");
+                }
+                over.countDown();
+            }
+        });
+        try {
+            over.await(PICTURE_MS, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException stopped) {
+            Thread.currentThread().interrupt();
+        }
+        Bitmap picture = taken.get();
+        if (picture == null) {
+            throw new IllegalStateException(problem.get());
+        }
+        try (OutputStream out = new FileOutputStream(path)) {
+            picture.compress(Bitmap.CompressFormat.JPEG, 90, out);
+        } finally {
+            picture.recycle();
+        }
+    }
+
     private String front() {
         AccessibilityNodeInfo root = getRootInActiveWindow();
         CharSequence name = root == null ? null : root.getPackageName();
@@ -239,11 +649,17 @@ public final class OrrynControlService extends AccessibilityService {
 
     private void ensure(String app) {
         String now = front();
-        if (now.equals("com.android.systemui")) {
+        if (app.equals(SHADE)) {
+            if (!shade || !now.equals(SYSTEM)) {
+                throw new IllegalStateException("That panel was closed. Open it again");
+            }
+            return;
+        }
+        if (now.equals(SYSTEM)) {
             performGlobalAction(GLOBAL_ACTION_DISMISS_NOTIFICATION_SHADE);
         }
         long end = SystemClock.uptimeMillis() + SETTLE_MS;
-        while ((now.isEmpty() || now.equals("com.android.systemui"))
+        while ((now.isEmpty() || now.equals(SYSTEM))
                 && SystemClock.uptimeMillis() < end) {
             SystemClock.sleep(150);
             now = front();
@@ -277,17 +693,14 @@ public final class OrrynControlService extends AccessibilityService {
         }
     }
 
-    private void touch(AccessibilityNodeInfo node, long length) {
+    private void touch(AccessibilityNodeInfo node, String how) {
         Rect place = new Rect();
         node.getBoundsInScreen(place);
         if (place.isEmpty()) {
             throw new IllegalStateException("That item cannot be tapped");
         }
-        Path path = new Path();
-        path.moveTo(place.exactCenterX(), place.exactCenterY());
-        dispatchGesture(new GestureDescription.Builder()
-                .addStroke(new GestureDescription.StrokeDescription(path, 0, length))
-                .build(), null, null);
+        press(front().equals(SYSTEM) ? SHADE : front(),
+                new PointF(place.exactCenterX(), place.exactCenterY()), how);
     }
 
     private JSONObject read() throws JSONException {
@@ -302,11 +715,12 @@ public final class OrrynControlService extends AccessibilityService {
         }
         seen.clear();
         JSONArray items = new JSONArray();
-        collect(root, items, false, 0);
+        collect(root, items, room(), false, 0);
         String app = root.getPackageName().toString();
+        shade &= app.equals(SYSTEM);
         return new JSONObject()
-                .put("id", app)
-                .put("name", OrrynBridge.appLabel(app))
+                .put("id", shade ? SHADE : app)
+                .put("name", shade ? "Notifications" : OrrynBridge.appLabel(app))
                 .put("items", items);
     }
 
@@ -357,8 +771,8 @@ public final class OrrynControlService extends AccessibilityService {
         return clean(label);
     }
 
-    private void collect(AccessibilityNodeInfo node, JSONArray items, boolean inside, int depth)
-            throws JSONException {
+    private void collect(AccessibilityNodeInfo node, JSONArray items, Rect room, boolean inside,
+            int depth) throws JSONException {
         if (node == null || !node.isVisibleToUser() || depth > DEEPEST
                 || items.length() >= MOST_ITEMS) {
             return;
@@ -381,10 +795,11 @@ public final class OrrynControlService extends AccessibilityService {
                     .put("value", value)
                     .put("tap", acts)
                     .put("edit", node.isEditable() && !secret)
-                    .put("tag", tag == null ? type : tag.toString()));
+                    .put("tag", tag == null ? type : tag.toString())
+                    .put("place", place(node, room)));
         }
         for (int at = 0; at < node.getChildCount(); at++) {
-            collect(node.getChild(at), items, inside || acts, depth + 1);
+            collect(node.getChild(at), items, room, inside || acts, depth + 1);
         }
     }
 

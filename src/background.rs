@@ -87,7 +87,7 @@ pub fn find(session: &str) -> Option<(u64, Turn)> {
         .map(|live| (live.reply, live.turn.clone()))
 }
 
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", target_os = "macos", target_os = "windows"))]
 pub fn stop_all() {
     for live in LIVE.lock().iter() {
         live.turn.cancel();

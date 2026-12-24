@@ -6,6 +6,7 @@ use parking_lot::RwLock;
 
 use crate::llm::{self, ChatMsg};
 use crate::models::ModelStatus;
+use crate::screen::steps::{self, Step, Target};
 use crate::state::{OrrynState, SharedState};
 use crate::{agent, reasoning, surface, tools};
 
@@ -34,7 +35,7 @@ impl Pretend {
         let said = args.to_string().to_lowercase();
         let has = |words: &[&str]| words.iter().any(|word| said.contains(word));
         let press = format!("{name} {said}");
-        if ["use_app", "tap", "press_key"].contains(&name) && std::mem::replace(&mut self.pressed, press.clone()) == press {
+        if ["use_app", "control"].contains(&name) && std::mem::replace(&mut self.pressed, press.clone()) == press {
             return "Not done again: you already did exactly that on this same screen. Take a different step, or tell the user what is in the way.".into();
         }
         match name {
@@ -54,13 +55,7 @@ impl Pretend {
             "write_file" => "Saved.".into(),
             "open_file" | "open_maps" => "Opened on the screen.".into(),
             "use_app" => format!("Opened. {}", self.screen()),
-            "type_text" => {
-                self.typed = args["text"].as_str().unwrap_or_default().to_string();
-                if args["enter"] == true { self.sent() } else { format!("Typed. {}", self.screen()) }
-            }
-            "tap" if has(&["send", "\"5\"", ":5"]) => self.sent(),
-            "press_key" if has(&["enter"]) => self.sent(),
-            "tap" | "press_key" => format!("The screen did not change. {}", self.screen()),
+            "control" => self.control(args),
             "change_setting" if has(&["battery_saver"]) => "Low Power Mode is now on. It was off before; set it to off to go back.".into(),
             "change_setting" => format!("{} is now {}.", args["setting"], args["value"]),
             "run_command" if has(&["date"]) => "It finished with code 0.\nThu Dec 24 18:45:10 2026".into(),
@@ -79,6 +74,28 @@ impl Pretend {
             "plan" => "The checklist is shown.".into(),
             other => format!("There is no tool named {other}."),
         }
+    }
+
+    fn control(&mut self, args: &serde_json::Value) -> String {
+        let (steps, problem) = steps::read_all(&args["steps"]);
+        let mut done = Vec::new();
+        for step in &steps {
+            let sends = match step {
+                Step::Type { text, enter, .. } => {
+                    self.typed.clone_from(text);
+                    *enter
+                }
+                Step::Tap { on: Target::Item(number), .. } => *number == 5,
+                Step::Tap { on: Target::Named(name), .. } => name == "Send",
+                Step::Key(keys) => keys.key == "enter",
+                _ => false,
+            };
+            done.push(format!("Did: {step}."));
+            if sends && !self.typed.is_empty() {
+                done.push(self.sent());
+            }
+        }
+        format!("{} {problem} {}", done.join(" "), self.screen())
     }
 
     fn sent(&mut self) -> String {
