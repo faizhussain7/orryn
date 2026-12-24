@@ -1,6 +1,6 @@
 [package]
 name = "orryn"
-version = "4.0.0"
+version = "4.1.0"
 edition = "2024"
 rust-version = "1.99"
 authors = ["MFH Apps", "MFH APP Studio"]
@@ -96,6 +96,7 @@ keyring = { version = "3", features = ["windows-native"] }
 llama-cpp-2 = { version = "0.1.161", optional = true, default-features = false }
 
 [build-dependencies]
+cc = "1"
 embed-resource = "3"
 
 [patch.crates-io]

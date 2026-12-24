@@ -7,9 +7,9 @@ mod rows;
 use std::sync::atomic::Ordering;
 
 use rune::{El, ScrollSpec, Tx, col, el, icon, row};
-use rune_kit::{Kit, TextInput};
+use rune_kit::Kit;
 
-use super::theme::{Pal, display, field, icon_button, label, strong};
+use super::theme::{self, Pal, display, icon_button, label, strong};
 use super::{App, COLUMN, Layout, MOBILE, Tab, icons, logo, motion};
 use crate::device::human_bytes;
 use crate::update::supported;
@@ -130,8 +130,9 @@ const FIND: &[(&str, Page, &str)] = &[
     ("Device tools", Page::Assistant, "apps files phone computer"),
     ("When Orryn acts", Page::Assistant, "ask first auto run edits full approve"),
     ("Thinking", Page::Assistant, "reasoning time limit"),
-    ("Voice", Page::Voice, "talk speak sound number microphone"),
-    ("Languages", Page::Voice, "hindi urdu english arabic detect automatic"),
+    ("Voice", Page::Voice, "talk speak sound preview listen microphone"),
+    ("Speed", Page::Voice, "voice slower faster pace"),
+    ("Languages", Page::Voice, "speak detect automatic hindi urdu arabic persian pack"),
     ("Hey Orryn", Page::Voice, "wake word name hands free"),
     ("Say upcoming events", Page::Voice, "calendar reminder"),
     ("Voice files", Page::Voice, "download remove"),
@@ -162,7 +163,7 @@ const FIND: &[(&str, Page, &str)] = &[
     ("Built with Rune", Page::About, "framework interface ui"),
 ];
 
-fn found(query: &str) -> Vec<(&'static str, Page)> {
+pub fn found(query: &str) -> Vec<(&'static str, Page)> {
     let query = query.to_lowercase();
     FIND.iter()
         .filter(|(title, page, more)| {
@@ -267,17 +268,12 @@ fn identity(pal: &Pal, split: bool, on: bool) -> El {
 }
 
 fn finder(app: &App, pal: &Pal, kit: &Kit) -> El {
-    field(
-        pal,
-        TextInput::new(&app.setting_search)
-            .placeholder("Search settings")
-            .on_edit(|app: &mut App| &mut app.setting_search)
-            .build(kit)
-            .key("setting-search"),
-    )
-    .w_full()
-    .h(40.0)
-    .radius(20.0)
+    let edit = &app.setting_search;
+    let input = theme::finder(edit, "Find a setting")
+        .on_edit(|app: &mut App| &mut app.setting_search)
+        .build(kit)
+        .key("setting-search");
+    theme::find(pal, edit, input)
 }
 
 fn list(app: &App, pal: &Pal, kit: &Kit, split: bool) -> El {

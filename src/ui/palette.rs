@@ -1,8 +1,8 @@
 use rune::{El, Key, KeyEvent, Tx, col, row};
-use rune_kit::{Kit, TextInput};
+use rune_kit::Kit;
 
-use super::theme::{Pal, label};
-use super::settings::Page;
+use super::settings::{self, Page};
+use super::theme::{Pal, find, finder, label};
 use super::{App, Sheet, Tab, downloaded};
 use crate::models::ModelId;
 
@@ -22,6 +22,7 @@ enum Command {
     CopyChat,
     OpenChat(String),
     UseModel(ModelId),
+    FindModel(String),
 }
 
 struct Entry {
@@ -75,14 +76,47 @@ fn entries(app: &App) -> Vec<Entry> {
 }
 
 fn matching(app: &App) -> Vec<Entry> {
-    let query = app.palette.text.to_lowercase();
-    entries(app)
+    let typed = app.palette.text.trim();
+    let query = typed.to_lowercase();
+    let mut found: Vec<Entry> = entries(app)
         .into_iter()
         .filter(|e| {
             let hay = format!("{} {}", e.group, e.title).to_lowercase();
             query.split_whitespace().all(|word| hay.contains(word))
         })
+        .collect();
+    if query.chars().count() < 2 {
+        found.truncate(SHOWN);
+        return found;
+    }
+    for (title, page) in settings::found(&query) {
+        if !found.iter().any(|entry| entry.title == title) {
+            found.push(Entry { title: title.into(), group: "Setting", command: Command::Setting(page) });
+        }
+    }
+    found.extend(said(app, &query));
+    found.truncate(SHOWN - 1);
+    found.push(Entry {
+        title: format!("Find “{typed}” on Hugging Face"),
+        group: "Models",
+        command: Command::FindModel(typed.to_string()),
+    });
+    found
+}
+
+fn said(app: &App, query: &str) -> Vec<Entry> {
+    let state = app.state.read();
+    let holds = |text: &str| text.to_lowercase().contains(query);
+    state
+        .sessions
+        .iter()
+        .filter(|chat| !holds(&chat.title) && chat.messages.iter().any(|message| holds(&message.body)))
         .take(SHOWN)
+        .map(|chat| Entry {
+            title: chat.title.clone(),
+            group: "Said in chat",
+            command: Command::OpenChat(chat.id.clone()),
+        })
         .collect()
 }
 
@@ -108,6 +142,7 @@ fn run(app: &mut App, command: Command, tx: &mut Tx) {
         Command::ToggleWeb => app.toggle_web(tx),
         Command::OpenChat(id) => app.open_session(&id, tx),
         Command::UseModel(id) => app.select_model(id, tx),
+        Command::FindModel(words) => app.find_model(&words, tx),
     }
 }
 
@@ -127,17 +162,15 @@ fn key(app: &mut App, event: &KeyEvent, tx: &mut Tx) -> bool {
 }
 
 pub fn view(app: &App, pal: &Pal, kit: &Kit) -> El {
-    let field = TextInput::new(&app.palette)
-        .placeholder("Type a command or search chats…")
-        .label("Command")
+    let input = finder(&app.palette, "Chats, models, settings and actions")
         .on_edit(|app: &mut App| {
             app.palette_at = 0;
             &mut app.palette
         })
         .on_key(key)
         .build(kit)
-        .key("palette-field")
-        .w_full();
+        .key("palette-field");
+    let field = find(pal, &app.palette, input);
 
     let found = matching(app);
     let mut list = col().w_full().gap(2.0);

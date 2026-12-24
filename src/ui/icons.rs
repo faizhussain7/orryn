@@ -129,6 +129,18 @@ icon!(
     "o-search",
     r#"<circle cx="11" cy="11" r="6.500"/><path d="M16 16l4 4"/>"#
 );
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+icon!(
+    OPEN,
+    "o-open",
+    r#"<path d="M14 5h5v5M19 5l-8 8M11 6H6a1 1 0 0 0-1 1v11a1 1 0 0 0 1 1h11a1 1 0 0 0 1-1v-5"/>"#
+);
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+icon!(
+    SCREEN,
+    "o-screen",
+    r#"<rect x="4" y="5" width="16" height="11" rx="2"/><path d="M9 20h6"/>"#
+);
 icon!(CLOSE, "o-close", r#"<path d="M6 6l12 12M18 6L6 18"/>"#);
 icon!(FILE, "o-file", r#"<path d="M7 3h7l5 5v13H7zM14 3v5h5"/>"#);
 icon!(

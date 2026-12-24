@@ -72,7 +72,7 @@ impl CatalogSort {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Downloads => "Downloads",
+            Self::Downloads => "Popular",
             Self::Trending => "Trending",
             Self::Likes => "Most liked",
             Self::Newest => "Newest",

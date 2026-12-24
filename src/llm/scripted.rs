@@ -143,6 +143,7 @@ impl InferenceEngine for Scripted {
             tokens: chars.len(),
             tok_per_sec: 0.0,
             truncated: false,
+            looped: false,
         })
     }
 }

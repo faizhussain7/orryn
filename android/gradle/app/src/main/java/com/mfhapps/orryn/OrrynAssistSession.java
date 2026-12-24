@@ -12,6 +12,7 @@ import android.graphics.Paint;
 import android.graphics.Rect;
 import android.graphics.Region;
 import android.graphics.Typeface;
+import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.media.AudioAttributes;
@@ -20,7 +21,13 @@ import android.media.AudioManager;
 import android.net.Uri;
 import android.os.Bundle;
 import android.service.voice.VoiceInteractionSession;
+import android.text.Editable;
 import android.text.InputType;
+import android.text.TextUtils;
+import android.text.TextWatcher;
+import android.transition.AutoTransition;
+import android.transition.TransitionManager;
+import android.transition.TransitionSet;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
@@ -28,11 +35,13 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowInsets;
+import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.view.animation.PathInterpolator;
 import android.view.inputmethod.EditorInfo;
 import android.widget.EditText;
 import android.widget.FrameLayout;
+import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -41,10 +50,13 @@ import android.widget.TextView;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.util.concurrent.CountDownLatch;
+
 final class OrrynAssistSession extends VoiceInteractionSession {
     static final int WANTS = SHOW_WITH_ASSIST;
     private static final int MOST_SEEN = 12_000;
-    private static final int MARGIN = 12;
+    private static final int MARGIN = 8;
+    private static final String LOOK = "look";
     private static final PathInterpolator IN = new PathInterpolator(0.16f, 1f, 0.3f, 1f);
     private static final PathInterpolator OUT = new PathInterpolator(0.7f, 0f, 0.84f, 0f);
 
@@ -61,7 +73,8 @@ final class OrrynAssistSession extends VoiceInteractionSession {
     private LinearLayout card;
     private TextView title;
     private Wave wave;
-    private ImageView keyboard;
+    private TextView hint;
+    private View halo;
     private ImageView main;
     private TextView said;
     private TextView doing;
@@ -73,16 +86,23 @@ final class OrrynAssistSession extends VoiceInteractionSession {
     private TextView askText;
     private TextView askNote;
     private TextView accept;
-    private LinearLayout field;
+    private LinearLayout offer;
+    private TextView offered;
+    private TextView take;
     private EditText input;
-    private LinearLayout foot;
+    private View chips;
+    private TextView pair;
     private TextView screen;
     private TextView insert;
     private TextView copy;
     private long asking;
+    private String stage = "idle";
+    private String arrangement = "";
+    private boolean ready;
     private boolean typing;
     private boolean leaving;
     private boolean locked;
+    private CountDownLatch looking;
     private AudioFocusRequest focus;
 
     OrrynAssistSession(Context context) {
@@ -159,6 +179,13 @@ final class OrrynAssistSession extends VoiceInteractionSession {
         return made;
     }
 
+    private LinearLayout.LayoutParams inside(int gap) {
+        LinearLayout.LayoutParams made = under(gap);
+        made.setMarginStart(dp(12));
+        made.setMarginEnd(dp(12));
+        return made;
+    }
+
     private LinearLayout.LayoutParams side(int width, int height, int gap) {
         LinearLayout.LayoutParams made = new LinearLayout.LayoutParams(
                 width > 0 ? dp(width) : width, height > 0 ? dp(height) : height);
@@ -172,23 +199,22 @@ final class OrrynAssistSession extends VoiceInteractionSession {
         root = new FrameLayout(context);
         card = new LinearLayout(context);
         card.setOrientation(LinearLayout.VERTICAL);
-        card.setPadding(dp(20), dp(12), dp(12), dp(16));
-        GradientDrawable back = shape(surface, 28);
+        card.setPadding(dp(8), dp(8), dp(8), dp(8));
+        GradientDrawable back = shape(surface, 36);
         back.setStroke(dp(1), line);
         card.setBackground(back);
         card.setElevation(dp(12));
 
         card.addView(header());
-        said = words(15, quiet);
-        said.setPadding(0, 0, dp(8), 0);
-        card.addView(said, under(8));
-        doing = words(14, accent);
-        card.addView(doing, under(8));
+        said = words(20, text);
+        said.setEllipsize(TextUtils.TruncateAt.END);
+        card.addView(said, inside(4));
+        doing = words(15, accent);
+        card.addView(doing, inside(8));
 
         answer = words(17, text);
         answer.setTextIsSelectable(true);
         answer.setDefaultFocusHighlightEnabled(false);
-        answer.setPadding(0, 0, dp(8), 0);
         answerRoom = new ScrollView(context) {
             @Override
             protected void onMeasure(int width, int height) {
@@ -199,16 +225,14 @@ final class OrrynAssistSession extends VoiceInteractionSession {
         answerRoom.setVerticalFadingEdgeEnabled(true);
         answerRoom.setDefaultFocusHighlightEnabled(false);
         answerRoom.addView(answer);
-        card.addView(answerRoom, under(10));
+        card.addView(answerRoom, inside(8));
 
         problem = words(15, text);
-        problem.setPadding(0, 0, dp(8), 0);
-        card.addView(problem, under(10));
+        card.addView(problem, inside(8));
+        card.addView(offering(), inside(12));
         card.addView(approval(), under(12));
-        LinearLayout.LayoutParams writing = under(12);
-        writing.setMarginEnd(dp(8));
-        card.addView(typed(), writing);
-        card.addView(footer(), under(12));
+        card.addView(actions(), under(12));
+        card.addView(dock(), under(8));
 
         FrameLayout.LayoutParams place = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM);
@@ -219,6 +243,11 @@ final class OrrynAssistSession extends VoiceInteractionSession {
         }
         place.setMargins(dp(MARGIN), dp(MARGIN), dp(MARGIN), dp(MARGIN));
         root.addView(card, place);
+        root.getViewTreeObserver().addOnWindowFocusChangeListener(has -> {
+            if (has && typing) {
+                keys(true);
+            }
+        });
         root.setOnApplyWindowInsetsListener((view, insets) -> {
             android.graphics.Insets edges = insets.getInsets(
                     WindowInsets.Type.systemBars() | WindowInsets.Type.ime() | WindowInsets.Type.displayCutout());
@@ -235,25 +264,32 @@ final class OrrynAssistSession extends VoiceInteractionSession {
         ImageView mark = new ImageView(context);
         mark.setImageResource(R.drawable.ic_stat_orryn);
         mark.setImageTintList(ColorStateList.valueOf(accent));
-        row.addView(mark, new LinearLayout.LayoutParams(dp(26), dp(26)));
-        title = words(17, text);
+        LinearLayout.LayoutParams first = new LinearLayout.LayoutParams(dp(24), dp(24));
+        first.setMarginStart(dp(12));
+        row.addView(mark, first);
+        title = words(15, quiet);
         title.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         title.setSingleLine(true);
+        title.setEllipsize(TextUtils.TruncateAt.END);
         title.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         LinearLayout.LayoutParams grow = new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1);
-        grow.setMarginStart(dp(12));
+        grow.setMarginStart(dp(10));
         row.addView(title, grow);
-        wave = new Wave(context);
-        row.addView(wave, side(56, 28, 8));
-        keyboard = icon(R.drawable.ic_panel_keyboard, "Type instead", () -> type(!typing));
-        row.addView(keyboard, side(48, 48, 4));
-        main = icon(R.drawable.ic_panel_mic, "Talk", () -> OrrynAssist.nativeDo("press"));
-        main.setBackground(new RippleDrawable(ColorStateList.valueOf(line), shape(accent, 24), null));
-        main.setImageTintList(ColorStateList.valueOf(onAccent));
-        row.addView(main, side(48, 48, 0));
+        row.addView(icon(R.drawable.ic_panel_open, "Open in Orryn", () -> OrrynAssist.nativeDo("app")),
+                side(48, 48, 4));
         row.addView(icon(R.drawable.ic_panel_close, "Close", this::shut), side(48, 48, 0));
         return row;
+    }
+
+    private View offering() {
+        offer = new LinearLayout(context);
+        offer.setGravity(Gravity.CENTER_VERTICAL);
+        offered = words(14, quiet);
+        offer.addView(offered, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        take = chip("Download", raised, text, () -> OrrynAssist.nativeDo("languages"));
+        offer.addView(take, side(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, 12));
+        return offer;
     }
 
     private View approval() {
@@ -283,47 +319,134 @@ final class OrrynAssistSession extends VoiceInteractionSession {
         return ask;
     }
 
-    private View typed() {
-        field = new LinearLayout(context);
-        field.setGravity(Gravity.CENTER_VERTICAL);
-        field.setPadding(dp(16), dp(2), dp(4), dp(2));
-        field.setBackground(shape(raised, 26));
+    private TextView marked(TextView made, int start, int end, int color) {
+        made.setCompoundDrawablesRelativeWithIntrinsicBounds(start, 0, end, 0);
+        made.setCompoundDrawableTintList(ColorStateList.valueOf(color));
+        made.setCompoundDrawablePadding(dp(8));
+        made.setPadding(dp(start == 0 ? 16 : 12), 0, dp(end == 0 ? 16 : 12), 0);
+        return made;
+    }
+
+    private View actions() {
+        LinearLayout row = new LinearLayout(context);
+        int fit = ViewGroup.LayoutParams.WRAP_CONTENT;
+        pair = marked(chip("", raised, text, () -> OrrynAssist.nativeDo("unpair")),
+                R.drawable.ic_panel_translate, R.drawable.ic_panel_small_close, quiet);
+        screen = chip("", raised, text, () -> OrrynAssist.nativeDo(screen.isSelected() ? "unsee" : "see"));
+        insert = chip("Insert", accent, onAccent, () -> OrrynAssist.nativeDo("insert"));
+        copy = chip("Copy", raised, text, () -> {
+            context.getSystemService(ClipboardManager.class)
+                    .setPrimaryClip(ClipData.newPlainText("Orryn", answer.getText()));
+            copy.setText("Copied");
+        });
+        for (TextView one : new TextView[] {insert, pair, screen, copy}) {
+            LinearLayout.LayoutParams next = side(fit, fit, 0);
+            next.setMarginEnd(dp(8));
+            row.addView(one, next);
+        }
+        HorizontalScrollView room = new HorizontalScrollView(context);
+        room.setHorizontalScrollBarEnabled(false);
+        room.setPadding(dp(4), 0, 0, 0);
+        room.setClipToPadding(false);
+        room.addView(row);
+        chips = room;
+        return room;
+    }
+
+    private View dock() {
+        LinearLayout row = new LinearLayout(context);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        FrameLayout pill = new FrameLayout(context);
+        pill.setBackground(new RippleDrawable(ColorStateList.valueOf(line), shape(raised, 28), null));
+        pill.setContentDescription("Type to Orryn");
+        pill.setOnClickListener(view -> type(true));
+        FrameLayout.LayoutParams all = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
+        hint = words(16, quiet);
+        hint.setText("Ask Orryn");
+        hint.setGravity(Gravity.CENTER_VERTICAL);
+        hint.setPadding(dp(20), 0, dp(20), 0);
+        hint.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        pill.addView(hint, all);
+        wave = new Wave(context);
+        FrameLayout.LayoutParams middle = new FrameLayout.LayoutParams(all);
+        middle.setMargins(dp(24), dp(12), dp(24), dp(12));
+        pill.addView(wave, middle);
         input = new EditText(context);
         input.setBackground(null);
         input.setHint("Ask Orryn");
         input.setTextColor(text);
         input.setHintTextColor(quiet);
         input.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+        input.setPadding(dp(20), 0, dp(12), 0);
         input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
         input.setImeOptions(EditorInfo.IME_ACTION_SEND | EditorInfo.IME_FLAG_NO_EXTRACT_UI);
         input.setOnEditorActionListener((view, action, event) -> {
             send();
             return true;
         });
-        field.addView(input, new LinearLayout.LayoutParams(0, dp(48), 1));
-        ImageView go = icon(R.drawable.ic_panel_send, "Send", this::send);
-        go.setImageTintList(ColorStateList.valueOf(accent));
-        field.addView(go, side(48, 48, 4));
-        return field;
+        input.addTextChangedListener(new TextWatcher() {
+            @Override
+            public void beforeTextChanged(CharSequence before, int at, int count, int after) {}
+
+            @Override
+            public void onTextChanged(CharSequence now, int at, int before, int count) {}
+
+            @Override
+            public void afterTextChanged(Editable now) {
+                face();
+            }
+        });
+        pill.addView(input, all);
+        row.addView(pill, new LinearLayout.LayoutParams(0, dp(56), 1));
+
+        FrameLayout talk = new FrameLayout(context);
+        halo = new View(context);
+        halo.setBackground(shape(accent, 28));
+        halo.setAlpha(0);
+        talk.addView(halo, new FrameLayout.LayoutParams(dp(56), dp(56), Gravity.CENTER));
+        main = icon(R.drawable.ic_panel_mic, "Talk", this::press);
+        main.setPadding(dp(15), dp(15), dp(15), dp(15));
+        main.setBackground(new RippleDrawable(ColorStateList.valueOf(line), shape(accent, 28), null));
+        main.setImageTintList(ColorStateList.valueOf(onAccent));
+        talk.addView(main, new FrameLayout.LayoutParams(dp(56), dp(56), Gravity.CENTER));
+        row.addView(talk, side(56, 56, 8));
+        row.setClipChildren(false);
+        talk.setClipChildren(false);
+        card.setClipChildren(false);
+        card.setClipToPadding(false);
+        return row;
     }
 
-    private View footer() {
-        foot = new LinearLayout(context);
-        screen = chip("This screen", raised, text, () -> OrrynAssist.nativeDo("see"));
-        insert = chip("Insert", accent, onAccent, () -> OrrynAssist.nativeDo("insert"));
-        copy = chip("Copy", 0, quiet, () -> {
-            context.getSystemService(ClipboardManager.class)
-                    .setPrimaryClip(ClipData.newPlainText("Orryn", answer.getText()));
-            copy.setText("Copied");
-        });
-        int fit = ViewGroup.LayoutParams.WRAP_CONTENT;
-        foot.addView(insert);
-        foot.addView(screen);
-        foot.addView(copy, side(fit, fit, 4));
-        View gap = new View(context);
-        foot.addView(gap, new LinearLayout.LayoutParams(0, 1, 1));
-        foot.addView(chip("Open Orryn", 0, accent, () -> OrrynAssist.nativeDo("app")));
-        return foot;
+    private boolean written() {
+        return input.getText().toString().trim().length() > 0;
+    }
+
+    private void press() {
+        if (typing && (written() || !ready)) {
+            send();
+            return;
+        }
+        if (typing) {
+            type(false);
+        }
+        OrrynAssist.nativeDo("press");
+    }
+
+    private void face() {
+        boolean sound = !typing && (stage.equals("listening") || stage.equals("speaking"));
+        boolean sends = typing && (written() || !ready);
+        boolean rests = typing || stage.equals("idle");
+        input.setVisibility(typing ? View.VISIBLE : View.GONE);
+        wave.setVisibility(sound ? View.VISIBLE : View.GONE);
+        wave.moves(sound);
+        hint.setVisibility(typing || sound ? View.GONE : View.VISIBLE);
+        main.setImageResource(sends ? R.drawable.ic_panel_send
+                : rests ? R.drawable.ic_panel_mic : R.drawable.ic_panel_stop);
+        main.setContentDescription(sends ? "Send" : rests ? "Talk"
+                : stage.equals("listening") ? "Stop listening" : "Stop");
+        main.setEnabled(ready || typing);
+        main.setAlpha(ready || typing ? 1f : 0.4f);
     }
 
     private void send() {
@@ -337,7 +460,7 @@ final class OrrynAssistSession extends VoiceInteractionSession {
 
     private void type(boolean on) {
         typing = on;
-        field.setVisibility(on ? View.VISIBLE : View.GONE);
+        face();
         focusable(true);
         if (on) {
             OrrynAssist.nativeDo("typing");
@@ -346,14 +469,19 @@ final class OrrynAssistSession extends VoiceInteractionSession {
             OrrynAssist.nativeDo("typed");
             input.clearFocus();
         }
+        keys(on);
+    }
+
+    private void keys(boolean on) {
         input.post(() -> {
-            if (input.getWindowInsetsController() == null) {
+            WindowInsetsController keyboard = input.getWindowInsetsController();
+            if (keyboard == null) {
                 return;
             }
             if (on) {
-                input.getWindowInsetsController().show(WindowInsets.Type.ime());
+                keyboard.show(WindowInsets.Type.ime());
             } else {
-                input.getWindowInsetsController().hide(WindowInsets.Type.ime());
+                keyboard.hide(WindowInsets.Type.ime());
             }
         });
     }
@@ -381,29 +509,49 @@ final class OrrynAssistSession extends VoiceInteractionSession {
         if (card == null || now == null || leaving) {
             return;
         }
-        String stage = now.optString("stage", "idle");
-        String pair = now.optString("pair");
-        title.setText(pair.isEmpty() || !stage.equals("listening") ? now.optString("title", "Ready") : pair);
-        wave.moves(stage.equals("listening") || stage.equals("speaking"));
-        boolean listening = stage.equals("listening");
+        stage = now.optString("stage", "idle");
+        ready = now.optBoolean("ready");
         boolean idle = stage.equals("idle");
-        main.setImageResource(idle ? R.drawable.ic_panel_mic
-                : listening ? R.drawable.ic_panel_check : R.drawable.ic_panel_stop);
-        main.setContentDescription(idle ? "Talk" : listening ? "Done talking" : "Stop");
-        main.setVisibility(now.optBoolean("ready") ? View.VISIBLE : View.GONE);
-        put(said, now.optString("said"));
-        put(doing, now.optString("doing"));
-        String before = answer.getText().toString();
+        boolean working = now.optBoolean("busy");
         String words = now.optString("answer");
+        String before = answer.getText().toString();
+        String two = now.optString("pair");
+        String app = now.optString("screen");
+        JSONObject question = now.optJSONObject("ask");
+        boolean finished = !words.isEmpty() && !working;
+
+        String next = now.optString("said").isEmpty() + "," + now.optString("doing").isEmpty() + ","
+                + words.isEmpty() + "," + now.optString("problem").isEmpty() + "," + (question == null) + ","
+                + now.optString("offer").isEmpty() + "," + finished;
+        if (!next.equals(arrangement) && card.isLaidOut()) {
+            TransitionManager.beginDelayedTransition(root, new AutoTransition()
+                    .setOrdering(TransitionSet.ORDERING_TOGETHER).setDuration(180).setInterpolator(IN));
+        }
+        arrangement = next;
+
+        title.setText(now.optString("title", "Ready"));
+        face();
+        put(said, now.optString("said"));
+        said.setTextSize(TypedValue.COMPLEX_UNIT_SP, words.isEmpty() ? 20 : 14);
+        said.setTextColor(words.isEmpty() ? text : quiet);
+        said.setMaxLines(words.isEmpty() ? 5 : 2);
+        put(doing, now.optString("doing"));
+        boolean follows = !answerRoom.canScrollVertically(1);
         put(answer, words);
         answerRoom.setVisibility(words.isEmpty() ? View.GONE : View.VISIBLE);
         if (!words.equals(before)) {
             copy.setText("Copy");
-            answerRoom.post(() -> answerRoom.fullScroll(View.FOCUS_DOWN));
+            if (words.startsWith(before) && follows) {
+                answerRoom.post(() -> answerRoom.scrollTo(0, answer.getHeight()));
+            } else if (!words.startsWith(before)) {
+                answerRoom.scrollTo(0, 0);
+            }
         }
         put(problem, now.optString("problem"));
+        put(offered, now.optString("offer"));
+        offer.setVisibility(now.optString("offer").isEmpty() ? View.GONE : View.VISIBLE);
+        take.setVisibility(now.optBoolean("offers") ? View.VISIBLE : View.GONE);
 
-        JSONObject question = now.optJSONObject("ask");
         ask.setVisibility(question == null ? View.GONE : View.VISIBLE);
         if (question != null) {
             asking = question.optLong("id");
@@ -412,14 +560,17 @@ final class OrrynAssistSession extends VoiceInteractionSession {
             put(askNote, question.optString("note"));
             accept.setText(locked ? "Unlock to decide" : question.optString("accept", "Allow"));
         }
-        boolean working = now.optBoolean("busy");
-        boolean shown = !words.isEmpty() && !working;
-        insert.setVisibility(shown && now.optBoolean("fills") ? View.VISIBLE : View.GONE);
-        copy.setVisibility(shown ? View.VISIBLE : View.GONE);
-        screen.setVisibility(!locked && !working && !now.optBoolean("fills") && words.isEmpty()
-                ? View.VISIBLE : View.GONE);
-        foot.setVisibility(question == null ? View.VISIBLE : View.GONE);
-        if (now.optBoolean("typing") && !typing && !now.optBoolean("ready")) {
+        insert.setVisibility(finished && now.optBoolean("fills") ? View.VISIBLE : View.GONE);
+        copy.setVisibility(finished ? View.VISIBLE : View.GONE);
+        put(pair, two);
+        screen.setSelected(!app.isEmpty());
+        screen.setText(app.isEmpty() ? "This screen" : app);
+        screen.setContentDescription(app.isEmpty() ? "Ask about this screen" : "Stop looking at " + app);
+        marked(screen, R.drawable.ic_panel_screen, app.isEmpty() ? 0 : R.drawable.ic_panel_small_close,
+                app.isEmpty() ? quiet : accent);
+        screen.setVisibility(locked ? View.GONE : View.VISIBLE);
+        chips.setVisibility(question == null && !(locked && !finished && two.isEmpty()) ? View.VISIBLE : View.GONE);
+        if (now.optBoolean("typing") && !typing && !ready) {
             type(true);
         }
         focusable(typing || !working);
@@ -432,12 +583,17 @@ final class OrrynAssistSession extends VoiceInteractionSession {
         Window window = getWindow().getWindow();
         if (window != null) {
             window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+            window.setNavigationBarContrastEnforced(false);
+            window.setNavigationBarColor(Color.TRANSPARENT);
         }
     }
 
     @Override
     public void onShow(Bundle args, int flags) {
         super.onShow(args, flags);
+        if (looking != null && card != null && args != null && args.getBoolean(LOOK)) {
+            return;
+        }
         OrrynAssist.session = this;
         leaving = false;
         typing = false;
@@ -447,8 +603,8 @@ final class OrrynAssistSession extends VoiceInteractionSession {
             OrrynAssist.look = new JSONObject();
             OrrynAssist.nativeOpen(locked);
         }
+        arrangement = "";
         setContentView(onCreateContentView());
-        field.setVisibility(View.GONE);
         focus = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
                 .setAudioAttributes(new AudioAttributes.Builder()
                         .setUsage(AudioAttributes.USAGE_ASSISTANT)
@@ -458,6 +614,25 @@ final class OrrynAssistSession extends VoiceInteractionSession {
         card.setAlpha(0);
         card.setTranslationY(dp(48));
         card.animate().alpha(1).translationY(0).setDuration(280).setInterpolator(IN).start();
+    }
+
+    boolean look(CountDownLatch done) {
+        if (leaving || card == null) {
+            return false;
+        }
+        looking = done;
+        Bundle args = new Bundle();
+        args.putBoolean(OrrynAssist.AGAIN, true);
+        args.putBoolean(LOOK, true);
+        show(args, WANTS);
+        return true;
+    }
+
+    private void looked() {
+        if (looking != null) {
+            looking.countDown();
+            looking = null;
+        }
     }
 
     private void shut() {
@@ -492,6 +667,7 @@ final class OrrynAssistSession extends VoiceInteractionSession {
             OrrynAssist.session = null;
         }
         OrrynAssist.seen = null;
+        looked();
         if (focus != null) {
             context.getSystemService(AudioManager.class).abandonAudioFocusRequest(focus);
             focus = null;
@@ -513,9 +689,14 @@ final class OrrynAssistSession extends VoiceInteractionSession {
 
     @Override
     public void onHandleAssist(AssistState state) {
+        OrrynAssist.seen = read(state);
+        looked();
+    }
+
+    private static JSONArray read(AssistState state) {
         AssistStructure shown = state.getAssistStructure();
         if (shown == null || shown.getActivityComponent() == null) {
-            return;
+            return null;
         }
         StringBuilder found = new StringBuilder();
         Uri page = state.getAssistContent() == null ? null : state.getAssistContent().getWebUri();
@@ -526,9 +707,8 @@ final class OrrynAssistSession extends VoiceInteractionSession {
             gather(shown.getWindowNodeAt(at).getRootViewNode(), found, 0);
         }
         String app = shown.getActivityComponent().getPackageName();
-        if (found.length() > 0) {
-            OrrynAssist.seen = new JSONArray().put(app).put(OrrynBridge.appLabel(app)).put(found.toString());
-        }
+        return found.length() == 0 ? null
+                : new JSONArray().put(app).put(OrrynBridge.appLabel(app)).put(found.toString());
     }
 
     private static void gather(AssistStructure.ViewNode node, StringBuilder into, int depth) {
@@ -553,10 +733,11 @@ final class OrrynAssistSession extends VoiceInteractionSession {
     }
 
     private final class Wave extends View {
-        private static final int BARS = 9;
+        private static final int STEP = 7;
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final float[] levels = new float[12];
         private boolean moving;
+        private float glow;
 
         Wave(Context context) {
             super(context);
@@ -567,6 +748,8 @@ final class OrrynAssistSession extends VoiceInteractionSession {
             moving = on;
             if (!on) {
                 java.util.Arrays.fill(levels, 0);
+                glow = 0;
+                halo.setAlpha(0);
             }
             invalidate();
         }
@@ -576,17 +759,25 @@ final class OrrynAssistSession extends VoiceInteractionSession {
             if (moving) {
                 OrrynAssist.nativeLevels(levels);
             }
-            paint.setColor(moving ? accent : quiet);
-            float step = getWidth() / (float) BARS;
-            float thick = step * 0.42f;
+            paint.setColor(accent);
+            int bars = Math.max(1, getWidth() / dp(STEP));
+            float step = getWidth() / (float) bars;
+            float thick = dp(3);
             float middle = getHeight() / 2f;
-            for (int at = 0; at < BARS; at++) {
-                int from = Math.abs(at - BARS / 2) * 2;
-                float tall = Math.max(thick, getHeight() * (0.14f + 0.86f * Math.min(1, levels[from])));
+            float loudest = 0;
+            for (int at = 0; at < bars; at++) {
+                float away = Math.abs(at - (bars - 1) / 2f) / (bars / 2f);
+                float level = Math.min(1, levels[Math.min(levels.length - 1, (int) (away * levels.length))]);
+                loudest = Math.max(loudest, level);
+                float tall = Math.max(thick, getHeight() * level * (1 - away * 0.35f));
                 float left = step * at + (step - thick) / 2;
                 canvas.drawRoundRect(left, middle - tall / 2, left + thick, middle + tall / 2,
                         thick / 2, thick / 2, paint);
             }
+            glow = Math.max(loudest, glow * 0.9f);
+            halo.setAlpha(moving ? 0.28f : 0);
+            halo.setScaleX(1 + 0.24f * glow);
+            halo.setScaleY(1 + 0.24f * glow);
             if (moving) {
                 postInvalidateOnAnimation();
             }

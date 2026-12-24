@@ -11,11 +11,10 @@ use sherpa_onnx::{
 
 use super::Sound;
 use super::audio::{Kind, Levels, RATE};
-use super::net::Net;
+use super::ears::{Ears, Heard, Home};
 use super::orders;
 use super::router::{self, Quick};
 use super::speak::Mouth;
-use super::tongue::{Heard, Home, Letters};
 use super::{Event, models};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -53,15 +52,13 @@ pub const SILENCE: Duration = Duration::from_secs(45);
 
 const PHRASE: &str = "HH EY1 AO1 R IH0 N @HEY_ORRYN\nHH EY1 AO1 R AH0 N @HEY_ORRYN\nHH EY1 AO1 R IH1 N @HEY_ORRYN\nHH EY1 AO0 R IH0 N @HEY_ORRYN\nHH EY1 AO0 R AH0 N @HEY_ORRYN\nHH EY1 AO0 R IH1 N @HEY_ORRYN\nHH EY1 OW1 R IH0 N @HEY_ORRYN\nHH EY1 OW1 R AH0 N @HEY_ORRYN\nHH EY1 OW1 R IH1 N @HEY_ORRYN\nHH EY1 AA1 R IH0 N @HEY_ORRYN\nHH EY1 AA1 R AH0 N @HEY_ORRYN\nHH EY1 AA1 R IH1 N @HEY_ORRYN\n";
 
-pub struct Ears {
-    net: Net,
-    letters: Letters,
+struct Hearing {
+    ears: Ears,
     speech: VoiceActivityDetector,
 }
 
-impl Ears {
-    pub fn load() -> Option<Self> {
-        let folder = models::hear();
+impl Hearing {
+    fn load() -> Option<Self> {
         let mut speech = VadModelConfig {
             sample_rate: RATE,
             num_threads: 1,
@@ -74,25 +71,18 @@ impl Ears {
         speech.silero_vad.window_size = 512;
         speech.silero_vad.max_speech_duration = 60.0;
         Some(Self {
-            net: Net::load(&folder.join("model.int8.onnx"), 4)?,
-            letters: Letters::load(&folder.join("tokens.txt"))?,
+            ears: Ears::load()?,
             speech: VoiceActivityDetector::create(&speech, 60.0)?,
         })
     }
 
-    fn write(&self, samples: &[f32], home: &Home) -> Heard {
+    fn write(&mut self, samples: &[f32], home: &Mutex<Home>) -> Heard {
         const LEAST: usize = span(100);
         if samples.len() < LEAST {
             return Heard::default();
         }
-        let size = samples.len() as f32;
-        let middle = samples.iter().sum::<f32>() / size;
-        let spread = samples.iter().map(|s| (s - middle).powi(2)).sum::<f32>() / size;
-        let scale = 1.0 / (spread + 1e-5).sqrt();
-        let mut even: Vec<f32> = samples.iter().map(|s| (s - middle) * scale).collect();
-        self.net
-            .run(&mut even, |scores, width| self.letters.hear(scores, width, home))
-            .unwrap_or_default()
+        let home = home.lock().clone();
+        self.ears.write(samples, &home)
     }
 
     fn talking(&self, samples: &[f32]) -> bool {
@@ -282,7 +272,7 @@ impl Listener {
         const LINGER: Duration = Duration::from_secs(2);
         let _room = ROOM.lock();
         let mut sound: Option<Sound> = None;
-        let mut ears: Option<Ears> = None;
+        let mut ears: Option<Hearing> = None;
         let mut spotter: Option<Spotter> = None;
         let mut mode = Mode::Off;
         let mut clip = Clip::default();
@@ -323,9 +313,9 @@ impl Listener {
                     if mode == Mode::Hold {
                         mode = Mode::Off;
                         spoke = Some(Instant::now());
-                        self.end(ears.as_ref(), &mut clip);
+                        self.end(ears.as_mut(), &mut clip);
                     } else if mode == Mode::Talk {
-                        self.end(ears.as_ref(), &mut clip);
+                        self.end(ears.as_mut(), &mut clip);
                     }
                     None
                 }
@@ -360,7 +350,7 @@ impl Listener {
             let loaded = match mode {
                 Mode::Hold | Mode::Talk => {
                     if ears.is_none() {
-                        ears = Ears::load();
+                        ears = Hearing::load();
                     }
                     ears.is_some()
                 }
@@ -387,7 +377,7 @@ impl Listener {
                 }
                 continue;
             };
-            match (mode, &ears, &spotter) {
+            match (mode, &mut ears, &spotter) {
                 (Mode::Wake, _, Some(spotter)) if !speaking => {
                     if spotter.heard(&samples) {
                         mode = Mode::Off;
@@ -413,7 +403,7 @@ impl Listener {
                             if clip.speaking && talking && clip.due(costs) {
                                 let began = Instant::now();
                                 clip.read = clip.samples.len();
-                                let part = ears.write(&clip.samples, &self.home.lock().clone());
+                                let part = ears.write(&clip.samples, &self.home);
                                 costs = began.elapsed();
                                 self.say(Event::Part(part.text));
                             }
@@ -430,7 +420,7 @@ impl Listener {
                             self.say(Event::Began);
                         }
                         Step::Pause => {
-                            let heard = ears.write(&clip.samples, &self.home.lock().clone());
+                            let heard = ears.write(&clip.samples, &self.home);
                             let quick = router::quick(&heard.text, heard.code);
                             if quick.is_none() {
                                 self.say(Event::Pause(heard.text.clone()));
@@ -449,7 +439,7 @@ impl Listener {
         }
     }
 
-    fn end(&self, ears: Option<&Ears>, clip: &mut Clip) {
+    fn end(&self, ears: Option<&mut Hearing>, clip: &mut Clip) {
         let clip = std::mem::take(clip);
         let (Some(ears), true) = (ears, clip.speaking) else {
             return self.say(Event::Nothing);
@@ -458,7 +448,7 @@ impl Listener {
         let (heard, quick) = match clip.early {
             Some(early) => (early.heard, early.quick),
             None => {
-                let heard = ears.write(&clip.samples, &self.home.lock().clone());
+                let heard = ears.write(&clip.samples, &self.home);
                 let quick = router::quick(&heard.text, heard.code);
                 (heard, quick)
             }

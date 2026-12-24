@@ -9,7 +9,7 @@ use crate::device::human_bytes;
 use crate::timers::{clock, now};
 #[cfg(not(target_os = "android"))]
 use crate::tools::DevicePerm;
-use crate::voice::{LANGUAGES, Setup, download_size, name};
+use crate::voice::{LANGUAGES, Setup, name};
 
 const DAY: &str = "What is on my calendar today, and what should I do first?";
 
@@ -118,7 +118,7 @@ fn setup(app: &App, pal: &Pal, ready: bool, width: f32) -> Option<El> {
     if app.state.read().settings.set_up {
         return None;
     }
-    let size = human_bytes(download_size());
+    let size = human_bytes(app.voice.needs());
     let files = app.voice.files.now();
     let voiced = files == Setup::Ready;
     #[cfg(target_os = "android")]
@@ -134,8 +134,7 @@ fn setup(app: &App, pal: &Pal, ready: bool, width: f32) -> Option<El> {
         Setup::Getting(part) => label(format!("{}%", (part * 100.0) as u32), 14.0, pal.accent),
         _ => button(pal, "setup-voice", "Download", if ready { Kind::Primary } else { Kind::Secondary }).on_press(
             |app: &mut App, tx: &mut Tx| {
-                let wake = app.wake();
-                app.voice.files.get(wake);
+                app.voice.get_files(&app.wake());
                 tx.request_poll();
             },
         ),
@@ -330,13 +329,7 @@ pub fn view(app: &App, pal: &Pal, width: f32, layout: Layout) -> El {
 }
 
 fn spoken() -> Vec<&'static str> {
-    let mut codes = Vec::new();
-    for one in LANGUAGES {
-        if !codes.contains(&one.code) {
-            codes.push(one.code);
-        }
-    }
-    codes
+    LANGUAGES.iter().map(|one| one.code).collect()
 }
 
 fn sides(app: &App) -> (&'static str, &'static str) {

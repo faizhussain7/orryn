@@ -34,6 +34,7 @@ struct Phrases {
     opening: &'static str,
     shown: &'static str,
     tap: &'static str,
+    hello: &'static str,
 }
 
 const ALL: [Phrases; 20] = [
@@ -56,6 +57,7 @@ const ALL: [Phrases; 20] = [
         opening: "Opening {}.",
         shown: "It's on your screen.",
         tap: "I need your OK on the screen.",
+        hello: "Hi, I'm Orryn. This is how I sound.",
     },
     Phrases {
         code: "es",
@@ -76,6 +78,7 @@ const ALL: [Phrases; 20] = [
         opening: "Abriendo {}.",
         shown: "Está en la pantalla.",
         tap: "Necesito tu permiso en la pantalla.",
+        hello: "Hola, soy Orryn. Así sueno yo.",
     },
     Phrases {
         code: "fr",
@@ -96,6 +99,7 @@ const ALL: [Phrases; 20] = [
         opening: "J'ouvre {}.",
         shown: "C'est à l'écran.",
         tap: "J'ai besoin de ton accord à l'écran.",
+        hello: "Bonjour, je suis Orryn. Voici ma voix.",
     },
     Phrases {
         code: "de",
@@ -116,6 +120,7 @@ const ALL: [Phrases; 20] = [
         opening: "Ich öffne {}.",
         shown: "Es steht auf dem Bildschirm.",
         tap: "Ich brauche dein OK auf dem Bildschirm.",
+        hello: "Hallo, ich bin Orryn. So klinge ich.",
     },
     Phrases {
         code: "it",
@@ -136,6 +141,7 @@ const ALL: [Phrases; 20] = [
         opening: "Apro {}.",
         shown: "È sullo schermo.",
         tap: "Mi serve il tuo OK sullo schermo.",
+        hello: "Ciao, sono Orryn. Questa è la mia voce.",
     },
     Phrases {
         code: "pt",
@@ -156,6 +162,7 @@ const ALL: [Phrases; 20] = [
         opening: "Abrindo {}.",
         shown: "Está na tela.",
         tap: "Preciso do seu OK na tela.",
+        hello: "Olá, eu sou o Orryn. Esta é a minha voz.",
     },
     Phrases {
         code: "ru",
@@ -176,6 +183,7 @@ const ALL: [Phrases; 20] = [
         opening: "Открываю {}.",
         shown: "Это на экране.",
         tap: "Подтвердите на экране.",
+        hello: "Привет, я Оррин. Вот как я звучу.",
     },
     Phrases {
         code: "ar",
@@ -196,6 +204,7 @@ const ALL: [Phrases; 20] = [
         opening: "أفتح {}.",
         shown: "ستجده على الشاشة.",
         tap: "أحتاج موافقتك على الشاشة.",
+        hello: "مرحبا، أنا أورين. هذا هو صوتي.",
     },
     Phrases {
         code: "hi",
@@ -216,6 +225,7 @@ const ALL: [Phrases; 20] = [
         opening: "{} खोल रहा हूँ।",
         shown: "यह स्क्रीन पर है।",
         tap: "स्क्रीन पर आपकी अनुमति चाहिए।",
+        hello: "नमस्ते, मैं ऑरिन हूँ। मेरी आवाज़ ऐसी है।",
     },
     Phrases {
         code: "zh",
@@ -236,6 +246,7 @@ const ALL: [Phrases; 20] = [
         opening: "正在打开{}。",
         shown: "已经显示在屏幕上了。",
         tap: "请在屏幕上确认。",
+        hello: "你好，我是 Orryn。这是我的声音。",
     },
     Phrases {
         code: "ja",
@@ -256,6 +267,7 @@ const ALL: [Phrases; 20] = [
         opening: "{}を開きます。",
         shown: "画面に表示しました。",
         tap: "画面で許可してください。",
+        hello: "こんにちは、オーリンです。これが私の声です。",
     },
     Phrases {
         code: "ko",
@@ -276,6 +288,7 @@ const ALL: [Phrases; 20] = [
         opening: "{} 열게요.",
         shown: "화면에 표시했습니다.",
         tap: "화면에서 허락해 주세요.",
+        hello: "안녕하세요, 오린이에요. 제 목소리는 이렇습니다.",
     },
     Phrases {
         code: "tr",
@@ -296,6 +309,7 @@ const ALL: [Phrases; 20] = [
         opening: "{} açılıyor.",
         shown: "Ekranda görebilirsin.",
         tap: "Ekrandan onayın gerekiyor.",
+        hello: "Merhaba, ben Orryn. Sesim böyle.",
     },
     Phrases {
         code: "id",
@@ -316,6 +330,7 @@ const ALL: [Phrases; 20] = [
         opening: "Membuka {}.",
         shown: "Sudah ada di layar.",
         tap: "Saya butuh izinmu di layar.",
+        hello: "Halo, saya Orryn. Beginilah suara saya.",
     },
     Phrases {
         code: "vi",
@@ -336,6 +351,7 @@ const ALL: [Phrases; 20] = [
         opening: "Đang mở {}.",
         shown: "Nó ở trên màn hình.",
         tap: "Tôi cần bạn đồng ý trên màn hình.",
+        hello: "Xin chào, tôi là Orryn. Đây là giọng của tôi.",
     },
     Phrases {
         code: "bn",
@@ -356,6 +372,7 @@ const ALL: [Phrases; 20] = [
         opening: "{} খুলছি।",
         shown: "এটা স্ক্রিনে আছে।",
         tap: "স্ক্রিনে আপনার অনুমতি দরকার।",
+        hello: "নমস্কার, আমি অরিন। আমার কণ্ঠ এমন।",
     },
     Phrases {
         code: "ur",
@@ -376,6 +393,7 @@ const ALL: [Phrases; 20] = [
         opening: "{} کھول رہا ہوں۔",
         shown: "یہ اسکرین پر ہے۔",
         tap: "اسکرین پر آپ کی اجازت چاہیے۔",
+        hello: "السلام علیکم، میں اورین ہوں۔ میری آواز ایسی ہے۔",
     },
     Phrases {
         code: "te",
@@ -396,6 +414,7 @@ const ALL: [Phrases; 20] = [
         opening: "{} తెరుస్తున్నాను.",
         shown: "అది స్క్రీన్ మీద ఉంది.",
         tap: "స్క్రీన్ మీద మీ అనుమతి కావాలి.",
+        hello: "నమస్కారం, నేను ఓరిన్. నా గొంతు ఇలా ఉంటుంది.",
     },
     Phrases {
         code: "ta",
@@ -416,6 +435,7 @@ const ALL: [Phrases; 20] = [
         opening: "{} திறக்கிறேன்.",
         shown: "அது திரையில் உள்ளது.",
         tap: "திரையில் உங்கள் அனுமதி தேவை.",
+        hello: "வணக்கம், நான் ஓரின். என் குரல் இப்படி இருக்கும்.",
     },
     Phrases {
         code: "mr",
@@ -436,6 +456,7 @@ const ALL: [Phrases; 20] = [
         opening: "{} उघडत आहे.",
         shown: "ते स्क्रीनवर आहे.",
         tap: "स्क्रीनवर तुमची परवानगी हवी आहे.",
+        hello: "नमस्कार, मी ऑरिन. माझा आवाज असा आहे.",
     },
 ];
 
@@ -646,6 +667,10 @@ pub fn shown(code: &str) -> &'static str {
 
 pub fn tap(code: &str) -> &'static str {
     phrases(code).tap
+}
+
+pub fn hello(code: &str) -> &'static str {
+    phrases(code).hello
 }
 
 const PLANS: [&str; 44] = [

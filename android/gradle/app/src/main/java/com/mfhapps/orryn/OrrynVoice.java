@@ -46,7 +46,7 @@ final class OrrynVoice {
         return AcousticEchoCanceler.isAvailable();
     }
 
-    static synchronized boolean speakToFile(Context app, String language, String text, String path)
+    static synchronized boolean speakToFile(Context app, String language, String text, float pace, String path)
             throws InterruptedException {
         if (speaker == null) {
             CountDownLatch ready = new CountDownLatch(1);
@@ -64,6 +64,7 @@ final class OrrynVoice {
         if (speaker.setLanguage(Locale.forLanguageTag(language)) < TextToSpeech.LANG_AVAILABLE) {
             return false;
         }
+        speaker.setSpeechRate(pace);
         CountDownLatch written = new CountDownLatch(1);
         boolean[] good = {false};
         speaker.setOnUtteranceProgressListener(new UtteranceProgressListener() {

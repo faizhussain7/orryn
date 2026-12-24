@@ -46,6 +46,16 @@
   Same film, other soundtracks: <a href="docs/media/orryn-launch-close-up.mp4">Close Up</a> or <a href="docs/media/orryn-launch-skyline.mp4">Skyline</a>
 </p>
 
+## New in 4.1.0
+
+- **It hears you better.** Orryn listens with Whisper on your device and answers in the language you speak, with ten voices you can play before you pick one.
+- **It keeps your screen in mind.** Ask about the app in front once, then keep asking. The panel stays open, and you can type in it too.
+- **Models you can find.** One search box for all of Hugging Face, results while you type, and a clear line for what fits your device.
+- **Search everything** with <kbd>Cmd</kbd>/<kbd>Ctrl</kbd> <kbd>K</kbd>: chats by what was said in them, settings and models.
+- **Steadier chats.** A chat you open again no longer turns into nonsense, and a reply that starts to loop is stopped.
+
+[Full release notes](docs/releases/4.1.0.md)
+
 ## New in 4.0.0
 
 **Orryn is now an assistant you can call from anywhere, not only an app you open.**
@@ -61,8 +71,8 @@
   </tr>
 </table>
 
-- **It works out which language you speak.** Speak any of 36 languages and Orryn answers in the same one. You can also name the languages you use, which makes it more exact.
-- **Ask about what is on your screen.** "What is on this screen?" or "Reply that I will be late". Orryn reads the text of the app in front, and **Insert** puts the reply into the box you were typing in.
+- **It works out which language you speak.** Speak any of 36 languages and Orryn answers in the same one, and stays in it until you change. You can also name the languages you use, which makes it more exact.
+- **Ask about what is on your screen.** "What is on this screen?" or "Reply that I will be late". Orryn reads the text of the app in front and keeps reading it for your next questions until you tap its name away. **Insert** puts the reply into the box you were typing in.
 - **Dictate into any app.** Hold <kbd>Option</kbd>/<kbd>Alt</kbd> <kbd>Shift</kbd> <kbd>D</kbd> on a computer. On Android, Orryn can also be the voice input for apps that ask for one.
 - **Live translation.** Pick two languages and talk. Each side is said in the other language by the model you downloaded.
 - **Routines.** Give a request a short name such as "Good morning", then say it, type it, or let it start at a set time while Orryn is running.
@@ -70,7 +80,7 @@
 - **Replies you can use**: quizzes that keep score, timers that ring, cards to flip through, charts and sliders.
 - **A new Home, an Activity page** that lists what Orryn did and can undo saved files, and **Settings** sorted into short pages with a search.
 
-Voice needs one download of about 433 MB, and hearing, speaking and translating happen on your device. From a locked phone Orryn does not use your memories or device tools. [Full release notes](docs/releases/4.0.0.md)
+Voice needs one download of about 407 MB. A second one of about 279 MB makes Hindi, Urdu, Arabic, Persian and Indian languages clearer. Hearing, speaking and translating happen on your device. From a locked phone Orryn does not use your memories or device tools. [Full release notes](docs/releases/4.0.0.md)
 
 ## New in 1.5.0
 
@@ -106,7 +116,7 @@ Attachments grew too: documents up to 60 MB, plus older Office files, RTF, EPUB,
 | **What the model is told** | A short note about its tools and layouts, [public in the code](src/tools/registry.rs). With device tools, Web and Rich replies all off, there is no built-in system prompt. Saved memories and anything you attach or search for are added only when you use them |
 | **Limits** | No message cap and no plan. Your model and hardware set the pace, and one reply can take up to 24 steps |
 | **Downloaded models** | Checked against their published SHA-256 |
-| **When it goes online** | Listing and downloading models from Hugging Face, the voice files from GitHub if you turn voice on, the web features you turn on, pages you open in the browser and an update check on GitHub at launch, and about twice a day on Android, that you can turn off |
+| **When it goes online** | Listing and downloading models from Hugging Face, the voice files from GitHub and Hugging Face if you turn voice on, the web features you turn on, pages you open in the browser and an update check on GitHub at launch, and about twice a day on Android, that you can turn off |
 
 Encryption covers chats and memories. Settings, downloaded models and browsing data are stored as ordinary files. Details and limits are in [SECURITY.md](SECURITY.md).
 
@@ -206,7 +216,7 @@ One interface adapts to portrait, landscape and desktop windows, in dark or ligh
 | <kbd>Option/Alt</kbd> <kbd>Shift</kbd> <kbd>Space</kbd> | Hold to talk from any app |
 | <kbd>Option/Alt</kbd> <kbd>Shift</kbd> <kbd>D</kbd> | Hold to dictate into any app |
 | <kbd>Cmd/Ctrl</kbd> <kbd>Shift</kbd> <kbd>Space</kbd> | Bring Orryn forward |
-| <kbd>Cmd/Ctrl</kbd> <kbd>K</kbd> | Command palette |
+| <kbd>Cmd/Ctrl</kbd> <kbd>K</kbd> | Search all of Orryn: chats, models, settings and actions |
 | <kbd>Cmd/Ctrl</kbd> <kbd>B</kbd> | Fold the sidebar |
 
 ## Everything in the box
@@ -240,10 +250,11 @@ One interface adapts to portrait, landscape and desktop windows, in dark or ligh
 
 - **Talk over it.** Start speaking while Orryn answers and it stops and listens. A short "yes" or a cough only makes it quieter for a moment.
 - **Your words appear as you speak**, and the answer starts from the first finished sentence.
+- **Ten voices to choose from**, each with a preview, at three speeds.
 - **Its own voice for 31 languages**, with your device's voices for others. If there is none, the answer is shown on the screen.
 - **"Hey Orryn"** and spoken calendar reminders are off until you turn them on. On Android a notification shows while Orryn listens outside the app and can turn it off.
 - **Approvals still wait for a tap.** Speaking never approves anything.
-- **Screens stay private.** Orryn looks at the app in front only when you ask about it, skips password fields, and refuses password, banking and payment apps it knows.
+- **Screens stay private.** Orryn looks at the app in front only when you ask about it and while its name shows in the panel, never saves what it read, skips password fields, and refuses password, banking and payment apps it knows.
 </details>
 
 <details>
@@ -333,7 +344,7 @@ cargo test --no-default-features
 - Reply speed and quality depend on the model you pick and the device it runs on.
 - Android needs version 12 or later, and running a model needs a processor with dot-product instructions.
 - In the macOS browser, pages cannot show their own pop-up messages.
-- Voice is an early version. It was tested with generated speech and added noise, not with many real people, rooms or microphones. It needs about 630 MB of free memory while listening.
+- Voice is an early version. Hearing was tested on 566 recordings in 24 languages, not with many real people, rooms or microphones talking to the app. It needs about 390 MB of free memory while listening and about 630 MB once it also speaks, more with the language pack.
 - Routines with a set time start only while Orryn is running, and on Android only while it is open.
 - The Windows build is opened on a build server before each release, but has not been tried on an everyday Windows PC yet.
 

@@ -238,6 +238,7 @@ pub struct Request {
     pub ran: bool,
     pub image: Option<String>,
     pub attachment: Option<(String, String)>,
+    pub screen: Option<(String, bool)>,
     pub session: String,
     pub reply: u64,
     pub partial: String,
@@ -428,6 +429,7 @@ impl Worker {
             ran,
             image,
             attachment,
+            screen,
             partial,
             spoken,
             ..
@@ -492,11 +494,25 @@ impl Worker {
                 tokens: 0,
                 tok_per_sec: 0.0,
                 truncated: false,
+                looped: false,
             }));
         }
 
         let mut web_read = false;
-        let mut contents = ran;
+        let mut contents = ran || screen.is_some();
+        if let Some((name, true)) = screen {
+            self.publish(|p| {
+                p.steps.push(AgentStep {
+                    kind: StepKind::File,
+                    label: "Read the screen".into(),
+                    detail: Some(name),
+                    status: StepStatus::Done,
+                    elapsed_ms: None,
+                    output: None,
+                    call: None,
+                })
+            });
+        }
         let mut cited = Vec::new();
         let first = if !web_tools || !browse::READY || contents || attachment.is_some() {
             None
@@ -524,8 +540,6 @@ impl Worker {
                     kind: StepKind::File,
                     label: if part {
                         "Read the best matching parts"
-                    } else if name.starts_with("Screen of ") {
-                        "Read the screen"
                     } else {
                         "Read attached file"
                     }
@@ -829,6 +843,9 @@ impl Worker {
                 Ok(stats) => {
                     total_tokens += stats.tokens;
                     truncated = stats.truncated;
+                    if stats.looped {
+                        llm::loops::trim(&mut raw);
+                    }
                     if !stats.model_name.is_empty() {
                         model_name = stats.model_name;
                     }
@@ -1318,6 +1335,7 @@ impl Worker {
                 tokens: total_tokens,
                 tok_per_sec,
                 truncated,
+                looped: false,
             }),
         })
     }

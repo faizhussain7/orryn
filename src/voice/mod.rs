@@ -1,6 +1,7 @@
 #[cfg(target_os = "android")]
 mod android;
 mod audio;
+mod ears;
 mod listen;
 #[cfg(target_os = "macos")]
 mod mac;
@@ -13,6 +14,8 @@ mod powers;
 mod router;
 mod speak;
 mod tongue;
+#[cfg_attr(not(feature = "llm"), path = "deaf.rs")]
+mod whisper;
 #[cfg(target_os = "windows")]
 mod windows;
 mod words;
@@ -28,18 +31,18 @@ use parking_lot::Mutex;
 #[cfg(target_os = "android")]
 use android::Sound;
 pub use audio::Levels;
+pub use ears::{Heard, in_pack};
+use ears::Home;
 use listen::{Input, Listener};
 pub use listen::{Mode, SILENCE};
 #[cfg(target_os = "macos")]
 use mac::Sound;
-pub use models::{Files, Setup, total as download_size};
+pub use models::{Files, Setup};
 pub use orders::{Media, Order, Volume};
 pub use powers::{Glance, ends_pair, glance, pair};
 pub use router::{Quick, alike, look_up};
-pub use speak::{language, twin};
+pub use speak::{VOICES, aloud, language};
 use speak::{Mouth, Say};
-pub use tongue::Heard;
-use tongue::Home;
 pub use words::{LANGUAGES, Language, name};
 
 #[cfg(not(any(target_os = "android", target_os = "macos", target_os = "windows")))]
@@ -88,6 +91,7 @@ struct Reading {
 
 pub struct Voice {
     pub files: Files,
+    pub pack: Files,
     pub levels: Levels,
     pub open: bool,
     pub panel: bool,
@@ -105,13 +109,15 @@ pub struct Voice {
     pub speaking_now: bool,
     pub problem: Option<String>,
     pub language: String,
-    pub urdu: bool,
+    pub rough: Option<&'static str>,
     pub asked: Option<u64>,
     pub shown: Option<Stage>,
     pub dictating: bool,
     pub pair: Option<(String, String)>,
     pub looking: Option<crate::assistant::Looking>,
+    pub screen: Option<String>,
     pub fills: bool,
+    trying: Option<u8>,
     early: Arc<Mutex<Option<(String, Option<String>)>>>,
     mouth: Mouth,
     lines: Option<(Sender<Input>, Sender<Say>, Receiver<Event>)>,
@@ -125,8 +131,12 @@ pub struct Voice {
 
 impl Default for Voice {
     fn default() -> Self {
+        let device = crate::platform::voice::languages();
+        let language = device.first().cloned().unwrap_or_else(|| "en".into());
+        let home = Home { now: language.clone(), device, ..Home::default() };
         Self {
-            files: Files::default(),
+            files: Files::basic(),
+            pack: Files::languages(),
             levels: Levels::default(),
             open: false,
             panel: false,
@@ -143,14 +153,16 @@ impl Default for Voice {
             said: String::new(),
             speaking_now: false,
             problem: None,
-            language: "en".into(),
-            urdu: false,
+            language,
+            rough: None,
             asked: None,
             shown: None,
             dictating: false,
             pair: None,
             looking: None,
+            screen: None,
             fills: false,
+            trying: None,
             early: Arc::default(),
             mouth: fresh_mouth(),
             lines: None,
@@ -158,7 +170,7 @@ impl Default for Voice {
             paused: false,
             soon: Arc::default(),
             looked: None,
-            home: Arc::default(),
+            home: Arc::new(Mutex::new(home)),
             token: 0,
         }
     }
@@ -172,6 +184,7 @@ fn fresh_mouth() -> Mouth {
         waiting: Arc::new(AtomicUsize::new(0)),
         busy: Arc::new(AtomicBool::new(false)),
         voice: Arc::new(AtomicI32::new(0)),
+        pace: Arc::default(),
         mute: Arc::default(),
     }
 }
@@ -181,6 +194,23 @@ fn owned(token: u64) -> bool {
 }
 
 impl Voice {
+    fn speaks_pack(&self) -> bool {
+        let home = self.home.lock();
+        home.device.iter().chain(&home.only).any(|code| in_pack(code))
+    }
+
+    pub fn needs(&self) -> u64 {
+        let pack = if self.speaks_pack() { self.pack.left() } else { 0 };
+        self.files.left() + pack
+    }
+
+    pub fn get_files(&self, wake: &Wake) {
+        self.files.get(wake.clone());
+        if self.speaks_pack() {
+            self.pack.get(wake.clone());
+        }
+    }
+
     fn start(&mut self, wake: &Wake) {
         if self.lines.is_some() && owned(self.token) {
             return;
@@ -206,15 +236,6 @@ impl Voice {
             home: self.home.clone(),
             token,
         };
-        if self.home.lock().device.is_empty() {
-            let device = crate::platform::voice::languages();
-            if let Some(first) = device.first() {
-                self.language = first.clone();
-            }
-            let mut home = self.home.lock();
-            home.now = self.language.clone();
-            home.device = device;
-        }
         let (mouth, wake) = (self.mouth.clone(), wake.clone());
         let threads = [
             std::thread::Builder::new()
@@ -256,12 +277,12 @@ impl Voice {
     }
 
     pub fn listen(&mut self, mode: Mode, wake: &Wake) {
+        self.mode = mode;
+        self.speaking_now = false;
         if mode == Mode::Off && self.lines.is_none() {
             return;
         }
         self.start(wake);
-        self.mode = mode;
-        self.speaking_now = false;
         if matches!(mode, Mode::Hold | Mode::Talk) {
             self.problem = None;
         }
@@ -274,8 +295,9 @@ impl Voice {
         }
     }
 
-    pub fn set_voice(&self, number: u8) {
+    pub fn set_voice(&self, number: u8, pace: u8) {
         self.mouth.voice.store(i32::from(number), Ordering::Relaxed);
+        self.mouth.pace.store(usize::from(pace), Ordering::Relaxed);
     }
 
     pub fn events(&self) -> Vec<Event> {
@@ -339,7 +361,8 @@ impl Voice {
         Some((message, join(&reading.heard, &join(&reading.part, &last))))
     }
 
-    fn say(&self, text: &str) {
+    fn say(&mut self, text: &str) {
+        self.trying = None;
         let Some((input, say, _)) = &self.lines else {
             return;
         };
@@ -349,7 +372,30 @@ impl Voice {
             turn: self.mouth.turn.load(Ordering::Acquire),
             text: text.to_string(),
             usual: self.language.clone(),
+            voice: None,
         });
+    }
+
+    pub fn preview(&mut self, number: u8, wake: &Wake) {
+        self.hush();
+        self.start(wake);
+        let Some((input, say, _)) = &self.lines else {
+            return;
+        };
+        let usual = if speak::own(&self.language) { self.language.as_str() } else { "en" };
+        self.mouth.waiting.fetch_add(1, Ordering::AcqRel);
+        let _ = input.send(Input::Speaker);
+        let _ = say.send(Say {
+            turn: self.mouth.turn.load(Ordering::Acquire),
+            text: router::hello(usual).to_string(),
+            usual: usual.to_string(),
+            voice: Some(number),
+        });
+        self.trying = Some(number);
+    }
+
+    pub fn trying(&self) -> Option<u8> {
+        self.trying.filter(|_| self.lines.is_some() && (self.busy() || !self.quiet()))
     }
 
     pub fn announce(&mut self, text: &str, wake: &Wake) {
@@ -357,8 +403,9 @@ impl Voice {
         self.say(text);
     }
 
-    pub fn choose(&self, only: &[String]) {
+    pub fn choose(&self, only: &[String], taking_turns: bool) {
         let mut home = self.home.lock();
+        home.taking_turns = taking_turns;
         if home.only != only {
             home.only = only.to_vec();
         }
@@ -366,11 +413,25 @@ impl Voice {
 
     pub fn heard(&mut self, heard: &Heard) {
         self.said = heard.text.clone();
-        self.language = speak::twin(heard.code, self.urdu).to_string();
+        self.language = speak::aloud(heard.code).to_string();
         if heard.sure {
             self.home.lock().now = heard.code.to_string();
         }
+        self.rough = (in_pack(heard.code) && !self.pack.ready()).then_some(heard.code);
         self.speaking_now = false;
+    }
+
+    pub fn offer(&self) -> Option<(String, bool)> {
+        let language = name(self.rough?)?;
+        let size = crate::device::human_bytes(self.pack.left());
+        match self.pack.now() {
+            Setup::Ready => None,
+            Setup::Getting(part) => {
+                Some((format!("Getting better {language}, {}% of {size}", (part * 100.0) as u32), false))
+            }
+            Setup::Missing => Some((format!("Orryn understands {language} much better with its language pack, {size}"), true)),
+            Setup::Failed(problem) => Some((problem, true)),
+        }
     }
 
     pub fn facts(&self, text: &str) -> Option<String> {
@@ -428,7 +489,7 @@ impl Voice {
         }
     }
 
-    pub fn ask_for_tap(&self) {
+    pub fn ask_for_tap(&mut self) {
         self.say(router::tap(&self.language));
     }
 
@@ -457,7 +518,7 @@ impl Voice {
 
     pub fn answer(&self, quick: &Quick) -> Option<String> {
         let now = Local::now();
-        let own = |code| speak::twin(code, self.urdu);
+        let own = speak::aloud;
         Some(match quick {
             Quick::Time(code) => router::time(own(code), now),
             Quick::Date(code) => router::date(own(code), now),

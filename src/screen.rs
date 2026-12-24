@@ -76,6 +76,7 @@ pub struct Work {
 
 static NOW: Mutex<Option<Screen>> = Mutex::new(None);
 
+pub const ASK: &str = "What is on this screen? Give me the main points.";
 pub const KEYS: &[&str] = &["back", "enter", "scroll_down", "scroll_up"];
 
 fn short(text: &str, most: usize) -> String {

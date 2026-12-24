@@ -13,14 +13,14 @@ use crate::state::AppSettings;
 use crate::thinking::Thinking;
 use crate::tools;
 use crate::update::{Phase, supported};
-use crate::voice::Setup;
+use crate::voice::{LANGUAGES, Setup, VOICES};
 
 pub fn page(app: &App, pal: &Pal, kit: &Kit, page: Page, width: f32) -> El {
     let settings = app.state.read().settings.clone();
     let body = col().w_full().shrink().gap(24.0);
     let parts = match page {
         Page::Assistant => assistant(app, pal, kit, &settings),
-        Page::Voice => voice(app, pal, kit, &settings),
+        Page::Voice => voice(app, pal, kit, &settings, width),
         Page::Routines => routines::page(app, pal, kit),
         Page::Activity => activity::page(app, pal),
         Page::Replies => replies(pal, kit, &settings),
@@ -115,9 +115,9 @@ fn assistant(app: &App, pal: &Pal, kit: &Kit, settings: &AppSettings) -> Vec<El>
     ]
 }
 
-fn voice(app: &App, pal: &Pal, kit: &Kit, settings: &AppSettings) -> Vec<El> {
+fn voice(app: &App, pal: &Pal, kit: &Kit, settings: &AppSettings, width: f32) -> Vec<El> {
     let files = app.voice.files.now();
-    let size = human_bytes(crate::voice::download_size());
+    let size = human_bytes(app.voice.needs());
     let ready = files == Setup::Ready;
     let (title, hint, control) = match files {
         Setup::Ready => (
@@ -140,8 +140,7 @@ fn voice(app: &App, pal: &Pal, kit: &Kit, settings: &AppSettings) -> Vec<El> {
             },
             button(pal, "voice-get-files", "Download", Kind::Primary).on_press(
                 |app: &mut App, tx: &mut Tx| {
-                    let wake = app.wake();
-                    app.voice.files.get(wake);
+                    app.voice.get_files(&app.wake());
                     tx.request_poll();
                 },
             ),
@@ -153,36 +152,27 @@ fn voice(app: &App, pal: &Pal, kit: &Kit, settings: &AppSettings) -> Vec<El> {
     if !ready {
         return parts;
     }
-    const VOICES: [(&str, u64); 10] = [
-        ("1", 0),
-        ("2", 1),
-        ("3", 2),
-        ("4", 3),
-        ("5", 4),
-        ("6", 5),
-        ("7", 6),
-        ("8", 7),
-        ("9", 8),
-        ("10", 9),
-    ];
     parts.push(group(
         pal,
-        "Language and sound",
-        "On Automatic, Orryn works out which language you speak and answers in it.",
+        "Orryn's voice",
+        "",
         [
-            languages(app, pal, settings),
-            choice(app, pal, "Voice", &VOICES, u64::from(settings.voice_number), |s, value| {
-                s.voice_number = value as u8
-            }),
+            voices(app, pal, settings, width),
             choice(
                 app,
                 pal,
-                "Hindi or Urdu",
-                &[("Answer in Hindi", 0), ("Answer in Urdu", 1)],
-                u64::from(settings.speak_urdu),
-                |s, value| s.speak_urdu = value == 1,
+                "Speed",
+                &[("Slower", 1), ("Normal", 0), ("Faster", 2)],
+                u64::from(settings.voice_pace),
+                |s, value| s.voice_pace = value as u8,
             ),
         ],
+    ));
+    parts.push(group(
+        pal,
+        "Languages",
+        "On Automatic, Orryn hears which language you speak and answers in it.",
+        [languages(app, pal, settings), pack(app, pal)],
     ));
     let mut free = vec![
         switch(
@@ -230,7 +220,7 @@ fn voice(app: &App, pal: &Pal, kit: &Kit, settings: &AppSettings) -> Vec<El> {
         [line(
             pal,
             "Voice files",
-            format!("{size} on this device"),
+            format!("{} on this device", human_bytes(app.voice.files.kept())),
             button(pal, "voice-remove", "Remove", Kind::Danger).on_press(|app: &mut App, tx: &mut Tx| {
                 app.close_voice(tx);
                 app.voice.files.remove();
@@ -312,18 +302,100 @@ fn outside(app: &App, pal: &Pal, kit: &Kit, ready: bool) -> El {
     group(pal, "Outside the app", "", lines)
 }
 
+fn voices(app: &App, pal: &Pal, settings: &AppSettings, width: f32) -> El {
+    const GAP: f32 = 8.0;
+    let room = width - 34.0;
+    let across = (room / 150.0).floor().clamp(2.0, 5.0);
+    let side = (room - GAP * (across - 1.0)) / across - 0.5;
+    let trying = app.voice.trying();
+    let mut tiles = row().w_full().px(16.0).pb(16.0).gap(GAP).flex_wrap();
+    for (number, name) in (0u8..).zip(VOICES) {
+        let on = settings.voice_number == number;
+        let playing = trying == Some(number);
+        let (ink, back) = if on { (pal.accent, pal.accent_soft) } else { (pal.text, pal.raised.alpha(0.55)) };
+        let glyph = if playing { &icons::STOP_FULL } else { &icons::PLAY };
+        tiles = tiles.child(
+            row()
+                .key(format!("voice-{number}"))
+                .role("radio")
+                .a11y_selected(on)
+                .label(format!("{name} voice"))
+                .help(if playing { "Stop" } else { "Hear and use this voice" })
+                .focusable(true)
+                .w(side)
+                .h(48.0)
+                .px(8.0)
+                .gap(10.0)
+                .center_y()
+                .radius(24.0)
+                .fill(back)
+                .hover_brightness(1.08)
+                .press_scale(0.97)
+                .on_press(move |app: &mut App, tx: &mut Tx| app.try_voice(number, tx))
+                .child(
+                    row()
+                        .size(32.0, 32.0)
+                        .radius(16.0)
+                        .center()
+                        .shrink()
+                        .fill(if playing { pal.accent } else { pal.card })
+                        .child(icon(glyph, 16.0).color(if playing { pal.accent_fg } else { ink })),
+                )
+                .child(label(name, 14.0, ink).grow(1.0).min_w(0.0))
+                .children(on.then(|| icon(&icons::CHECK, 16.0).color(pal.accent).shrink())),
+        );
+    }
+    let hint = "Tap one to hear it. The last one you tap is the one Orryn uses";
+    col().w_full().shrink().child(line(pal, "Voice", hint, el())).child(tiles)
+}
+
+fn pack(app: &App, pal: &Pal) -> El {
+    let pack = &app.voice.pack;
+    let size = human_bytes(pack.left() + pack.kept());
+    let (hint, control) = match pack.now() {
+        Setup::Ready => (
+            format!("{size} on this device"),
+            button(pal, "pack-remove", "Remove", Kind::Danger).on_press(|app: &mut App, tx: &mut Tx| {
+                app.close_voice(tx);
+                app.voice.pack.remove();
+                app.say("Language pack removed", tx);
+            }),
+        ),
+        Setup::Getting(part) => (
+            format!("{}% of {size}", (part * 100.0) as u32),
+            button(pal, "pack-stop", "Cancel", Kind::Secondary).on_press(|app: &mut App| app.voice.pack.stop()),
+        ),
+        other => (
+            match other {
+                Setup::Failed(problem) => problem,
+                _ => format!("Needed to understand these languages well. {size} once"),
+            },
+            button(pal, "pack-get", "Download", Kind::Secondary).on_press(|app: &mut App, tx: &mut Tx| {
+                app.voice.pack.get(app.wake());
+                tx.request_poll();
+            }),
+        ),
+    };
+    line(pal, "Hindi, Urdu, Arabic, Persian and Indian languages", hint, control)
+}
+
+impl App {
+    fn try_voice(&mut self, number: u8, tx: &mut Tx) {
+        if self.voice.trying() == Some(number) {
+            self.voice.hush();
+            return self.tap(tx);
+        }
+        self.set_choice(|s, value| s.voice_number = value as u8, u64::from(number), tx);
+        let wake = self.wake();
+        self.voice.preview(number, &wake);
+    }
+}
+
 fn languages(app: &App, pal: &Pal, settings: &AppSettings) -> El {
     let chosen = &settings.languages;
-    let name = |one: &'static crate::voice::Language| if one.code == "hi" { "Hindi and Urdu" } else { one.name };
-    let mut shown: Vec<&'static crate::voice::Language> = Vec::new();
-    for one in crate::voice::LANGUAGES {
-        if one.code != "ur" && !shown.iter().any(|seen| seen.code == one.code) {
-            shown.push(one);
-        }
-    }
     let value = match chosen.as_slice() {
         [] => "Automatic".to_string(),
-        [one] => shown.iter().find(|tongue| tongue.code == one).map_or(one.clone(), |tongue| name(tongue).to_string()),
+        [one] => crate::voice::name(one).unwrap_or(one).to_string(),
         many => format!("{} languages", many.len()),
     };
     let set = |change: fn(&mut Vec<String>, &str), code: &'static str| {
@@ -341,9 +413,9 @@ fn languages(app: &App, pal: &Pal, settings: &AppSettings) -> El {
         let mut pills = row().w_full().gap(8.0).flex_wrap().child(
             pill(pal, "language-auto", "Automatic", chosen.is_empty()).on_press(set(|list, _| list.clear(), "")),
         );
-        for one in shown {
+        for one in LANGUAGES {
             let on = chosen.iter().any(|code| code == one.code);
-            pills = pills.child(pill(pal, format!("language-{}", one.code), name(one), on).on_press(set(
+            pills = pills.child(pill(pal, format!("language-{}", one.code), one.name, on).on_press(set(
                 |list, code| match list.iter().position(|one| one == code) {
                     Some(at) => drop(list.remove(at)),
                     None => list.push(code.to_string()),
@@ -654,7 +726,7 @@ fn storage(app: &App, pal: &Pal, kit: &Kit, settings: &AppSettings, width: f32) 
         (saved, state.device.clone())
     };
     let (models, partial) = app.disk;
-    let voice = if app.voice.files.now() == Setup::Ready { crate::voice::download_size() } else { 0 };
+    let voice = app.voice.files.kept() + app.voice.pack.kept();
     let total = device.total_disk_bytes.max(1);
     let other = total.saturating_sub(device.free_disk_bytes).saturating_sub(models + partial + voice);
     let shares = [

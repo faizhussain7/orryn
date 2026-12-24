@@ -17,6 +17,9 @@ import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+
 final class OrrynAssist {
     static final String AGAIN = "again";
     private static final String CHAT = "chat";
@@ -76,6 +79,20 @@ final class OrrynAssist {
             }
         });
         return true;
+    }
+
+    static JSONArray read() throws InterruptedException {
+        OrrynAssistSession now = session;
+        if (now != null) {
+            CountDownLatch done = new CountDownLatch(1);
+            MAIN.post(() -> {
+                if (!now.look(done)) {
+                    done.countDown();
+                }
+            });
+            done.await(3, TimeUnit.SECONDS);
+        }
+        return seen;
     }
 
     static boolean hide() {

@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use crate::agent::Wake;
 use crate::device::human_bytes;
 use crate::models::{
-    CatalogPage, CatalogQuery, CatalogSort, DownloadProgress, Handle, ModelCategory, ModelId,
+    CatalogFilter, CatalogPage, CatalogQuery, CatalogSort, DownloadProgress, Handle, ModelCategory, ModelId,
     ModelInfo, ModelSeries, ModelStatus, ModelVariant, check_supported, dedupe_key, download_model,
     fetch_catalog_page, fetch_repo_variants, local_path, query_catalog, remove_local_files,
 };
@@ -14,6 +14,7 @@ use crate::state::SharedState;
 
 enum Event {
     Page {
+        asked: u64,
         replace: bool,
         persist: bool,
         result: Result<CatalogPage, String>,
@@ -46,6 +47,7 @@ pub struct Library {
     pub sort: CatalogSort,
     pub saved_only: bool,
     pub search: String,
+    pub typed: String,
     pub next_page: Option<String>,
     pub loading_more: bool,
     pub variants_repo: Option<String>,
@@ -54,6 +56,8 @@ pub struct Library {
     pub variants_error: Option<String>,
     pub status: String,
     pub synced_once: bool,
+    asked: u64,
+    due: Option<Instant>,
     downloads: Vec<Download>,
     queue: Vec<ModelInfo>,
     wake: Option<Wake>,
@@ -70,6 +74,7 @@ impl Default for Library {
             sort: CatalogSort::Downloads,
             saved_only: false,
             search: String::new(),
+            typed: String::new(),
             next_page: None,
             loading_more: false,
             variants_repo: None,
@@ -78,6 +83,8 @@ impl Default for Library {
             variants_error: None,
             status: String::new(),
             synced_once: false,
+            asked: 0,
+            due: None,
             downloads: Vec::new(),
             queue: Vec::new(),
             wake: None,
@@ -85,6 +92,13 @@ impl Default for Library {
             rx,
         }
     }
+}
+
+const PAUSE: Duration = Duration::from_millis(450);
+
+fn named(model: &ModelInfo, words: &str) -> bool {
+    let hay = format!("{} {} {} {}", model.repo, model.name, model.series, model.category).to_lowercase();
+    words.to_lowercase().split_whitespace().all(|word| hay.contains(word))
 }
 
 fn spawn(name: &str, f: impl FnOnce() + Send + 'static) {
@@ -104,7 +118,47 @@ impl Library {
     pub fn filtered(&self, state: &SharedState) -> Vec<ModelInfo> {
         let query = self.query(state);
         let guard = state.read();
-        query_catalog(&guard.catalog, &guard.model_status, query)
+        let mut found = query_catalog(&guard.catalog, &guard.model_status, query);
+        let waiting = self.waiting();
+        found.retain(|model| {
+            let saved = guard.model_status.get(&model.id) == Some(&ModelStatus::Downloaded);
+            !saved && !waiting || named(model, &self.typed)
+        });
+        found
+    }
+
+    pub fn waiting(&self) -> bool {
+        self.typed != self.search && self.typed.chars().count() != 1
+    }
+
+    pub fn hidden(&self, state: &SharedState) -> usize {
+        let everything = CatalogQuery {
+            fit: CatalogFilter::All,
+            series: ModelSeries::All,
+            category: ModelCategory::All,
+            saved_only: false,
+        };
+        let query = self.query(state);
+        let guard = state.read();
+        let count = |query| query_catalog(&guard.catalog, &guard.model_status, query).len();
+        count(everything).saturating_sub(count(query))
+    }
+
+    pub fn type_search(&mut self, text: &str) {
+        self.typed = text.trim().to_string();
+        self.due = Some(Instant::now() + PAUSE);
+    }
+
+    pub fn search_typed(&mut self, now: bool, state: &SharedState, wake: Wake) {
+        let ready = now || self.due.is_some_and(|due| due <= Instant::now());
+        if !ready || self.saved_only {
+            return;
+        }
+        self.due = None;
+        if self.waiting() {
+            self.search.clone_from(&self.typed);
+            self.refresh(state, wake);
+        }
     }
 
     pub fn downloading(&self) -> Option<&ModelId> {
@@ -122,27 +176,28 @@ impl Library {
     pub fn refresh(&mut self, state: &SharedState, wake: Wake) {
         let device = {
             let mut guard = state.write();
-            if guard.catalog_loading {
-                return;
-            }
             guard.catalog_loading = true;
             guard.catalog_error = None;
             guard.device.clone()
         };
         self.synced_once = true;
         self.next_page = None;
+        self.loading_more = false;
+        self.asked += 1;
+        let asked = self.asked;
         let search = self.search.clone();
         let sort = self.sort;
         self.status = if search.is_empty() {
-            "Syncing…".into()
+            "Getting the newest list from Hugging Face…".into()
         } else {
-            format!("Searching \"{search}\"…")
+            format!("Searching Hugging Face for “{search}”…")
         };
         let persist = search.is_empty() && sort == CatalogSort::Downloads;
         let tx = self.tx.clone();
         spawn("orryn-catalog", move || {
             let result = fetch_catalog_page(&device, &search, sort, None);
             let _ = tx.send(Event::Page {
+                asked,
                 replace: true,
                 persist,
                 result,
@@ -160,10 +215,11 @@ impl Library {
         };
         self.loading_more = true;
         let device = state.read().device.clone();
-        let (search, sort, tx) = (self.search.clone(), self.sort, self.tx.clone());
+        let (search, sort, tx, asked) = (self.search.clone(), self.sort, self.tx.clone(), self.asked);
         spawn("orryn-catalog", move || {
             let result = fetch_catalog_page(&device, &search, sort, Some(&url));
             let _ = tx.send(Event::Page {
+                asked,
                 replace: false,
                 persist: false,
                 result,
@@ -238,7 +294,7 @@ impl Library {
                 progress(&info.id, 0, info.size_bytes.unwrap_or(0), 0),
             );
         }
-        self.status = format!("Downloading {}", info.name);
+        self.status.clear();
         notify::download_progress(
             &info.name,
             0,
@@ -402,11 +458,8 @@ impl Library {
 
     fn handle(&mut self, event: Event, state: &SharedState) {
         match event {
-            Event::Page {
-                replace,
-                persist,
-                result,
-            } => {
+            Event::Page { asked, .. } if asked != self.asked => {}
+            Event::Page { replace, persist, result, .. } => {
                 if !replace {
                     self.loading_more = false;
                 }
@@ -418,7 +471,7 @@ impl Library {
                         guard.merge_catalog_page(page.models, replace, persist);
                         if replace {
                             guard.catalog_loading = false;
-                            self.status = format!("{count} fetched");
+                            self.status = String::new();
                         } else {
                             self.status = format!("+{count} more loaded");
                         }
@@ -594,5 +647,65 @@ fn progress(id: &ModelId, downloaded: u64, total: u64, speed_bps: u64) -> Downlo
         cancelled: false,
         waiting: false,
         connections: 0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use parking_lot::RwLock;
+
+    use super::*;
+    use crate::state::OrrynState;
+
+    fn shelf() -> (Library, SharedState) {
+        (Library::default(), Arc::new(RwLock::new(OrrynState::ephemeral())))
+    }
+
+    fn page(library: &Library, asked: u64, error: &str) {
+        let _ = library.tx.send(Event::Page {
+            asked,
+            replace: true,
+            persist: false,
+            result: Err(error.into()),
+        });
+    }
+
+    #[test]
+    fn an_older_answer_never_replaces_a_newer_search() {
+        let (mut library, state) = shelf();
+        library.asked = 2;
+        state.write().catalog_loading = true;
+        page(&library, 1, "old");
+        library.sync(&state);
+        assert!(state.read().catalog_loading && state.read().catalog_error.is_none());
+        page(&library, 2, "new");
+        library.sync(&state);
+        assert!(!state.read().catalog_loading);
+        assert!(state.read().catalog_error.is_some());
+    }
+
+    #[test]
+    fn typing_narrows_the_list_before_the_answer_comes() {
+        let (mut library, state) = shelf();
+        state.write().settings.set_filter(CatalogFilter::All);
+        let all = library.filtered(&state).len();
+        library.type_search("tinyllama");
+        let found = library.filtered(&state);
+        assert!(!found.is_empty() && found.len() < all);
+        assert!(found.iter().all(|model| named(model, "tinyllama")));
+    }
+
+    #[test]
+    fn searching_waits_for_a_pause_and_leaves_your_own_models_alone() {
+        let (mut library, state) = shelf();
+        library.type_search("gemma");
+        library.search_typed(false, &state, Arc::new(|| {}));
+        assert_eq!(library.asked, 0);
+        library.saved_only = true;
+        library.search_typed(true, &state, Arc::new(|| {}));
+        assert_eq!(library.asked, 0);
+        assert!(library.filtered(&state).is_empty());
     }
 }
