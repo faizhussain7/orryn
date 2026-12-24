@@ -86,6 +86,7 @@ The part that thinks is an open model you choose and download once. It runs on y
 - **Change settings by asking.** "Switch to light mode", "Set the volume to 30" or "Put this window on the left".
 - **It uses apps better.** It reads menus and web pages too, and can double-click, right-click and long-press.
 - **A panel that fits in.** Drag it where you like, hear the answers aloud and follow each step while it works.
+- **Easy to install.** Windows has a proper setup that needs no administrator, and the Mac disk image is one clear window.
 
 [Full release notes](docs/releases/5.1.0.md), and [every earlier version](https://github.com/faizhussain7/orryn/releases)
 
@@ -332,6 +333,8 @@ Orryn updates itself from **Settings**, on the Mac and Windows from 0.7.0 and on
 
 The Mac app is not notarized yet, so macOS blocks it the first time. Drag Orryn to Applications, open it once and choose **Done**, then go to **System Settings > Privacy & Security** and click **Open Anyway**.
 
+On Windows, run the setup. It installs for your account only and needs no administrator. SmartScreen may warn you because the app is not code signed: choose **More info**, then **Run anyway**.
+
 To build from source instead, you need [rustup](https://rustup.rs) (the toolchain is pinned in [rust-toolchain.toml](rust-toolchain.toml)) and CMake for llama.cpp.
 
 ```bash
@@ -347,7 +350,7 @@ cargo run --release
 scripts/bundle-macos.sh
 ```
 
-Writes `dist/Orryn.app`, signed ad hoc for local use.
+Writes `dist/Orryn.app`, signed ad hoc for local use, and a disk image next to it.
 </details>
 
 <details>
@@ -359,6 +362,8 @@ Install the Visual Studio C++ build tools, CMake, [Ninja](https://ninja-build.or
 $env:CMAKE_GENERATOR = "Ninja"
 cargo run --release
 ```
+
+With [Inno Setup 6.7](https://jrsoftware.org/isdl.php) installed, `scripts/package-windows.ps1` turns a release build, together with the built-in browser described below, into the setup in `dist`.
 </details>
 
 <details>

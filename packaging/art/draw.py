@@ -9,7 +9,6 @@ ROOT = Path(__file__).resolve().parents[2]
 FONTS = ROOT / "assets" / "fonts"
 MARK = ROOT / "assets" / "orryn-mark.svg"
 
-CARD = "#161617"
 DESK = "#1F1F21"
 TEXT = "#F2F2F0"
 MUTED = "#8F8F8C"
@@ -112,8 +111,8 @@ def disk(scale, path):
 
 def wizard(width, height, path):
     scale = width / 164
-    sheet = Sheet(164, height / scale, scale, CARD)
-    sheet.mark(-62, 118, 288, shade(ACCENT, 0.16, CARD))
+    sheet = Sheet(164, height / scale, scale, DESK)
+    sheet.mark(-62, 118, 288, shade(ACCENT, 0.18, DESK))
     sheet.mark(22, 26, 34, ACCENT)
     sheet.text(24, 70, "Orryn", "Marcellus-Regular.ttf", 27, TEXT, "la")
     sheet.text(24, 106, "Your private AI", "Inter-Regular.ttf", 10.5, "#B5B5B2", "la")

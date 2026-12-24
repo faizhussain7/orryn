@@ -38,7 +38,7 @@ ShowLanguageDialog=no
 WizardStyle=modern dark hidebevels includetitlebar
 WizardBackColor=#161617
 WizardImageFile=wizard-202.png,wizard-336.png,wizard-430.png,wizard-534.png
-WizardImageBackColor=#161617
+WizardImageBackColor=#1F1F21
 WizardSmallImageFile=corner-58.png,corner-97.png,corner-124.png,corner-159.png
 WizardSmallImageBackColor=none
 SetupIconFile=orryn.ico
@@ -53,10 +53,8 @@ OutputBaseFilename=Orryn-{#Version}-windows-x64-setup
 SetupAppTitle=Orryn Setup
 SetupWindowTitle=Orryn Setup
 WelcomeLabel1=Welcome to Orryn
-WelcomeLabel2=An AI that runs on this PC, so your chats stay with you.%n%nSetup installs version {#Version} for your Windows account only. It does not need an administrator.
-WizardSelectTasks=Shortcuts
-SelectTasksDesc=Orryn is always in the Start menu.
-SelectTasksLabel2=Choose anything else you want, then select Install.
+WelcomeLabel2=An AI that runs on this PC, so your chats stay with you.%n%nThis installs version {#Version} for your Windows account only and adds it to the Start menu. It does not need an administrator.
+ClickNext=
 WizardInstalling=Installing Orryn
 InstallingLabel=This only takes a moment.
 FinishedHeadingLabel=Orryn is ready
@@ -66,15 +64,12 @@ ClickFinish=
 ConfirmUninstall=Remove Orryn from this PC?%n%nYour chats and downloaded models stay in AppData\Local\Orryn. Delete that folder too if you do not want to keep them.
 UninstalledAll=Orryn was removed.
 
-[Tasks]
-Name: desktop; Description: "Add Orryn to the desktop"
-
 [Files]
 Source: "{#Files}\*"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\Orryn"; Filename: "{app}\orryn.exe"
-Name: "{autodesktop}\Orryn"; Filename: "{app}\orryn.exe"; Tasks: desktop
+Name: "{autodesktop}\Orryn"; Filename: "{app}\orryn.exe"; Check: OnDesktop
 
 [Run]
 Filename: "{app}\orryn.exe"; Description: "Open Orryn"; Flags: nowait postinstall skipifsilent
@@ -82,3 +77,31 @@ Filename: "{app}\orryn.exe"; Description: "Open Orryn"; Flags: nowait postinstal
 [UninstallDelete]
 Type: files; Name: "{app}\*.dll"
 Type: files; Name: "{app}\*.orryn-old"
+
+[Code]
+var
+  Desktop: TNewCheckBox;
+
+procedure InitializeWizard;
+begin
+  WizardForm.WelcomeLabel2.Height := ScaleY(112);
+  Desktop := TNewCheckBox.Create(WizardForm);
+  Desktop.Parent := WizardForm.WelcomePage;
+  Desktop.Left := WizardForm.WelcomeLabel2.Left;
+  Desktop.Top := WizardForm.WelcomeLabel2.Top + WizardForm.WelcomeLabel2.Height;
+  Desktop.Width := WizardForm.WelcomeLabel2.Width;
+  Desktop.Height := ScaleY(20);
+  Desktop.Caption := 'Add Orryn to the desktop too';
+  Desktop.Checked := True;
+end;
+
+function OnDesktop: Boolean;
+begin
+  Result := Desktop.Checked;
+end;
+
+procedure CurPageChanged(CurPageID: Integer);
+begin
+  if CurPageID = wpWelcome then
+    WizardForm.NextButton.Caption := SetupMessage(msgButtonInstall);
+end;

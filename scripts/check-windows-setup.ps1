@@ -4,7 +4,7 @@ Set-Location (Split-Path $PSScriptRoot)
 $setup = (Get-Item dist/Orryn-*-setup.exe).FullName
 $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
 $log = Join-Path $env:RUNNER_TEMP 'setup.log'
-$run = Start-Process $setup -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/CURRENTUSER', '/TASKS=desktop', "/LOG=$log" -Wait -PassThru
+$run = Start-Process $setup -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/CURRENTUSER', "/LOG=$log" -Wait -PassThru
 if ($run.ExitCode -ne 0) { Get-Content $log -Tail 40; throw "Setup ended with $($run.ExitCode)" }
 
 $listing = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{0E2BB372-1F46-4A8F-9864-5E058B2FD709}_is1'
