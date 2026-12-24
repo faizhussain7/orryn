@@ -48,7 +48,7 @@
 
 ## New in 4.1.0
 
-- **It hears you better.** Orryn listens with Whisper on your device and answers in the language you speak, with ten voices you can play before you pick one.
+- **It hears you better.** Orryn listens with Whisper on your device and answers in the language you speak, with ten voices you can listen to in Settings.
 - **It keeps your screen in mind.** Ask about the app in front once, then keep asking. The panel stays open, and you can type in it too.
 - **Models you can find.** One search box for all of Hugging Face, results while you type, and a clear line for what fits your device.
 - **Search everything** with <kbd>Cmd</kbd>/<kbd>Ctrl</kbd> <kbd>K</kbd>: chats by what was said in them, settings and models.
