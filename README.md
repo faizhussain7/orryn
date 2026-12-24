@@ -78,17 +78,19 @@ The part that thinks is an open model you choose and download once. It runs on y
   Same film, other soundtracks: <a href="docs/media/orryn-launch-close-up.mp4">Close Up</a> or <a href="docs/media/orryn-launch-skyline.mp4">Skyline</a>
 </p>
 
-## New in 5.1.0
+## New in 5.1
 
 **Ask Orryn to do something, and it does it instead of only saying so.**
 
+- **Talk for as long as you like.** Orryn tells its own voice from yours, so it hears every question after the first, and you can talk over an answer.
+- **It answers sooner.** The start of a chat stays ready between questions, and the model leaves memory while you are not using it.
 - **It finishes what it starts.** When a reply only announces a step, Orryn makes the model take it. If nothing was done, the reply tells you.
 - **Change settings by asking.** "Switch to light mode", "Set the volume to 30" or "Put this window on the left".
 - **It uses apps better.** It reads menus and web pages too, and can double-click, right-click and long-press.
 - **A panel that fits in.** Drag it where you like, hear the answers aloud and follow each step while it works.
 - **Easy to install.** Windows has a proper setup that needs no administrator, and the Mac disk image is one clear window.
 
-[Full release notes](docs/releases/5.1.0.md), and [every earlier version](https://github.com/faizhussain7/orryn/releases)
+Full release notes for [5.1.1](docs/releases/5.1.1.md) and [5.1.0](docs/releases/5.1.0.md), and [every earlier version](https://github.com/faizhussain7/orryn/releases)
 
 ## Photos, search and chats in order
 
