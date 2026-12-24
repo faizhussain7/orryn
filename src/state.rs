@@ -157,6 +157,24 @@ impl AppSettings {
         }
     }
 
+    pub fn take_from(&mut self, backup: AppSettings) {
+        let mine = std::mem::replace(self, backup);
+        for routine in mine.routines {
+            if !self.routines.iter().any(|known| known.id == routine.id) {
+                self.routines.push(routine);
+            }
+        }
+        self.active_model = mine.active_model;
+        self.tool_ratings = mine.tool_ratings;
+        self.access = mine.access;
+        self.graphics = mine.graphics;
+        self.set_up = mine.set_up;
+        self.slim_sidebar = mine.slim_sidebar;
+        self.download_connections = mine.download_connections;
+        self.download_limit_mb = mine.download_limit_mb;
+        self.download_parallel = mine.download_parallel;
+    }
+
     pub fn set_filter(&mut self, filter: CatalogFilter) {
         self.catalog_filter = match filter {
             CatalogFilter::All => "all",
@@ -476,6 +494,54 @@ impl OrrynState {
         saved
     }
 
+    pub fn add_memories(&mut self, found: Vec<MemoryItem>) -> Result<usize, String> {
+        let before = self.memories.clone();
+        for one in found {
+            if !self.memories.iter().any(|known| known.id == one.id || known.text == one.text) {
+                self.memories.push(one);
+            }
+        }
+        let added = self.memories.len() - before.len();
+        if added > 0 {
+            self.memories.sort_by_key(|one| std::cmp::Reverse(one.created_at));
+            if let Err(problem) = self.save_memories() {
+                self.memories = before;
+                return Err(problem);
+            }
+        }
+        Ok(added)
+    }
+
+    pub fn add_sessions(
+        &mut self,
+        found: Vec<ChatSession>,
+        pictures: &[(String, Vec<u8>)],
+    ) -> Result<usize, String> {
+        let mut added = 0;
+        for one in found {
+            match self.sessions.iter_mut().find(|known| known.id == one.id) {
+                Some(known) if known.updated_at >= one.updated_at => continue,
+                Some(known) => *known = one,
+                None => self.sessions.push(one),
+            }
+            added += 1;
+        }
+        if added == 0 || self.ephemeral {
+            self.sessions.sort_by_key(|one| std::cmp::Reverse(one.updated_at));
+            return Ok(added);
+        }
+        let (dir, key) = (paths::data_dir(), VaultKey::load_or_create()?);
+        for (id, bytes) in pictures {
+            if !storage::picture_path(&dir, id).exists() {
+                storage::save_picture(&dir, id, bytes, &key)?;
+            }
+        }
+        self.sessions.sort_by_key(|one| std::cmp::Reverse(one.updated_at));
+        self.drop_oldest();
+        self.save_sessions();
+        Ok(added)
+    }
+
     pub fn save_starters(&mut self, starters: Starters) {
         self.starters = vec![starters];
         self.write_starters();
@@ -713,7 +779,7 @@ fn save_json<T: Serialize>(name: &str, value: &T) -> Result<(), String> {
     storage::write_atomic(&path, &bytes).map_err(|e| e.to_string())
 }
 
-fn pictures(session: &ChatSession) -> impl Iterator<Item = &Picture> {
+pub fn pictures(session: &ChatSession) -> impl Iterator<Item = &Picture> {
     session
         .every_message()
         .flat_map(|m| &m.blocks)

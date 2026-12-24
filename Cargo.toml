@@ -31,6 +31,7 @@ parking_lot = "0.13"
 ureq = { version = "2.12", default-features = false, features = ["tls", "gzip", "brotli"] }
 sha2 = "0.10"
 chacha20poly1305 = "0.10"
+argon2 = { version = "0.5", default-features = false, features = ["alloc", "zeroize"] }
 zeroize = { version = "1", features = ["derive"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 chrono = { version = "0.4", features = ["serde", "clock", "unstable-locales"] }
@@ -114,6 +115,9 @@ strip = "symbols"
 
 [profile.dev]
 debug = "line-tables-only"
+
+[profile.dev.package.argon2]
+opt-level = 3
 
 [profile.dev.package."*"]
 debug = false

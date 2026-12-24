@@ -2,6 +2,7 @@ pub mod access;
 pub mod agent;
 pub mod assistant;
 pub mod background;
+pub mod backup;
 mod browse;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod browser;

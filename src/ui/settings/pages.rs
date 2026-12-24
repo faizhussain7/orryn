@@ -6,7 +6,7 @@ use rune_kit::{Kit, Switch};
 use super::super::theme::{Kind, Pal, button, display, label, pill, strong};
 use super::super::{App, MOBILE, Sheet, icons, logo};
 use super::rows::{choice, fact, fold, group, leads, line, pressable, switch, system};
-use super::{Page, about, activity, mobile, routines};
+use super::{Page, about, activity, backup, mobile, routines};
 use crate::access::Access;
 use crate::device::human_bytes;
 use crate::state::AppSettings;
@@ -28,6 +28,7 @@ pub fn page(app: &App, pal: &Pal, kit: &Kit, page: Page, width: f32) -> El {
         Page::General => general(app, pal, kit, &settings, width),
         Page::Alerts => alerts(pal, kit, &settings),
         Page::Permissions => permissions(app, pal),
+        Page::Backup => backup::page(app, pal, kit),
         Page::Storage => storage(app, pal, kit, &settings, width),
         Page::Updates => updates(app, pal, kit, &settings),
         Page::Help => about::help(app, pal),

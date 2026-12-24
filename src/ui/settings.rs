@@ -1,5 +1,6 @@
 mod about;
 mod activity;
+mod backup;
 mod pages;
 mod routines;
 pub(super) mod rows;
@@ -14,6 +15,7 @@ use super::{App, COLUMN, Layout, MOBILE, Tab, icons, logo, motion};
 use crate::device::human_bytes;
 use crate::update::supported;
 use crate::voice::Setup;
+pub use backup::Safe;
 pub use routines::Draft;
 use rows::card;
 
@@ -31,6 +33,7 @@ pub enum Page {
     General,
     Alerts,
     Permissions,
+    Backup,
     Storage,
     Updates,
     Help,
@@ -40,7 +43,7 @@ pub enum Page {
 
 const GROUPS: [&[Page]; 3] = [
     &[Page::Assistant, Page::Voice, Page::Routines, Page::Activity, Page::Replies, Page::Web],
-    &[Page::General, Page::Alerts, Page::Permissions, Page::Storage, Page::Updates],
+    &[Page::General, Page::Alerts, Page::Permissions, Page::Backup, Page::Storage, Page::Updates],
     &[Page::Help, Page::Support],
 ];
 
@@ -56,6 +59,7 @@ impl Page {
             Page::General => "General",
             Page::Alerts => "Notifications",
             Page::Permissions => "Permissions",
+            Page::Backup => "Backup",
             Page::Storage => "Storage and downloads",
             Page::Updates => "Updates",
             Page::Help => "Help",
@@ -75,6 +79,7 @@ impl Page {
             Page::General => &icons::SETTINGS,
             Page::Alerts => &icons::BELL,
             Page::Permissions => &icons::SHIELD,
+            Page::Backup => &icons::LOCK,
             Page::Storage => &icons::DISK,
             Page::Updates => &icons::RETRY,
             Page::Help => &icons::HELP,
@@ -155,6 +160,8 @@ const FIND: &[(&str, Page, &str)] = &[
     ("Keyboard shortcuts", Page::General, "keys"),
     ("Model notifications", Page::Alerts, "alerts test sound"),
     ("Permissions", Page::Permissions, "allow access contacts calendar files location"),
+    ("Save a backup", Page::Backup, "export password encrypted copy move new phone computer"),
+    ("Bring back a backup", Page::Backup, "restore import transfer"),
     ("Models on disk", Page::Storage, "space size free folder"),
     ("Incomplete downloads", Page::Storage, "clean up partial"),
     ("Download speed", Page::Storage, "connections limit queue resume"),

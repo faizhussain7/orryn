@@ -187,6 +187,7 @@ pub struct App {
     pub split: AtomicBool,
     pub coffee: u32,
     pub draft: Option<settings::Draft>,
+    pub safe: settings::Safe,
     #[cfg(target_os = "android")]
     pub standing: crate::platform::assist::Standing,
     #[cfg(target_os = "android")]
@@ -267,6 +268,7 @@ impl App {
             split: AtomicBool::new(false),
             coffee: crate::support::AMOUNTS[1],
             draft: None,
+            safe: Default::default(),
             #[cfg(target_os = "android")]
             standing: Default::default(),
             #[cfg(target_os = "android")]

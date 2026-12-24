@@ -169,6 +169,14 @@ pub const SCENES: &[Scene] = &[
         app.unfolded = Some("Speed limit");
         setting(app, Page::Storage);
     }),
+    ("set-backup", |app| setting(app, Page::Backup)),
+    ("set-backup-file", |app| {
+        setting(app, Page::Backup);
+        app.safe.password = rune::TextEdit::new("a long password");
+        app.safe.again = rune::TextEdit::new("a long password");
+        app.safe.file = Some(rune::FileHandle::from_bytes("Orryn 2026-12-24.orryn", Vec::new()));
+        app.safe.unlock = rune::TextEdit::new("a long password");
+    }),
     ("set-updates", |app| setting(app, Page::Updates)),
     ("set-help", |app| setting(app, Page::Help)),
     ("set-support", |app| setting(app, Page::Support)),

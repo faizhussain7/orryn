@@ -53,6 +53,22 @@ pub fn count() -> usize {
     STORE.lock().get_or_insert_with(read).len()
 }
 
+pub fn add(pages: Vec<Saved>) -> usize {
+    let mut store = STORE.lock();
+    let all = store.get_or_insert_with(read);
+    let fresh: Vec<Saved> = pages
+        .into_iter()
+        .filter(|page| page.html.len() <= LARGEST && !all.iter().any(|known| known.id == page.id))
+        .take(MOST.saturating_sub(all.len()))
+        .collect();
+    let added = fresh.len();
+    if added > 0 {
+        all.extend(fresh);
+        write(all);
+    }
+    added
+}
+
 pub fn keep(title: &str, html: &str) -> Result<(), String> {
     if html.len() > LARGEST {
         return Err("This page is too large to keep".into());
