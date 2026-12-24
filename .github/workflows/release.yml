@@ -109,7 +109,7 @@ jobs:
           printf '\nFound a problem? [Report it](https://github.com/faizhussain7/orryn/issues).\n' >>notes.md
           if [ "${{ inputs.macos }}" != true ]; then
             sed -i '/macos-arm64.dmg/d; /^\*\*macOS\./d' notes.md
-            printf '\nThe macOS app for this version is not part of this release yet. On a Mac, use the newest version that has one from [all releases](https://github.com/faizhussain7/orryn/releases)..\n' >>notes.md
+            printf '\nThe macOS app for this version is not part of this release yet. On a Mac, use the newest version that has one from [all releases](https://github.com/faizhussain7/orryn/releases).\n' >>notes.md
           fi
           sed -i "s/@VERSION@/$VERSION/g" notes.md
       - name: Publish
