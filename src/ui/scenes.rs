@@ -2,6 +2,7 @@ use super::settings::Page;
 use super::{App, Sheet, Tab};
 use crate::agent::{AgentStep, StepKind, StepStatus};
 use crate::chat::Message;
+use crate::compare::{Side, Stage};
 use crate::genui::{ChartBar, ChecklistItem, MetricItem, UiBlock};
 use crate::models::{ModelStatus, RepoFacts};
 
@@ -114,6 +115,21 @@ pub const SCENES: &[Scene] = &[
         sample_model(app);
         app.library.saved_only = true;
         app.tab = Tab::Models;
+    }),
+    ("compare", |app| {
+        rivals(app);
+        app.compare.open = true;
+    }),
+    ("compare-answers", |app| {
+        rivals(app);
+        app.compare.open = true;
+        let sides = samples(app);
+        app.compare.show("Why is the sky blue?", sides);
+    }),
+    ("compare-pick", |app| {
+        rivals(app);
+        app.compare.open = true;
+        app.sheet = Some(Sheet::Rival(1));
     }),
     ("models-nothing", |app| {
         app.tab = Tab::Models;
@@ -487,6 +503,36 @@ fn sample_model(app: &mut App) {
         .insert(first.id.clone(), ModelStatus::Downloaded);
     state.settings.active_model = Some(first.id);
     state.sync_engine_label();
+}
+
+fn rivals(app: &mut App) {
+    sample_model(app);
+    sample_facts(app);
+    let mut state = app.state.write();
+    let ids: Vec<_> = state.catalog.iter().skip(1).take(2).map(|model| model.id.clone()).collect();
+    for id in ids {
+        state.model_status.insert(id, ModelStatus::Downloaded);
+    }
+    drop(state);
+    app.tab = Tab::Models;
+}
+
+fn samples(app: &App) -> Vec<Side> {
+    let answers = [
+        ("Sunlight is made of every colour. As it passes through the air, tiny gas molecules scatter **blue light** much more than red, so blue reaches your eyes from every direction.\n\nAt sunset the light travels through more air, most of the blue is scattered away, and the sky looks red.", 41.0, 400),
+        ("The sky is blue because of **Rayleigh scattering**:\n\n1. Light hits molecules of nitrogen and oxygen.\n2. Short waves, like blue, scatter the most.\n3. That scattered blue fills the sky.", 18.0, 1300),
+    ];
+    let state = app.state.read();
+    let mine = state.catalog.iter().filter(|model| state.model_status.get(&model.id) == Some(&ModelStatus::Downloaded));
+    mine.zip(answers)
+        .map(|(model, (text, speed, wait))| Side {
+            stage: Stage::Done,
+            text: text.into(),
+            speed,
+            first_word: Some(std::time::Duration::from_millis(wait)),
+            ..Side::new(model.clone())
+        })
+        .collect()
 }
 
 fn sample_facts(app: &mut App) {

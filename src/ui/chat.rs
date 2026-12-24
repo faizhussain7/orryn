@@ -591,7 +591,7 @@ fn app_touch() -> bool {
     super::MOBILE
 }
 
-fn markdown(kit: &Kit, source: String, key: &str) -> El {
+pub(super) fn markdown(kit: &Kit, source: String, key: &str) -> El {
     let rendered = Markdown::new(source)
         .on_link_tx(|app: &mut App, url, tx| {
             app.card_action(GenUiAction::OpenUrl(url.to_string()), tx)
@@ -1367,16 +1367,22 @@ pub fn switcher(app: &App, pal: &Pal) -> El {
         }
         list = list.child(line);
     }
-    list.child(
+    let several = downloaded(app).len() > 1;
+    let compare = button(pal, "switcher-compare", "Compare two", Kind::Secondary)
+        .grow(1.0)
+        .h(44.0)
+        .radius(22.0)
+        .on_press(|app: &mut App, tx: &mut Tx| app.open_compare(tx));
+    list.child(row().w_full().gap(8.0).children(several.then_some(compare)).child(
         button(pal, "switcher-browse", "Browse models", Kind::Secondary)
-            .w_full()
+            .grow(1.0)
             .h(44.0)
             .radius(22.0)
             .on_press(|app: &mut App, tx: &mut Tx| {
                 app.sheet = None::<Sheet>;
                 app.go(Tab::Models, tx);
             }),
-    )
+    ))
 }
 
 fn full_text(message: &crate::chat::Message) -> String {

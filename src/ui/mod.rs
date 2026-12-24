@@ -2,6 +2,7 @@ mod browse;
 mod cards;
 mod chat;
 mod chats;
+mod compare;
 mod desktop;
 mod home;
 mod icons;
@@ -126,6 +127,7 @@ pub enum Sheet {
     Folder(String),
     Model(Box<ModelInfo>),
     DeleteModel(Box<ModelInfo>),
+    Rival(usize),
 }
 
 struct Notice {
@@ -140,6 +142,8 @@ pub struct App {
     pub hub: crate::models::Hub,
     pub tab: Tab,
     pub composer: TextEdit,
+    pub compare: crate::compare::Compare,
+    pub versus: TextEdit,
     pub search: TextEdit,
     pub memory_input: TextEdit,
     pub palette: TextEdit,
@@ -218,6 +222,8 @@ impl App {
             hub: Default::default(),
             tab: Tab::Chat,
             composer: TextEdit::new(""),
+            compare: Default::default(),
+            versus: TextEdit::new(""),
             search: TextEdit::new(""),
             memory_input: TextEdit::new(""),
             palette: TextEdit::new(""),
@@ -388,6 +394,7 @@ impl App {
         };
         self.tab = tab;
         self.setting = None;
+        self.close_compare();
         self.setting_search.clear();
         self.unfolded = None;
         self.turned = 0.0;
@@ -550,6 +557,7 @@ impl App {
         }
         self.suggest.stop();
         self.follow.stop();
+        self.compare.stop();
         let wake = self.wake();
         if self.chat.send(&prompt, &self.state, wake) {
             self.tap(tx);
@@ -933,6 +941,7 @@ impl App {
             self.suggest.want(&self.chat.session_id, &self.state, wake);
         }
         changed |= self.suggest.changed();
+        changed |= self.compare.changed();
         changed |= self.update.changed();
 
         self.save_frame(tx);
@@ -1024,7 +1033,7 @@ impl App {
                     || self.sheet.take().is_some()
                 {
                     true
-                } else if self.tab == Tab::Settings && self.close_setting() {
+                } else if self.close_compare() || self.tab == Tab::Settings && self.close_setting() {
                     true
                 } else if self.tab != Tab::Chat {
                     self.go(Tab::Chat, tx);
@@ -1171,6 +1180,7 @@ fn view(app: &App, cx: &mut Cx<App>) -> El {
 
     let page = match app.tab {
         Tab::Chat => chat::view(app, &pal, &kit, layout),
+        Tab::Models if app.compare.open => compare::view(app, &pal, &kit, layout),
         Tab::Models => models::view(app, &pal, &kit, layout),
         Tab::Memory => memory::view(app, &pal, &kit, layout),
         Tab::Settings => settings::view(app, &pal, &kit, layout),
@@ -1703,7 +1713,7 @@ fn top_bar(app: &App, pal: &Pal) -> El {
         .gap(4.0)
         .center_y()
         .shrink();
-    if let Some(page) = settings::bar(app, pal) {
+    if let Some(page) = settings::bar(app, pal).or_else(|| compare::bar(app, pal)) {
         return bar.px(4.0).child(page);
     }
     let chat = app.tab == Tab::Chat;
@@ -1842,6 +1852,7 @@ fn sheets(
             "Delete model?".into(),
             models::confirm_delete(pal, info),
         ),
+        Sheet::Rival(at) => ("rival", "Choose a model".into(), compare::rivals(app, pal, *at)),
     };
     let (window_w, window_h) = cx.window_size();
     let [top, right, bottom, left] = cx.safe_area();

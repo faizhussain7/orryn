@@ -13,6 +13,7 @@ enum Command {
     NewChat,
     Talk,
     Translate,
+    Compare,
     Go(Tab),
     Setting(Page),
     History,
@@ -42,6 +43,7 @@ fn entries(app: &App) -> Vec<Entry> {
         entry("Talk with Orryn", "Action", Command::Talk),
         entry("Live translation", "Action", Command::Translate),
         entry("Chat history", "Action", Command::History),
+        entry("Compare two models", "Action", Command::Compare),
         entry("Saved pages", "Action", Command::SavedPages),
         entry("Copy this chat as Markdown", "Action", Command::CopyChat),
         entry(
@@ -127,6 +129,7 @@ fn run(app: &mut App, command: Command, tx: &mut Tx) {
         Command::NewChat => app.new_chat(tx),
         Command::Talk => app.voice_talk(tx),
         Command::Translate => app.sheet = Some(Sheet::Translate),
+        Command::Compare => app.open_compare(tx),
         Command::Go(tab) => app.go(tab, tx),
         Command::Setting(page) => app.open_setting(page, tx),
         Command::History => app.sheet = Some(Sheet::History),

@@ -6,6 +6,7 @@ mod browse;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod browser;
 pub mod chat;
+pub mod compare;
 pub mod crypto;
 pub mod device;
 mod documents;

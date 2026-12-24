@@ -578,6 +578,9 @@ pub fn view(app: &App, pal: &Pal, kit: &Kit, layout: Layout) -> El {
         }
         page = page.child(sorts);
     }
+    if saved && mine > 1 && !searching {
+        page = page.child(super::compare::invite(pal));
+    }
     if !searching && !saved {
         page = page.child(capacity(pal, &device));
     }

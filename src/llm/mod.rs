@@ -23,7 +23,9 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use serde_json::Value;
 
-use crate::models::{ModelStatus, local_path};
+#[cfg(feature = "llm")]
+use crate::models::local_path;
+use crate::models::{ModelInfo, ModelStatus};
 use crate::state::SharedState;
 
 pub use echo::EchoEngine;
@@ -189,26 +191,34 @@ fn engine(
         return Box::new(EchoEngine::unavailable(downloading_name));
     };
 
-    let path = local_path(&info);
+    open(&info, think, page, steady, settled)
+        .unwrap_or_else(|problem| Box::new(EchoEngine::download_only(&info.name, &problem)))
+}
 
-    #[cfg(feature = "llm")]
-    {
-        match llama::LlamaEngine::load(&path, &info.name, think, page, steady, settled) {
-            Ok(engine) => return Box::new(engine),
-            Err(err) => {
-                return Box::new(EchoEngine::download_only(&info.name, &err));
-            }
-        }
+pub fn open_engine(state: &SharedState, info: &ModelInfo) -> Result<Box<dyn InferenceEngine>, String> {
+    #[cfg(test)]
+    if let Some(engine) = scripted::engine(state) {
+        return Ok(engine);
     }
+    let settled = state.read().settings.thinking == crate::thinking::Thinking::Auto;
+    open(info, None, false, false, settled)
+}
 
-    #[cfg(not(feature = "llm"))]
-    {
-        let _ = (path, think, page, steady, settled);
-        Box::new(EchoEngine::download_only(
-            &info.name,
-            "Model file is on disk, but this build was compiled without the `llm` feature.",
-        ))
-    }
+#[cfg(feature = "llm")]
+fn open(
+    info: &ModelInfo,
+    think: Option<usize>,
+    page: bool,
+    steady: bool,
+    settled: bool,
+) -> Result<Box<dyn InferenceEngine>, String> {
+    llama::LlamaEngine::load(&local_path(info), &info.name, think, page, steady, settled)
+        .map(|engine| Box::new(engine) as Box<dyn InferenceEngine>)
+}
+
+#[cfg(not(feature = "llm"))]
+fn open(_: &ModelInfo, _: Option<usize>, _: bool, _: bool, _: bool) -> Result<Box<dyn InferenceEngine>, String> {
+    Err("Model file is on disk, but this build was compiled without the `llm` feature.".into())
 }
 
 #[cfg(test)]
