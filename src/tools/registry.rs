@@ -76,6 +76,7 @@ pub(super) const TOOLS: &[ToolSpec] = &[
         "Show a live checklist, only for tasks with three or more steps",
     ),
     tool("save_memory", None, "Remember a fact about the user"),
+    tool("search_chats", None, "Search the user's earlier chats"),
     tool(
         "browse",
         None,
@@ -466,6 +467,10 @@ pub(super) fn tool_parameters_schema(name: &str) -> Value {
         "run_command" => (
             serde_json::json!({ "command": text("The command") }),
             vec!["command"],
+        ),
+        "search_chats" => (
+            serde_json::json!({ "about": { "type": "string" } }),
+            vec!["about"],
         ),
         _ => (
             serde_json::json!({ "fact": text("The fact") }),

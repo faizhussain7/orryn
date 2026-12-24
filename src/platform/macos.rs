@@ -22,7 +22,7 @@ use objc2_core_location::{
 use objc2_event_kit::{EKAuthorizationStatus, EKEntityType, EKEvent, EKEventStore, EKSpan};
 use objc2_foundation::{
     NSArray, NSDate, NSDictionary, NSError, NSNumber, NSObject, NSObjectProtocol, NSOperationQueue,
-    NSSortDescriptor, NSString, NSURL, ns_string,
+    NSProcessInfo, NSProcessInfoThermalState, NSSortDescriptor, NSString, NSURL, ns_string,
 };
 use objc2_photos::{
     PHAccessLevel, PHAsset, PHAssetMediaType, PHAssetResource, PHAuthorizationStatus,
@@ -513,6 +513,24 @@ pub fn bluetooth() -> Result<String, String> {
     Ok(out)
 }
 
+pub fn photo_to_jpeg(from: &str, to: &str) -> Result<(), String> {
+    let done = std::process::Command::new("/usr/bin/sips")
+        .args(["-s", "format", "jpeg", "-Z", "2560", from, "--out", to])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map_err(|e| e.to_string())?;
+    if done.success() { Ok(()) } else { Err("The picture could not be converted".into()) }
+}
+
+pub fn heat() -> u8 {
+    match NSProcessInfo::processInfo().thermalState() {
+        NSProcessInfoThermalState::Critical => 2,
+        NSProcessInfoThermalState::Serious => 1,
+        _ => 0,
+    }
+}
+
 pub fn battery() -> Option<Value> {
     let raw = super::desktop::capture("/usr/bin/pmset", &["-g", "batt"]).ok()?;
     let line = raw.lines().find(|line| line.contains('%'))?;
@@ -529,7 +547,7 @@ pub fn battery() -> Option<Value> {
     } else {
         "Plugged in"
     };
-    Some(json!({"level": level, "state": state, "saver": false}))
+    Some(json!({"level": level, "state": state, "saver": NSProcessInfo::processInfo().isLowPowerModeEnabled()}))
 }
 
 pub fn clipboard() -> Result<String, String> {

@@ -2,12 +2,13 @@ use std::collections::HashSet;
 
 use crate::agent::{AgentStep, Answer, Progress, Request, StepKind, StepStatus, Turn, Wake, Spoken};
 use crate::background;
-use crate::genui::UiBlock;
+use crate::genui::{Picture, UiBlock};
 use crate::llm::ChatMsg;
 use crate::page;
+use crate::photo;
 use crate::reader;
 use crate::reasoning;
-use crate::state::{ChatSession, OrrynState, SavedMessage, SharedState, read_picture};
+use crate::state::{Aside, ChatSession, OrrynState, SavedMessage, SharedState, read_picture};
 use crate::surface::{Part, has_page, split};
 use crate::tools;
 use crate::web;
@@ -39,6 +40,48 @@ impl Message {
     pub fn worked(&self) -> bool {
         self.steps.iter().any(AgentStep::work)
     }
+
+    fn answered(&self) -> bool {
+        let empty = self.body.trim().is_empty() && self.blocks.is_empty();
+        !(self.interrupted || empty || self.body == STOPPED || self.body.starts_with(ENGINE_ERROR))
+    }
+
+    fn saved(&self) -> SavedMessage {
+        SavedMessage {
+            id: self.id,
+            user: self.user,
+            body: self.body.clone(),
+            time: self.time.clone(),
+            model_tag: self.model_tag.clone(),
+            speed_tag: self.speed_tag.clone(),
+            blocks: self.blocks.clone(),
+            steps: self.steps.clone(),
+            context: self.context,
+            guarded: self.guarded,
+            heard: self.heard.clone(),
+            unfinished: (self.streaming || self.interrupted).then_some(self.resumes),
+        }
+    }
+
+    fn restored(saved: SavedMessage) -> Self {
+        let unfinished = saved.unfinished.is_some();
+        Self {
+            id: saved.id,
+            user: saved.user,
+            interrupted: unfinished,
+            resumes: saved.unfinished.unwrap_or(0),
+            body: if unfinished && saved.body.is_empty() { INTERRUPTED.into() } else { saved.body },
+            time: saved.time,
+            model_tag: saved.model_tag,
+            speed_tag: saved.speed_tag,
+            blocks: restore_pictures(saved.blocks),
+            steps: settled(saved.steps),
+            context: saved.context,
+            guarded: saved.guarded,
+            heard: saved.heard,
+            ..Self::default()
+        }
+    }
 }
 
 fn with_screen(name: &str, text: &str, question: &str) -> String {
@@ -59,12 +102,19 @@ fn settled(mut steps: Vec<AgentStep>) -> Vec<AgentStep> {
 
 pub const INTERRUPTED: &str =
     "The app closed before this reply finished. Tap retry to run it again.";
+const STOPPED: &str = "Generation stopped.";
+const MEMORY_ROOM: usize = 4_000;
+const RECALLED: usize = 6;
+const OLD_PHOTO: &str = "\n\n(A photo was attached here. It is no longer in view.)";
+const ENGINE_ERROR: &str = "Local engine error:";
 
 #[derive(Default)]
 pub struct Chat {
     pub session_id: String,
     pub messages: Vec<Message>,
+    aside: Vec<Aside>,
     pub attachment: Option<(String, String)>,
+    pub photos: Vec<Picture>,
     pub guest: bool,
     screen: Option<(String, String)>,
     create: bool,
@@ -96,12 +146,39 @@ fn with_files(answer: &str, blocks: &[UiBlock]) -> String {
     }
 }
 
+fn at_hand(state: &crate::state::OrrynState) -> usize {
+    let mut room = MEMORY_ROOM;
+    let fits = |one: &&crate::state::MemoryItem| {
+        let size = one.text.len();
+        let fits = size <= room;
+        room = room.saturating_sub(size);
+        fits
+    };
+    state.memories.iter().take_while(fits).count().max(1).min(state.memories.len())
+}
+
 pub fn remembered(state: &crate::state::OrrynState) -> (String, usize) {
     if !state.settings.use_memory {
         return (String::new(), 0);
     }
-    let facts: Vec<&str> = state.memories.iter().map(|m| m.text.as_str()).collect();
+    let facts: Vec<&str> = state.memories[..at_hand(state)].iter().map(|m| m.text.as_str()).collect();
     (facts.join("\n"), facts.len())
+}
+
+pub fn recalled(state: &SharedState, question: &str) -> Vec<String> {
+    let older: Vec<String> = {
+        let state = state.read();
+        if !state.settings.use_memory {
+            return Vec::new();
+        }
+        state.memories[at_hand(&state)..].iter().map(|one| one.text.clone()).collect()
+    };
+    if older.is_empty() {
+        return older;
+    }
+    let close = crate::meaning::shared().related(question, &older, crate::meaning::PATIENCE);
+    let close = close.unwrap_or_else(|| crate::meaning::sharing_words(question, &older));
+    close.into_iter().take(RECALLED).map(|at| older[at].clone()).collect()
 }
 
 impl Chat {
@@ -140,39 +217,20 @@ impl Chat {
 
     fn clear(&mut self) {
         self.attachment = None;
+        self.photos.clear();
         self.session_id = uuid::Uuid::new_v4().to_string();
         self.messages.clear();
+        self.aside.clear();
         self.next_id = 1;
     }
 
     fn load(&mut self, session: ChatSession) {
+        let newest = session.newest();
         self.attachment = None;
+        self.photos.clear();
         self.session_id = session.id;
-        self.messages = session
-            .messages
-            .into_iter()
-            .map(|m| Message {
-                id: m.id,
-                user: m.user,
-                interrupted: m.unfinished.is_some(),
-                resumes: m.unfinished.unwrap_or(0),
-                body: if m.unfinished.is_some() && m.body.is_empty() {
-                    INTERRUPTED.into()
-                } else {
-                    m.body
-                },
-                time: m.time,
-                model_tag: m.model_tag,
-                speed_tag: m.speed_tag,
-                blocks: restore_pictures(m.blocks),
-                steps: settled(m.steps),
-                context: m.context,
-                guarded: m.guarded,
-                heard: m.heard,
-                ..Message::default()
-            })
-            .collect();
-        let last_id = self.messages.iter().map(|m| m.id).max().unwrap_or(0);
+        self.aside = session.aside;
+        self.messages = session.messages.into_iter().map(Message::restored).collect();
         if let Some(time) = self
             .messages
             .last()
@@ -180,13 +238,13 @@ impl Chat {
             .map(|m| m.time.clone())
         {
             self.messages.push(Message {
-                id: last_id + 1,
+                id: newest + 1,
                 body: INTERRUPTED.into(),
                 time,
                 ..Message::default()
             });
         }
-        self.next_id = self.messages.iter().map(|m| m.id).max().unwrap_or(0) + 1;
+        self.next_id = self.messages.iter().map(|m| m.id).max().unwrap_or(0).max(newest) + 1;
         self.reconnect();
     }
 
@@ -311,9 +369,10 @@ impl Chat {
         let Some(session) = newer else {
             return false;
         };
-        let attachment = self.attachment.take();
+        let (attachment, photos) = (self.attachment.take(), std::mem::take(&mut self.photos));
         self.load(session);
         self.attachment = attachment;
+        self.photos = photos;
         true
     }
 
@@ -344,31 +403,15 @@ impl Chat {
             let g = state.read();
             (g.settings.active_model.clone(), active_model_name(&g))
         };
-        let messages = self
-            .messages
-            .iter()
-            .map(|m| SavedMessage {
-                id: m.id,
-                user: m.user,
-                body: m.body.clone(),
-                time: m.time.clone(),
-                model_tag: m.model_tag.clone(),
-                speed_tag: m.speed_tag.clone(),
-                blocks: m.blocks.clone(),
-                steps: m.steps.clone(),
-                context: m.context,
-                guarded: m.guarded,
-                heard: m.heard.clone(),
-                unfinished: (m.streaming || m.interrupted).then_some(m.resumes),
-            })
-            .collect();
         state.write().upsert_session(ChatSession {
             id: self.session_id.clone(),
             title,
             model_id,
             model_name,
             updated_at: chrono::Utc::now().timestamp(),
-            messages,
+            messages: self.messages.iter().map(Message::saved).collect(),
+            aside: self.aside.clone(),
+            ..ChatSession::default()
         });
     }
 
@@ -440,7 +483,10 @@ impl Chat {
         state: &SharedState,
         wake: Wake,
     ) -> bool {
-        let prompt = prompt.trim().to_string();
+        let mut prompt = prompt.trim().to_string();
+        if prompt.is_empty() && !self.photos.is_empty() {
+            prompt = photo::question(self.photos.len()).into();
+        }
         if prompt.is_empty() || self.pending() {
             return false;
         }
@@ -458,12 +504,27 @@ impl Chat {
             id: self.next_id,
             user: true,
             body: prompt.clone(),
-            time: time.clone(),
+            time,
             screen,
+            blocks: photo::block(std::mem::take(&mut self.photos)).into_iter().collect(),
             ..Message::default()
         });
+        self.next_id += 1;
+        self.reply_to(prompt, spoken, fresh, state, wake);
+        true
+    }
+
+    fn reply_to(
+        &mut self,
+        prompt: String,
+        spoken: Option<Spoken>,
+        fresh: bool,
+        state: &SharedState,
+        wake: Wake,
+    ) {
+        let time = chrono::Local::now().format("%H:%M").to_string();
         let history = self.history();
-        let mut request = self.request(prompt.clone(), history, state);
+        let mut request = self.request(prompt, history, state);
         self.create = false;
         if spoken.as_ref().is_some_and(|spoken| spoken.from.is_some()) {
             request.history = request.history.pop().into_iter().collect();
@@ -482,6 +543,11 @@ impl Chat {
         if request.slash_tool.is_none() {
             request.attachment = self.attachment.clone();
         }
+        request.photos = self.messages.last().map_or(0, |message| photo::shown(&message.blocks).count());
+        if request.photos > 0 {
+            request.web = None;
+            request.image = None;
+        }
         request.screen = self.messages.iter().rev().find_map(|message| message.screen.as_ref()).map(|(name, _)| (name.clone(), fresh));
         let model_name = active_model_name(&state.read());
 
@@ -497,8 +563,8 @@ impl Chat {
             )
         };
 
-        let reply_id = self.next_id + 1;
-        self.next_id += 2;
+        let reply_id = self.next_id;
+        self.next_id += 1;
         self.messages.push(Message {
             id: reply_id,
             time,
@@ -512,7 +578,6 @@ impl Chat {
 
         request.reply = reply_id;
         self.turn = Some((reply_id, Turn::start(request, state.clone(), wake)));
-        true
     }
 
     fn request(&self, prompt: String, history: Vec<ChatMsg>, state: &SharedState) -> Request {
@@ -566,6 +631,7 @@ impl Chat {
             ran,
             image,
             attachment: None,
+            photos: 0,
             screen: None,
             session: self.session_id.clone(),
             reply: 0,
@@ -601,7 +667,7 @@ impl Chat {
             return false;
         }
         let mut history = self.history();
-        history.push(ChatMsg::User(format!(
+        history.push(ChatMsg::user(format!(
             "The page has this problem: {error}\nCorrect it."
         )));
         let prompt = self
@@ -669,6 +735,15 @@ impl Chat {
     }
 
     fn history(&self) -> Vec<ChatMsg> {
+        let newest: HashSet<&str> = self
+            .messages
+            .iter()
+            .rev()
+            .filter(|m| m.user)
+            .flat_map(|m| photo::shown(&m.blocks))
+            .map(|picture| picture.id.as_str())
+            .take(photo::MOST)
+            .collect();
         self.messages
             .iter()
             .filter(|m| {
@@ -678,10 +753,17 @@ impl Chat {
             })
             .flat_map(|m| {
                 if m.user {
-                    return vec![ChatMsg::User(match &m.screen {
+                    let (kept, older): (Vec<&Picture>, Vec<&Picture>) =
+                        photo::shown(&m.blocks).partition(|picture| newest.contains(picture.id.as_str()));
+                    let mut text = match &m.screen {
                         Some((name, text)) => with_screen(name, text, &m.body),
                         None => m.body.clone(),
-                    })];
+                    };
+                    if !older.is_empty() {
+                        text.push_str(OLD_PHOTO);
+                    }
+                    let photos = kept.into_iter().map(photo::for_model).collect();
+                    return vec![ChatMsg::User { text, photos }];
                 }
                 let mut told = crate::agent::retold(m.id, &m.steps);
                 told.push(ChatMsg::Assistant {
@@ -732,7 +814,7 @@ impl Chat {
             }
             if message.body.is_empty() {
                 message.body = if partial.is_empty() {
-                    "Generation stopped.".into()
+                    STOPPED.into()
                 } else {
                     partial
                 };
@@ -742,16 +824,100 @@ impl Chat {
     }
 
     pub fn regenerate(&mut self, state: &SharedState, wake: Wake) -> bool {
+        self.catch_up(state);
+        match self.messages.iter().rposition(|m| m.user) {
+            Some(at) => self.answer_again(at, state, wake),
+            None => false,
+        }
+    }
+
+    fn answer_again(&mut self, asked: usize, state: &SharedState, wake: Wake) -> bool {
         if self.pending() {
             return false;
         }
-        let Some(at) = self.messages.iter().rposition(|m| m.user) else {
+        self.create = self.shows_page();
+        if self.messages[asked + 1..].iter().any(Message::answered) {
+            self.put_aside(asked + 1);
+        } else {
+            self.messages.truncate(asked + 1);
+        }
+        let prompt = self.messages[asked].body.clone();
+        self.reply_to(prompt, None, false, state, wake);
+        true
+    }
+
+    pub fn edit(&mut self, id: u64, text: &str, state: &SharedState, wake: Wake) -> bool {
+        let text = text.trim();
+        let Some(at) = self.messages.iter().position(|m| m.user && m.id == id) else {
             return false;
         };
-        let prompt = self.messages[at].body.clone();
-        self.create = self.shows_page();
-        self.messages.truncate(at);
-        self.send(&prompt, state, wake)
+        if self.pending() || text.is_empty() {
+            return false;
+        }
+        if self.messages[at].body == text {
+            return self.answer_again(at, state, wake);
+        }
+        self.screen = self.messages[at].screen.clone();
+        self.photos = photo::shown(&self.messages[at].blocks).cloned().collect();
+        self.put_aside(at);
+        self.send(text, state, wake)
+    }
+
+    fn before(&self, at: usize) -> u64 {
+        at.checked_sub(1).map_or(0, |before| self.messages[before].id)
+    }
+
+    fn put_aside(&mut self, from: usize) {
+        let mut after = self.before(from);
+        for message in self.messages.drain(from..) {
+            self.aside.push(Aside { after, message: message.saved() });
+            after = message.id;
+        }
+    }
+
+    fn versions(&self, at: usize) -> Vec<u64> {
+        let (after, shown) = (self.before(at), &self.messages[at]);
+        let others = self.aside.iter().filter(|aside| aside.after == after && aside.message.user == shown.user);
+        let mut ids: Vec<u64> = others.map(|aside| aside.message.id).chain([shown.id]).collect();
+        ids.sort_unstable();
+        ids
+    }
+
+    pub fn edited_sample(&mut self) {
+        let earlier = self.messages.first().map(Message::saved);
+        self.aside.extend(earlier.map(|message| Aside { after: 0, message: SavedMessage { id: 0, ..message } }));
+    }
+
+    pub fn version(&self, id: u64) -> Option<(usize, usize)> {
+        let at = self.messages.iter().position(|m| m.id == id)?;
+        let ids = self.versions(at);
+        let place = ids.iter().position(|other| *other == id)?;
+        (ids.len() > 1).then_some((place + 1, ids.len()))
+    }
+
+    pub fn show_version(&mut self, id: u64, step: isize, state: &SharedState) -> bool {
+        if self.pending() {
+            return false;
+        }
+        let Some(at) = self.messages.iter().position(|m| m.id == id) else {
+            return false;
+        };
+        let ids = self.versions(at);
+        let place = ids.iter().position(|other| *other == id);
+        let wanted = place.and_then(|place| place.checked_add_signed(step)).and_then(|place| ids.get(place));
+        let Some(&wanted) = wanted else {
+            return false;
+        };
+        self.put_aside(at);
+        let mut next = Some(wanted);
+        while let Some(id) = next
+            && let Some(found) = self.aside.iter().position(|aside| aside.message.id == id)
+        {
+            self.messages.push(Message::restored(self.aside.remove(found).message));
+            next = self.aside.iter().filter(|aside| aside.after == id).map(|aside| aside.message.id).max();
+        }
+        self.persist(state);
+        true
     }
 }
 
@@ -807,7 +973,7 @@ fn apply(message: &mut Message, progress: Progress, stream: bool) {
                 message.speed_tag = Some(format!("{:.1} tok/s", stats.tok_per_sec));
             }
         }
-        Some(Err(err)) => message.body = format!("Local engine error: {err}"),
+        Some(Err(err)) => message.body = format!("{ENGINE_ERROR} {err}"),
         None => {
             if !text.is_empty() {
                 message.body = text;
@@ -833,7 +999,7 @@ pub fn checkpoint(state: &SharedState, session: &str, id: u64, progress: Progres
         if done {
             saved.unfinished = None;
             if message.body.is_empty() && message.blocks.is_empty() {
-                message.body = "Generation stopped.".into();
+                message.body = STOPPED.into();
             }
         }
         saved.body = message.body;
@@ -931,6 +1097,86 @@ mod tests {
     }
 
     #[test]
+    fn an_edited_message_keeps_every_version_and_what_followed_it() {
+        let state = state();
+        let mut chat = Chat::restore(&state);
+        for question in ["first", "second"] {
+            chat.send(question, &state, Arc::new(|| {}));
+            finish(&mut chat, &state);
+        }
+        let bodies = |chat: &Chat| -> Vec<String> { chat.messages.iter().filter(|m| m.user).map(|m| m.body.clone()).collect() };
+        let id = chat.messages[0].id;
+        assert_eq!(chat.version(id), None);
+        assert!(!chat.edit(id, "  ", &state, Arc::new(|| {})));
+        assert!(chat.edit(id, "first, better", &state, Arc::new(|| {})));
+        finish(&mut chat, &state);
+        assert_eq!(bodies(&chat), ["first, better"]);
+
+        let mut chat = Chat::restore(&state);
+        let id = chat.messages[0].id;
+        assert_eq!(chat.version(id), Some((2, 2)));
+        assert!(!chat.show_version(id, 1, &state));
+        assert!(chat.show_version(id, -1, &state));
+        assert_eq!(bodies(&chat), ["first", "second"]);
+        assert_eq!(chat.version(chat.messages[0].id), Some((1, 2)));
+
+        chat.send("third", &state, Arc::new(|| {}));
+        finish(&mut chat, &state);
+        let mut ids: Vec<u64> = state.read().sessions[0].every_message().map(|m| m.id).collect();
+        let count = ids.len();
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!((ids.len(), count), (8, 8));
+    }
+
+    #[test]
+    fn a_new_reply_keeps_the_old_one_unless_it_failed() {
+        let state = state();
+        let mut chat = Chat::restore(&state);
+        chat.note("hi", "Hello.", &state);
+        assert!(chat.regenerate(&state, Arc::new(|| {})));
+        finish(&mut chat, &state);
+        let reply = chat.messages[1].id;
+        assert_eq!((chat.messages.len(), chat.version(reply)), (2, Some((2, 2))));
+        chat.messages[1].body = format!("{ENGINE_ERROR} no memory");
+        assert!(chat.regenerate(&state, Arc::new(|| {})));
+        finish(&mut chat, &state);
+        assert_eq!(chat.version(chat.messages[1].id), Some((2, 2)));
+        assert!(chat.show_version(chat.messages[1].id, -1, &state));
+        assert_eq!(chat.messages[1].body, "Hello.");
+    }
+
+    #[test]
+    fn a_named_pinned_and_filed_chat_stays_so_while_it_grows() {
+        let state = state();
+        let mut chat = Chat::restore(&state);
+        chat.note("what is rust", "A language.", &state);
+        let id = chat.session_id.clone();
+        {
+            let mut state = state.write();
+            state.rename_session(&id, "  My   notes ");
+            state.rename_session(&id, "   ");
+            state.pin_session(&id, true);
+            state.file_session(&id, Some("Work"));
+        }
+        chat.note("and c", "Also a language.", &state);
+        for number in 0..250 {
+            let mut other = Chat::default();
+            other.clear();
+            other.note(&format!("chat {number}"), "ok", &state);
+        }
+        let mut state = state.write();
+        let mine = state.sessions.iter().find(|session| session.id == id).cloned().unwrap();
+        assert_eq!((mine.title.as_str(), mine.pinned, mine.folder.as_deref()), ("My notes", true, Some("Work")));
+        assert_eq!((mine.messages.len(), state.sessions.len()), (4, 201));
+        let other = state.sessions[0].id.clone();
+        state.file_session(&other, Some("work"));
+        assert_eq!(state.folders(), ["Work"]);
+        state.change_folder("Work", None);
+        assert!(state.folders().is_empty());
+    }
+
+    #[test]
     fn after_an_interruption_the_model_remembers_only_what_was_heard() {
         let state = state();
         let mut chat = Chat::restore(&state);
@@ -966,5 +1212,20 @@ mod tests {
         finish(&mut reopened, &state);
         assert_eq!(reopened.messages.len(), 2);
         assert!(!reopened.resumable());
+    }
+
+    #[test]
+    fn a_long_memory_list_keeps_the_newest_at_hand_and_brings_back_older_ones_that_fit_the_question() {
+        let mut state = OrrynState::ephemeral();
+        state.settings.use_memory = true;
+        let fact = |text: String| crate::state::MemoryItem { id: text.clone(), text, created_at: 0 };
+        state.memories = (0..60).map(|at| fact(format!("Note {at}: {}", "ordinary words ".repeat(8)))).collect();
+        state.memories.push(fact("Allergic to peanuts and shellfish".into()));
+        let (known, count) = remembered(&state);
+        assert!(count < 60 && known.len() <= MEMORY_ROOM + count && known.starts_with("Note 0"));
+        let state: SharedState = std::sync::Arc::new(parking_lot::RwLock::new(state));
+        assert_eq!(recalled(&state, "Which snack is safe, are peanuts fine?")[0], "Allergic to peanuts and shellfish");
+        state.write().settings.use_memory = false;
+        assert!(recalled(&state, "peanuts").is_empty());
     }
 }

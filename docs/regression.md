@@ -19,11 +19,16 @@ Run `scripts/regress.sh` before every release (add `--android` to build the phon
 | The panel | `src/assistant.rs` tests | Silence turns the microphone off and leaves the panel open, a problem stays until it is read, the button stops listening, typing turns the microphone off, and follow-ups about a screen work in any language. |
 | Screens | `src/regression/screens.rs` | Every question about a screen still has what was on it, a changed screen is read again, stopping forgets it, and it is never saved. |
 | Finding models | `src/library.rs` tests | An older answer never replaces a newer search, typing narrows the list at once, and your own models are searched on the device. |
+| Search by meaning | `src/meaning.rs`, `src/documents.rs`, `src/regression/reading.rs` tests | Close passages come first, chats that share words are found without the helper, the open chat is left out, and the saved index is encrypted and drops deleted chats. With `ORRYN_SENSE=<helper file> cargo test --lib -- --ignored meaning::`, the real helper must find a chat by what it means, also across languages. |
+| Photos | `src/photo.rs`, `src/llm/llama.rs` tests | A photo is turned upright and made smaller, a long message is cut between photos and never through one, and a model that cannot see says so. |
+| Message versions | `src/chat.rs` tests | An edited message keeps every earlier version with its answers. |
+| Backup | `src/backup.rs` tests | A wrong password or a changed file never opens, and bringing a backup back keeps what is already on the device. |
+| Graphics card | `src/llm/graphics.rs` tests | A model goes on the card only as far as it fits, a separate card is chosen over a built-in one, and a crash leaves a mark that turns the card off. With `ORRYN_MODEL=<model file>` on a PC with a card, `the_graphics_card_answers_like_the_processor` must pass. |
 | Routines | `src/routines.rs` tests | A timed routine runs once a day and never hours late, answers to its name, and understands the ways people write a time. |
 | Locked phone and translation | `src/regression/turns.rs` | From the lock screen the model gets no memories and no device tools. A translated sentence is sent alone, without tools or earlier messages. |
 | Opening prompt | `src/tools/regression.rs`, `src/regression/turns.rs` | It stays small, is the same for every question, and never says the opposite of what the tools do. |
 | Java | `scripts/regress.sh` | Every Java file compiles except the three that need the Rune library. This is the check that would have caught the 2.1.0 build failure. |
-| Screens and generated cards, real pixels | `scripts/regress.sh` | Renders Home, Models, the search, Routines, Activity, Voice, the desktop panel and every card scene, dark and light, narrow and wide, with the real app and fails on a crash or blank picture. |
+| Screens and generated cards, real pixels | `scripts/regress.sh` | Renders Home, the chat list, editing, comparing models, photos, backup, Models, the search, Routines, Activity, Voice, the desktop panel and every card scene, dark and light, narrow and wide, with the real app and fails on a crash or blank picture. |
 | Both builds | `scripts/regress.sh` | Desktop and Android Rust builds. |
 
 ## The rule

@@ -6,9 +6,10 @@ use rune_kit::{Kit, Switch};
 use super::super::theme::{Kind, Pal, button, display, label, pill, strong};
 use super::super::{App, MOBILE, Sheet, icons, logo};
 use super::rows::{choice, fact, fold, group, leads, line, pressable, switch, system};
-use super::{Page, about, activity, mobile, routines};
+use super::{Page, about, activity, backup, mobile, routines};
 use crate::access::Access;
 use crate::device::human_bytes;
+use crate::llm::graphics;
 use crate::state::AppSettings;
 use crate::thinking::Thinking;
 use crate::tools;
@@ -28,6 +29,7 @@ pub fn page(app: &App, pal: &Pal, kit: &Kit, page: Page, width: f32) -> El {
         Page::General => general(app, pal, kit, &settings, width),
         Page::Alerts => alerts(pal, kit, &settings),
         Page::Permissions => permissions(app, pal),
+        Page::Backup => backup::page(app, pal, kit),
         Page::Storage => storage(app, pal, kit, &settings, width),
         Page::Updates => updates(app, pal, kit, &settings),
         Page::Help => about::help(app, pal),
@@ -79,6 +81,7 @@ fn assistant(app: &App, pal: &Pal, kit: &Kit, settings: &AppSettings) -> Vec<El>
             "Memory uses what you saved in the vault. Tools let the model use this device when you ask.",
             [
                 switch(pal, kit, "Memory", "", settings.use_memory, |s| s.use_memory = !s.use_memory),
+                super::super::recall::setting(app, pal),
                 switch(pal, kit, "Device tools", tools_hint, settings.use_tools, |s| s.use_tools = !s.use_tools),
             ],
         ),
@@ -563,6 +566,47 @@ fn themes(pal: &Pal, settings: &AppSettings, width: f32) -> El {
     tiles
 }
 
+fn sizes(pal: &Pal, settings: &AppSettings, width: f32) -> El {
+    let side = (width - 14.0 - 4.0 * 4.0) / crate::state::SIZES.len() as f32 - 0.5;
+    let mut line = row().w_full().padding(6.0).gap(4.0);
+    for (size, name) in crate::state::SIZES {
+        let on = settings.size == size;
+        line = line.child(
+            col()
+                .key(format!("size-{size}"))
+                .role("radio")
+                .a11y_selected(on)
+                .label(format!("{name} text"))
+                .focusable(true)
+                .w(side)
+                .h(72.0)
+                .gap(4.0)
+                .center()
+                .radius(15.0)
+                .fill(if on { pal.accent_soft } else { rune::Color::TRANSPARENT })
+                .hover(if on { pal.accent_soft } else { pal.raised })
+                .press_scale(0.97)
+                .on_press(move |app: &mut App, tx: &mut Tx| {
+                    {
+                        let mut state = app.state.write();
+                        state.settings.size = size;
+                        state.save_settings();
+                    }
+                    app.tap(tx);
+                })
+                .child(
+                    row().h(32.0).center().child(display(
+                        "Aa",
+                        20.0 * f32::from(size) / 100.0,
+                        if on { pal.accent } else { pal.text },
+                    )),
+                )
+                .child(label(name, 11.5, if on { pal.accent } else { pal.muted }).truncate()),
+        );
+    }
+    line
+}
+
 fn keys(pal: &Pal, shown: &str) -> El {
     let mut caps = row().gap(4.0).center_y();
     for key in shown.split(' ') {
@@ -581,8 +625,34 @@ fn keys(pal: &Pal, shown: &str) -> El {
     caps
 }
 
+fn graphics(pal: &Pal, kit: &Kit, settings: &AppSettings) -> El {
+    let hint = match graphics::card() {
+        _ if settings.graphics && graphics::needs_restart() => "Starts after you open Orryn again".into(),
+        Some(card) if settings.graphics => format!("{card} answers when the model fits in its memory"),
+        _ => "Answers come faster on a separate graphics card, if this computer has one".into(),
+    };
+    group(pal, "Graphics card", "", [switch(pal, kit, "Use the graphics card", &hint, settings.graphics, |s| {
+        s.graphics = !s.graphics;
+        graphics::allow(s.graphics);
+    })])
+}
+
 fn general(app: &App, pal: &Pal, kit: &Kit, settings: &AppSettings, width: f32) -> Vec<El> {
-    let mut parts = vec![group(pal, "Theme", "", [themes(pal, settings, width)])];
+    let mut parts = vec![
+        group(pal, "Theme", "", [themes(pal, settings, width)]),
+        group(pal, "Text size", "Buttons and pictures grow with the text.", [sizes(pal, settings, width)]),
+        group(pal, "Heat and battery", "", [switch(
+            pal,
+            kit,
+            "Go easier when needed",
+            "Answers slow down a little when this device is hot or its battery is low",
+            settings.go_easy,
+            |s| s.go_easy = !s.go_easy,
+        )]),
+    ];
+    if cfg!(target_os = "windows") {
+        parts.push(graphics(pal, kit, settings));
+    }
     if MOBILE {
         parts.push(group(
             pal,
@@ -590,7 +660,7 @@ fn general(app: &App, pal: &Pal, kit: &Kit, settings: &AppSettings, width: f32) 
             "",
             [
                 switch(pal, kit, "Haptics", "A small tap you can feel", settings.haptics, |s| s.haptics = !s.haptics),
-                system(pal, "display", "Brightness and text size"),
+                system(pal, "display", "Brightness and display"),
             ],
         ));
         return parts;
@@ -727,11 +797,13 @@ fn storage(app: &App, pal: &Pal, kit: &Kit, settings: &AppSettings, width: f32) 
     };
     let (models, partial) = app.disk;
     let voice = app.voice.files.kept() + app.voice.pack.kept();
+    let helper = if app.frozen { 0 } else { crate::meaning::shared().files.kept() };
     let total = device.total_disk_bytes.max(1);
-    let other = total.saturating_sub(device.free_disk_bytes).saturating_sub(models + partial + voice);
+    let other = total.saturating_sub(device.free_disk_bytes).saturating_sub(models + partial + voice + helper);
     let shares = [
         ("Models", models + partial, pal.accent),
         ("Voice", voice, pal.success),
+        ("Search by meaning", helper, pal.secondary),
         ("Everything else", other, pal.muted.alpha(0.55)),
         ("Free", device.free_disk_bytes, pal.raised),
     ];
@@ -753,7 +825,7 @@ fn storage(app: &App, pal: &Pal, kit: &Kit, settings: &AppSettings, width: f32) 
                 .child(label(human_bytes(bytes), 12.5, pal.muted)),
         );
     }
-    let own = human_bytes(models + partial + voice);
+    let own = human_bytes(models + partial + voice + helper);
     let picture = col()
         .w_full()
         .padding(16.0)

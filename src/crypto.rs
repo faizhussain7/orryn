@@ -32,6 +32,9 @@ impl VaultKey {
     }
 
     pub fn load_or_create() -> Result<Self, String> {
+        if cfg!(test) {
+            return Err("tests never open the real vault".into());
+        }
         static CACHE: OnceLock<VaultKey> = OnceLock::new();
         if let Some(key) = CACHE.get() {
             return Ok(key.clone());

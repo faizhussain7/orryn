@@ -147,6 +147,7 @@ pub fn call(method: &str, args: &str) -> Result<String, String> {
         "location" => system::location()?,
         "bluetoothInfo" => json!(system::bluetooth()?),
         "battery" => system::battery().ok_or("This computer has no battery")?,
+        "heat" => json!(system::heat()),
         "connectivity" => json!(if connected() { "Connected" } else { "Offline" }),
         "clipboardText" => json!(system::clipboard()?),
         "notifyDesign" => {
@@ -168,6 +169,11 @@ pub fn call(method: &str, args: &str) -> Result<String, String> {
         "listPhotos" => json!(system::photos(limit)),
         #[cfg(target_os = "windows")]
         "listPhotos" => json!(photos(limit)),
+        #[cfg(target_os = "macos")]
+        "photoToJpeg" => {
+            system::photo_to_jpeg(text("from"), text("to"))?;
+            json!(true)
+        }
         #[cfg(target_os = "macos")]
         "contacts" => system::contacts(text("query"))?,
         #[cfg(target_os = "macos")]

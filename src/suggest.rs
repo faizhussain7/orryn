@@ -17,6 +17,58 @@ const FRESH_SECONDS: i64 = 12 * 60 * 60;
 const NEXT: usize = 3;
 const CONTEXT_CHARS: usize = 500;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Write,
+    Plan,
+    Learn,
+    Make,
+    Yours,
+}
+
+const READY: [(Kind, [&str; 4]); 4] = [
+    (
+        Kind::Plan,
+        [
+            "Plan a cheap dinner for four, with a shopping list",
+            "Plan a relaxed weekend trip with a budget",
+            "Give me a 20 minute workout with a timer",
+            "Split my week into focus time and breaks",
+        ],
+    ),
+    (
+        Kind::Learn,
+        [
+            "Quiz me on world capitals",
+            "Explain compound interest with a chart",
+            "Teach me ten useful travel phrases in Spanish",
+            "Explain how rainbows form, in simple words",
+        ],
+    ),
+    (
+        Kind::Write,
+        [
+            "Write a polite email to move a meeting",
+            "Write a warm birthday message for a friend",
+            "Write a short story about a lost robot",
+            "Write a thank you note to my team",
+        ],
+    ),
+    (
+        Kind::Make,
+        [
+            "Make a tip calculator I can use",
+            "Compare renting and buying a home in a table",
+            "Make flash cards for the planets",
+            "Make a packing list I can tick off",
+        ],
+    ),
+];
+
+fn ready_made(turn: usize) -> impl Iterator<Item = (Kind, String)> {
+    READY.into_iter().enumerate().map(move |(at, (kind, all))| (kind, all[(turn + at) % all.len()].to_string()))
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Starters {
     pub made_at: i64,
@@ -38,6 +90,7 @@ pub struct Suggestions {
     session: String,
     shown: Vec<String>,
     job: Option<Arc<Job>>,
+    turn: usize,
 }
 
 impl Suggestions {
@@ -65,7 +118,13 @@ impl Suggestions {
         }
     }
 
+    pub fn ideas(&self, day: usize) -> Vec<(Kind, String)> {
+        let yours = self.questions().into_iter().map(|question| (Kind::Yours, question));
+        yours.chain(ready_made(day + self.turn)).take(WANTED).collect()
+    }
+
     pub fn refresh(&mut self, state: &SharedState, wake: Wake) {
+        self.turn += 1;
         if !self.running() && state.read().engine_ready {
             self.shown.clear();
             self.start(state, wake);
@@ -107,7 +166,7 @@ impl Suggestions {
         }
     }
 
-    pub fn questions(&self) -> Vec<String> {
+    fn questions(&self) -> Vec<String> {
         if !self.shown.is_empty() {
             return self.shown.clone();
         }
@@ -199,13 +258,16 @@ fn publish(job: &Job, text: &str, wake: &Wake) {
 }
 
 fn generate(job: &Job, state: &SharedState, prompt: String, wake: &Wake) {
+    if state.read().settings.go_easy && crate::care::check().is_some() {
+        return;
+    }
     let engine = llm::build_quiet_engine(state);
     if !engine.ready() || job.stop.load(Ordering::Relaxed) {
         return;
     }
     let mut text = String::new();
     let (tools, context) = crate::agent::opening(state);
-    let messages = [ChatMsg::User(prompt)];
+    let messages = [ChatMsg::user(prompt)];
     let _ = engine.generate_stream(&messages, &tools, &context, &job.stop, &mut |chunk| {
         text.push_str(chunk);
         if chunk.contains('\n') || chunk.contains('?') {
@@ -291,7 +353,20 @@ fn about_the_user(line: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::questions;
+    use super::{Kind, Suggestions, WANTED, questions};
+
+    #[test]
+    fn there_are_always_ideas_and_your_own_come_first() {
+        let mut suggest = Suggestions::default();
+        let first = suggest.ideas(3);
+        assert_eq!(first.len(), WANTED);
+        assert!(first.iter().all(|(kind, _)| *kind != Kind::Yours));
+        suggest.turn += 1;
+        assert!(suggest.ideas(3).iter().zip(&first).all(|(new, old)| new.1 != old.1));
+        suggest.shown = vec!["Can you plan my week?".into()];
+        let mixed = suggest.ideas(3);
+        assert_eq!((mixed.len(), &mixed[0]), (WANTED, &(Kind::Yours, "Can you plan my week?".to_string())));
+    }
 
     #[test]
     fn only_complete_questions_are_kept() {

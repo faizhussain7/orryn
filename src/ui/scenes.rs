@@ -2,6 +2,7 @@ use super::settings::Page;
 use super::{App, Sheet, Tab};
 use crate::agent::{AgentStep, StepKind, StepStatus};
 use crate::chat::Message;
+use crate::compare::{Side, Stage};
 use crate::genui::{ChartBar, ChecklistItem, MetricItem, UiBlock};
 use crate::models::{ModelStatus, RepoFacts};
 
@@ -15,6 +16,46 @@ pub const SCENES: &[Scene] = &[
         app.state.write().settings.dark_mode = false;
     }),
     ("home-setup", sample_model),
+    ("home-first", |_| {}),
+    ("home-again", |app| {
+        home(app);
+        shelf(app);
+    }),
+    ("home-again-light", |app| {
+        home(app);
+        shelf(app);
+        app.state.write().settings.dark_mode = false;
+    }),
+    ("home-largest", |app| {
+        home(app);
+        shelf(app);
+        app.state.write().settings.size = 140;
+    }),
+    ("chats", |app| {
+        conversation(app);
+        shelf(app);
+        app.sheet = Some(Sheet::History);
+    }),
+    ("chat-options", |app| {
+        conversation(app);
+        shelf(app);
+        app.open_options("2");
+    }),
+    ("chat-folder", |app| {
+        conversation(app);
+        shelf(app);
+        app.open_folder("Work");
+    }),
+    ("chat-edit", |app| {
+        versions(app);
+        app.editing = Some(1);
+        app.rewriting = rune::TextEdit::new("How is my device doing, and what should I do next week?");
+    }),
+    ("chat-versions", versions),
+    ("chat-largest", |app| {
+        conversation(app);
+        app.state.write().settings.size = 140;
+    }),
     ("home-timer", |app| {
         home(app);
         let length = std::time::Duration::from_secs(600);
@@ -75,6 +116,21 @@ pub const SCENES: &[Scene] = &[
         app.library.saved_only = true;
         app.tab = Tab::Models;
     }),
+    ("compare", |app| {
+        rivals(app);
+        app.compare.open = true;
+    }),
+    ("compare-answers", |app| {
+        rivals(app);
+        app.compare.open = true;
+        let sides = samples(app);
+        app.compare.show("Why is the sky blue?", sides);
+    }),
+    ("compare-pick", |app| {
+        rivals(app);
+        app.compare.open = true;
+        app.sheet = Some(Sheet::Rival(1));
+    }),
     ("models-nothing", |app| {
         app.tab = Tab::Models;
         app.search = rune::TextEdit::new("zzgemma");
@@ -85,6 +141,45 @@ pub const SCENES: &[Scene] = &[
     ("model-detail", |app| {
         sample_model(app);
         sample_facts(app);
+        app.tab = Tab::Models;
+        let first = app.state.read().catalog.first().cloned();
+        app.sheet = first.map(|m| Sheet::Model(Box::new(m)));
+    }),
+    ("photo-ready", |app| {
+        photos(app, true);
+        app.chat.photos = vec![sunset("Hills")];
+        app.composer = rune::TextEdit::new("Which way was I facing?");
+    }),
+    ("photo-file", |app| {
+        photos(app, true);
+        app.sight = Default::default();
+        app.chat.photos = vec![sunset("Hills"), sunset("Again")];
+    }),
+    ("photo-blind", |app| {
+        photos(app, false);
+        app.chat.photos = vec![sunset("Hills")];
+    }),
+    ("photo-chat", |app| {
+        photos(app, true);
+        app.chat.messages = vec![
+            Message {
+                id: 1,
+                user: true,
+                body: "What is in this photo?".into(),
+                blocks: crate::photo::block(vec![sunset("Hills")]).into_iter().collect(),
+                time: "09:41".into(),
+                ..Message::default()
+            },
+            Message {
+                id: 2,
+                body: "A low sun over two lines of hills. The sky fades from deep blue to orange, so it is close to sunrise or sunset.".into(),
+                time: "09:41".into(),
+                ..Message::default()
+            },
+        ];
+    }),
+    ("photo-model", |app| {
+        photos(app, true);
         app.tab = Tab::Models;
         let first = app.state.read().catalog.first().cloned();
         app.sheet = first.map(|m| Sheet::Model(Box::new(m)));
@@ -113,6 +208,14 @@ pub const SCENES: &[Scene] = &[
         app.unfolded = Some("Speed limit");
         setting(app, Page::Storage);
     }),
+    ("set-backup", |app| setting(app, Page::Backup)),
+    ("set-backup-file", |app| {
+        setting(app, Page::Backup);
+        app.safe.password = rune::TextEdit::new("a long password");
+        app.safe.again = rune::TextEdit::new("a long password");
+        app.safe.file = Some(rune::FileHandle::from_bytes("Orryn 2026-12-24.orryn", Vec::new()));
+        app.safe.unlock = rune::TextEdit::new("a long password");
+    }),
     ("set-updates", |app| setting(app, Page::Updates)),
     ("set-help", |app| setting(app, Page::Help)),
     ("set-support", |app| setting(app, Page::Support)),
@@ -135,6 +238,19 @@ pub const SCENES: &[Scene] = &[
     }),
     ("palette", |app| {
         conversation(app);
+        app.sheet = Some(Sheet::Palette);
+    }),
+    ("palette-meaning", |app| {
+        conversation(app);
+        shelf(app);
+        app.palette = rune::TextEdit::new("holiday abroad");
+        app.sheet = Some(Sheet::Palette);
+        let found = app.state.read().sessions.iter().take(2).map(near).collect();
+        app.recall.show("holiday abroad", found);
+    }),
+    ("palette-offer", |app| {
+        conversation(app);
+        app.palette = rune::TextEdit::new("holiday abroad");
         app.sheet = Some(Sheet::Palette);
     }),
     ("palette-find", |app| {
@@ -293,6 +409,32 @@ fn home(app: &mut App) {
     app.state.write().settings.set_up = true;
 }
 
+fn shelf(app: &mut App) {
+    let now = chrono::Local::now().timestamp();
+    let one = |id: &str, title: &str, days: i64, pinned: bool, folder: Option<&str>| crate::state::ChatSession {
+        id: id.into(),
+        title: title.into(),
+        model_name: Some("SmolLM2".into()),
+        updated_at: now - days * 86_400,
+        pinned,
+        folder: folder.map(Into::into),
+        ..Default::default()
+    };
+    app.state.write().sessions = vec![
+        one("1", "Plan my week around three priorities", 0, true, None),
+        one("2", "Write the release notes for the spring update", 0, false, Some("Work")),
+        one("3", "Compare two insurance offers", 1, false, None),
+        one("4", "Questions for the design review", 3, false, Some("Work")),
+        one("5", "Spanish phrases for the trip", 4, false, Some("Travel")),
+        one("6", "Why is the sky blue?", 20, false, None),
+    ];
+}
+
+fn versions(app: &mut App) {
+    conversation(app);
+    app.chat.edited_sample();
+}
+
 fn routines(app: &mut App) {
     let one = |name: &str, ask: &str, at, days, on| crate::routines::Routine {
         id: name.into(),
@@ -423,6 +565,70 @@ fn sample_model(app: &mut App) {
     state.sync_engine_label();
 }
 
+fn rivals(app: &mut App) {
+    sample_model(app);
+    sample_facts(app);
+    let mut state = app.state.write();
+    let ids: Vec<_> = state.catalog.iter().skip(1).take(2).map(|model| model.id.clone()).collect();
+    for id in ids {
+        state.model_status.insert(id, ModelStatus::Downloaded);
+    }
+    drop(state);
+    app.tab = Tab::Models;
+}
+
+fn samples(app: &App) -> Vec<Side> {
+    let answers = [
+        ("Sunlight is made of every colour. As it passes through the air, tiny gas molecules scatter **blue light** much more than red, so blue reaches your eyes from every direction.\n\nAt sunset the light travels through more air, most of the blue is scattered away, and the sky looks red.", 41.0, 400),
+        ("The sky is blue because of **Rayleigh scattering**:\n\n1. Light hits molecules of nitrogen and oxygen.\n2. Short waves, like blue, scatter the most.\n3. That scattered blue fills the sky.", 18.0, 1300),
+    ];
+    let state = app.state.read();
+    let mine = state.catalog.iter().filter(|model| state.model_status.get(&model.id) == Some(&ModelStatus::Downloaded));
+    mine.zip(answers)
+        .map(|(model, (text, speed, wait))| Side {
+            stage: Stage::Done,
+            text: text.into(),
+            speed,
+            first_word: Some(std::time::Duration::from_millis(wait)),
+            ..Side::new(model.clone())
+        })
+        .collect()
+}
+
+fn sunset(name: &str) -> crate::genui::Picture {
+    const SIZE: [u32; 2] = [960, 640];
+    let picture = image::RgbImage::from_fn(SIZE[0], SIZE[1], |x, y| {
+        let (across, down) = (x as f32 / SIZE[0] as f32, y as f32 / SIZE[1] as f32);
+        let far = 0.62 + 0.05 * (across * 7.0).sin() + 0.02 * (across * 19.0).sin();
+        let near = 0.78 + 0.06 * (across * 5.0 + 2.0).sin();
+        let sun = ((across - 0.68) * 1.5).hypot(down - 0.55);
+        let mix = |a: [f32; 3], b: [f32; 3], at: f32| [0, 1, 2].map(|i| a[i] + (b[i] - a[i]) * at.clamp(0.0, 1.0));
+        let shade = if down > near {
+            [28.0, 32.0, 44.0]
+        } else if down > far {
+            [70.0, 60.0, 84.0]
+        } else if sun < 0.09 {
+            [255.0, 236.0, 190.0]
+        } else {
+            mix([36.0, 52.0, 104.0], [246.0, 150.0, 84.0], down / 0.6)
+        };
+        image::Rgb(shade.map(|part| part as u8))
+    });
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    let _ = picture.write_to(&mut bytes, image::ImageFormat::Jpeg);
+    crate::photo::attached(name.into(), bytes.into_inner().into())
+}
+
+fn photos(app: &mut App, able: bool) {
+    sample_model(app);
+    sample_facts(app);
+    let Some(first) = app.state.read().catalog.first().cloned() else {
+        return;
+    };
+    let eyes = able.then(|| crate::models::sight::EyesFile { file: "mmproj-Q8_0.gguf".into(), size: 445_000_000 });
+    app.hub.preview(&first.repo, RepoFacts { eyes, context_length: Some(8192), ..RepoFacts::default() });
+}
+
 fn sample_facts(app: &mut App) {
     let Some(first) = app.state.read().catalog.first().cloned() else {
         return;
@@ -523,4 +729,14 @@ fn conversation(app: &mut App) {
             ..Message::default()
         },
     ];
+}
+
+fn near(chat: &crate::state::ChatSession) -> crate::meaning::Found {
+    crate::meaning::Found {
+        chat: chat.id.clone(),
+        title: chat.title.clone(),
+        at: chat.updated_at,
+        text: "We agreed to fly to Lisbon on 14 May and stay near the river".into(),
+        score: 0.8,
+    }
 }

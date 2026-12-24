@@ -3,14 +3,14 @@ use std::time::Instant;
 
 use rune::{El, ScrollSpec, Transition, Tx, col, el, icon, row};
 use rune_kit::{
-    Kit, Markdown, MenuItem, ProgressCircle, Skeleton, Spinner, SwipeAction, SwipeRow, TextArea,
+    Kit, Markdown, MenuItem, ProgressCircle, Skeleton, Spinner, TextArea,
     context_menu,
 };
 
 use super::logo::mark;
 use super::motion::{arrive, chevron, step as step_in, swap, unfold};
 use super::surface;
-use super::theme::{Kind, Pal, button, display, find, finder, icon_button, label, panel, pill};
+use super::theme::{Kind, Pal, button, display, icon_button, label, panel, pill};
 use super::{App, COLUMN, Layout, Sheet, Tab, cards, downloaded, icons};
 use crate::access::Access;
 use crate::agent::{AgentStep, Answer, StepKind, StepStatus};
@@ -29,7 +29,10 @@ pub fn view(app: &App, pal: &Pal, kit: &Kit, layout: Layout) -> El {
     let below = app.footer_height + layout.over_dock;
     let solid = super::pages::INLINE && app.pages.visible() && !app.chat.messages.is_empty();
 
-    let body = if app.chat.messages.is_empty() {
+    let desk = layout.wide && app.chat.messages.is_empty();
+    let body = if desk {
+        super::home::desk(app, pal, width, dock(app, pal, kit, width.min(720.0)))
+    } else if app.chat.messages.is_empty() {
         super::home::view(app, pal, width, layout)
     } else {
         let mut list = col()
@@ -74,29 +77,142 @@ pub fn view(app: &App, pal: &Pal, kit: &Kit, layout: Layout) -> El {
         .pb(if solid { below } else { 0.0 })
         .child(transcript);
 
-    let mut footer = col().w(width).gap(8.0).shrink().pb(8.0);
+    let page = col().w_full().h_full().items_center().child(transcript);
+    if desk {
+        return page;
+    }
+    let footer = col()
+        .key("footer")
+        .pin(Some(0.0), None, Some(0.0), Some(layout.over_dock))
+        .items_center()
+        .child(
+            dock(app, pal, kit, width)
+                .pb(8.0)
+                .on_layout(|app: &mut App, [_, _, _, height]| app.footer_height = height),
+        );
+    page.child(footer)
+}
+
+fn dock(app: &App, pal: &Pal, kit: &Kit, width: f32) -> El {
+    let mut footer = col().w(width).gap(8.0).shrink();
     if let Some(strip) = download_strip(app, pal) {
         footer = footer.child(strip);
     }
     if let Some((name, _)) = &app.chat.attachment {
         footer = footer.child(attachment_chip(pal, name));
     }
-    footer = footer
+    footer = footer.children(super::photos::notice(app, pal));
+    footer
+        .children(easing(app, pal))
         .child(composer(app, pal, kit, width))
-        .children(super::toast_line(app, pal, width));
+        .children(super::toast_line(app, pal, width))
+}
 
-    let footer = col()
-        .key("footer")
-        .pin(Some(0.0), None, Some(0.0), Some(layout.over_dock))
-        .items_center()
-        .child(footer.on_layout(|app: &mut App, [_, _, _, height]| app.footer_height = height));
+fn easing(app: &App, pal: &Pal) -> Option<El> {
+    let reason = crate::care::known().filter(|_| app.chat.pending() && app.state.read().settings.go_easy)?;
+    Some(
+        row()
+            .key("easing")
+            .w_full()
+            .px(12.0)
+            .gap(8.0)
+            .center_y()
+            .transition(arrive())
+            .child(icon(&icons::HEAT, 15.0).color(pal.muted).shrink())
+            .child(label(reason.note(), 12.5, pal.muted).min_w(0.0).truncate().role("status")),
+    )
+}
 
-    col()
-        .w_full()
-        .h_full()
-        .items_center()
-        .child(transcript)
-        .child(footer)
+fn versions(app: &App, pal: &Pal, key: &str, id: u64) -> Option<El> {
+    let (at, of) = app.chat.version(id).filter(|_| !app.chat.pending())?;
+    let step = |name: &'static str, glyph: &'static rune::Icon, step: isize, able: bool| {
+        icon_button(pal, format!("{key}-{glyph}", glyph = glyph.name), glyph, name)
+            .size(30.0, 30.0)
+            .radius(15.0)
+            .opacity(if able { 1.0 } else { 0.35 })
+            .on_press(move |app: &mut App, tx: &mut Tx| {
+                if app.chat.show_version(id, step, &app.state) {
+                    app.follow.stop();
+                    app.tap(tx);
+                }
+            })
+    };
+    Some(
+        row()
+            .key(format!("{key}-versions"))
+            .gap(2.0)
+            .shrink()
+            .center_y()
+            .child(step("Earlier version", &icons::BACK, -1, at > 1))
+            .child(label(format!("{at} of {of}"), 11.5, pal.muted))
+            .child(step("Later version", &icons::NEXT, 1, at < of)),
+    )
+}
+
+fn rewrite(app: &App, pal: &Pal, kit: &Kit, key: &str, width: f32, latest: bool) -> El {
+    let field = TextArea::new(&app.rewriting)
+        .label("Edit your message")
+        .plain()
+        .auto_grow(1, 10)
+        .on_edit(|app: &mut App| &mut app.rewriting)
+        .on_submit(|app: &mut App, tx| app.resend_edited(tx))
+        .build(kit)
+        .key("rewrite")
+        .w_full();
+    let note = if latest { "Your first version is kept" } else { "This version and what followed it are kept" };
+    row().key(key.to_string()).w_full().justify_end().shrink().child(
+        col()
+            .w(width.min(620.0))
+            .padding(8.0)
+            .gap(6.0)
+            .radius(22.0)
+            .fill(pal.bubble)
+            .border(1.0, pal.accent)
+            .transition(arrive())
+            .child(col().w_full().px(8.0).pt(4.0).child(field))
+            .child(
+                row()
+                    .w_full()
+                    .gap(8.0)
+                    .pl(8.0)
+                    .center_y()
+                    .child(label(note, 12.0, pal.muted).grow(1.0).min_w(0.0).wrap())
+                    .child(
+                        button(pal, "rewrite-cancel", "Cancel", Kind::Ghost)
+                            .on_press(|app: &mut App| app.editing = None),
+                    )
+                    .child(
+                        button(pal, "rewrite-send", "Send", Kind::Primary)
+                            .on_press(|app: &mut App, tx: &mut Tx| app.resend_edited(tx)),
+                    ),
+            ),
+    )
+}
+
+impl App {
+    fn edit_message(&mut self, id: u64, tx: &mut Tx) {
+        let Some(message) = self.chat.messages.iter().find(|m| m.id == id && m.user) else {
+            return;
+        };
+        self.rewriting = rune::TextEdit::new(message.body.clone());
+        self.rewriting.set_caret(self.rewriting.text.len());
+        self.editing = Some(id);
+        tx.focus("rewrite", false);
+    }
+
+    fn resend_edited(&mut self, tx: &mut Tx) {
+        let Some(id) = self.editing else {
+            return;
+        };
+        let (text, wake) = (self.rewriting.text.clone(), self.wake());
+        self.suggest.stop();
+        self.follow.stop();
+        if self.chat.edit(id, &text, &self.state, wake) {
+            self.editing = None;
+            self.tap(tx);
+            tx.scroll_to_bottom("transcript");
+        }
+    }
 }
 
 fn attachment_chip(pal: &Pal, name: &str) -> El {
@@ -127,24 +243,20 @@ fn bubble(app: &App, pal: &Pal, kit: &Kit, message: &Message, width: f32, last: 
     let key = format!("msg-{}-{}", app.chat.session_id, message.id);
     let id = message.id;
     if message.user {
-        let body = message.body.clone();
-        return row()
-            .key(key.clone())
+        if app.editing == Some(id) {
+            return rewrite(app, pal, kit, &key, width, last || app.chat.messages.last().is_some_and(|m| m.id == id + 1));
+        }
+        let line = row()
             .w_full()
             .justify_end()
             .gap(6.0)
             .shrink()
             .hover_group()
-            .transition(arrive())
-            .child(
-                icon_button(pal, format!("{key}-reuse"), &icons::EDIT, "Edit and resend")
+            .children((!app.chat.pending()).then(|| {
+                icon_button(pal, format!("{key}-edit"), &icons::EDIT, "Edit")
                     .group_opacity(if app_touch() { 1.0 } else { 0.0 }, 1.0)
-                    .on_press(move |app: &mut App, tx: &mut Tx| {
-                        app.composer = rune::TextEdit::new(body.clone());
-                        app.composer.set_caret(app.composer.text.len());
-                        tx.focus("composer", false);
-                    }),
-            )
+                    .on_press(move |app: &mut App, tx: &mut Tx| app.edit_message(id, tx))
+            }))
             .child(
                 col()
                     .max_w(width * 0.82)
@@ -163,6 +275,16 @@ fn bubble(app: &App, pal: &Pal, kit: &Kit, message: &Message, width: f32, last: 
                             .selectable(true),
                     ),
             );
+        let photos: Vec<Picture> = crate::photo::shown(&message.blocks).cloned().collect();
+        return col()
+            .key(key.clone())
+            .w_full()
+            .gap(6.0)
+            .shrink()
+            .transition(arrive())
+            .children(super::photos::sent(app, pal, kit, &photos, &key, width))
+            .child(line)
+            .children(versions(app, pal, &key, id).map(|switch| row().w_full().justify_end().child(switch)));
     }
 
     let mut reply = col()
@@ -336,6 +458,7 @@ fn bubble(app: &App, pal: &Pal, kit: &Kit, message: &Message, width: f32, last: 
             .gap(4.0)
             .center_y()
             .gap(10.0)
+            .children(versions(app, pal, &key, id))
             .child(label(message.time.clone(), 11.0, pal.muted).shrink())
             .child(
                 label(
@@ -375,7 +498,7 @@ fn bubble(app: &App, pal: &Pal, kit: &Kit, message: &Message, width: f32, last: 
         }
         if last {
             actions = actions.child(
-                icon_button(pal, format!("{key}-retry"), &icons::RETRY, "Regenerate").on_press(
+                icon_button(pal, format!("{key}-retry"), &icons::RETRY, "Try again").on_press(
                     |app: &mut App, tx: &mut Tx| {
                         let wake = app.wake();
                         if app.chat.regenerate(&app.state, wake) {
@@ -489,7 +612,7 @@ fn app_touch() -> bool {
     super::MOBILE
 }
 
-fn markdown(kit: &Kit, source: String, key: &str) -> El {
+pub(super) fn markdown(kit: &Kit, source: String, key: &str) -> El {
     let rendered = Markdown::new(source)
         .on_link_tx(|app: &mut App, url, tx| {
             app.card_action(GenUiAction::OpenUrl(url.to_string()), tx)
@@ -835,11 +958,12 @@ fn composer(app: &App, pal: &Pal, kit: &Kit, width: f32) -> El {
         .auto_grow(1, 6)
         .on_edit(|app: &mut App| &mut app.composer)
         .on_submit(|app: &mut App, tx| app.send_composer(tx))
+        .on_input_paste(|app: &mut App, content, tx| app.pasted(content, tx))
         .build(kit)
         .key("composer")
         .w_full();
 
-    let ready = !app.composer.text.trim().is_empty();
+    let ready = !(app.composer.text.trim().is_empty() && app.chat.photos.is_empty());
     let send = if pending {
         icon_button(pal, "stop", &icons::STOP, "Stop generating")
             .size(40.0, 40.0)
@@ -870,7 +994,7 @@ fn composer(app: &App, pal: &Pal, kit: &Kit, width: f32) -> El {
             .child(icon(&icons::SEND, 18.0).color(if ready { pal.accent_fg } else { pal.muted }))
     };
 
-    let attach = icon_button(pal, "attach", &icons::PLUS, "Attach a file")
+    let attach = icon_button(pal, "attach", &icons::PLUS, "Attach a photo or file")
         .on_press(|app: &mut App, tx: &mut Tx| app.pick_attachment(tx));
 
     let access = app.state.read().settings.access;
@@ -932,6 +1056,7 @@ fn composer(app: &App, pal: &Pal, kit: &Kit, width: f32) -> El {
         .backdrop_blur(22.0)
         .border(1.0, pal.border_strong.alpha(0.8))
         .shadow(10.0, 30.0, pal.shade())
+        .children(super::photos::tray(app, pal, kit))
         .child(
             col()
                 .w_full()
@@ -1143,206 +1268,6 @@ fn download_strip(app: &App, pal: &Pal) -> Option<El> {
     )
 }
 
-pub fn history(app: &App, pal: &Pal, kit: &Kit) -> El {
-    let state = app.state.read();
-    let mut list = col().w_full().gap(6.0);
-    list = list.child(
-        button(pal, "history-new", "New chat", Kind::Primary)
-            .w_full()
-            .h(44.0)
-            .radius(22.0)
-            .on_press(|app: &mut App, tx: &mut Tx| app.new_chat(tx)),
-    );
-    if crate::pagelib::count() > 0 {
-        list = list.child(
-            button(pal, "history-pages", "Saved pages", Kind::Secondary)
-                .w_full()
-                .h(44.0)
-                .radius(22.0)
-                .on_press(|app: &mut App| app.sheet = Some(Sheet::Pages)),
-        );
-    }
-    if state.sessions.is_empty() {
-        return list.child(
-            col()
-                .w_full()
-                .items_center()
-                .py(28.0)
-                .gap(8.0)
-                .child(icon(&icons::HISTORY, 24.0).color(pal.muted))
-                .child(label("Your chats will appear here.", 13.0, pal.muted)),
-        );
-    }
-    if state.sessions.len() > 5 {
-        list = list.child(
-            find(
-                pal,
-                &app.history_search,
-                finder(&app.history_search, "Find a chat")
-                    .on_edit(|app: &mut App| &mut app.history_search)
-                    .build(kit),
-            ),
-        );
-    }
-    let needle = app.history_search.text.trim().to_lowercase();
-    let today = chrono::Local::now().date_naive();
-    let mut group = "";
-    let mut shown = 0;
-    for session in &state.sessions {
-        let found = needle.is_empty()
-            || session.title.to_lowercase().contains(&needle)
-            || session
-                .messages
-                .iter()
-                .any(|m| m.body.to_lowercase().contains(&needle));
-        if !found {
-            continue;
-        }
-        shown += 1;
-        let updated = chrono::DateTime::from_timestamp(session.updated_at, 0)
-            .map(|t| t.with_timezone(&chrono::Local));
-        let age = updated.map_or(0, |t| (today - t.date_naive()).num_days());
-        let heading = match age {
-            ..=0 => "Today",
-            1 => "Yesterday",
-            2..=6 => "This week",
-            _ => "Earlier",
-        };
-        if heading != group {
-            group = heading;
-            list = list.child(label(heading, 12.0, pal.muted).px(6.0).pt(10.0));
-        }
-        let when = updated.map_or_else(String::new, |t| {
-            t.format(if age <= 0 { "%H:%M" } else { "%e %b" })
-                .to_string()
-        });
-        let detail = match &session.model_name {
-            Some(model) => format!("{when} · {model}"),
-            None => when,
-        };
-        let (open_id, delete_id) = (session.id.clone(), session.id.clone());
-        let current = session.id == app.chat.session_id;
-        let swipe_id = session.id.clone();
-        let mut line = row()
-            .key(format!("session-{}", session.id))
-            .w_full()
-            .min_h(56.0)
-            .gap(6.0)
-            .center_y()
-            .fill(if current { pal.accent_soft } else { pal.card })
-            .child(
-                col()
-                    .key(format!("open-{}", session.id))
-                    .role("button")
-                    .label(session.title.clone())
-                    .focusable(true)
-                    .grow(1.0)
-                    .min_w(0.0)
-                    .px(14.0)
-                    .py(10.0)
-                    .gap(3.0)
-                    .on_press(move |app: &mut App, tx: &mut Tx| app.open_session(&open_id, tx))
-                    .child(
-                        label(
-                            session.title.clone(),
-                            14.0,
-                            if current { pal.accent } else { pal.text },
-                        )
-                        .w_full()
-                        .truncate(),
-                    )
-                    .child(label(detail, 11.5, pal.muted).w_full().truncate()),
-            );
-        if !super::MOBILE {
-            let id = delete_id.clone();
-            line = line.child(
-                icon_button(
-                    pal,
-                    format!("drop-{}", session.id),
-                    &icons::TRASH,
-                    "Delete chat",
-                )
-                .on_press(move |app: &mut App, tx: &mut Tx| delete_chat(app, &id, tx)),
-            );
-        }
-        let swipe = SwipeRow::new(
-            format!("swipe-{swipe_id}"),
-            swipe_id,
-            &app.history_swipe,
-            line,
-        )
-        .trailing(
-            SwipeAction::new("delete", "Delete")
-                .icon(&icons::TRASH)
-                .danger()
-                .on_trigger_tx(move |app: &mut App, tx: &mut Tx| delete_chat(app, &delete_id, tx)),
-        )
-        .bind(|app: &mut App| &mut app.history_swipe)
-        .surface_fill(pal.card)
-        .build(kit);
-        list = list.child(
-            col()
-                .w_full()
-                .shrink()
-                .radius(16.0)
-                .clip_rounded(16.0)
-                .child(swipe),
-        );
-    }
-    if shown == 0 {
-        list = list.child(label("No chat matches.", 13.0, pal.muted).px(6.0).py(14.0));
-    } else if super::MOBILE {
-        list = list.child(
-            label("Swipe a chat left to delete it.", 11.5, pal.muted)
-                .px(6.0)
-                .pt(6.0),
-        );
-    }
-    list
-}
-
-pub fn delete_chat(app: &mut App, id: &str, tx: &mut Tx) {
-    app.chat.delete_session(id, &app.state);
-    app.say("Chat deleted", tx);
-}
-
-pub fn session_menu(app: &App, kit: &Kit, shell: El, layer: &mut Vec<El>) -> El {
-    let target = app.chat_menu.clone();
-    let point = target
-        .as_ref()
-        .map(|(_, x, y)| rune::PointerPress { x: *x, y: *y });
-    let mut menu =
-        context_menu("session-menu", shell, point).on_close(|app: &mut App| app.chat_menu = None);
-    if let Some((id, _, _)) = target {
-        let (open, export) = (id.clone(), id.clone());
-        menu = menu
-            .item(MenuItem::new("Open").icon(&icons::CHAT).on_select_tx(
-                move |app: &mut App, tx: &mut Tx| {
-                    app.chat_menu = None;
-                    app.open_session(&open, tx);
-                },
-            ))
-            .item(
-                MenuItem::new("Export as Markdown")
-                    .icon(&icons::SHARE)
-                    .on_select_tx(move |app: &mut App, tx: &mut Tx| {
-                        app.chat_menu = None;
-                        app.export_chat(&export, tx);
-                    }),
-            )
-            .item(
-                MenuItem::new("Delete chat")
-                    .icon(&icons::TRASH)
-                    .danger(true)
-                    .on_select_tx(move |app: &mut App, tx: &mut Tx| {
-                        app.chat_menu = None;
-                        delete_chat(app, &id, tx);
-                    }),
-            );
-    }
-    menu.build(kit, layer).w_full().h_full()
-}
-
 pub fn message_menu(app: &App, kit: &Kit, shell: El, layer: &mut Vec<El>) -> El {
     let target = app.menu.and_then(|(id, x, y)| {
         app.chat
@@ -1395,17 +1320,13 @@ pub fn message_menu(app: &App, kit: &Kit, shell: El, layer: &mut Vec<El>) -> El 
             },
         ));
         if message.user {
-            let body = message.body.clone();
-            menu = menu.item(
-                MenuItem::new("Edit and resend")
-                    .icon(&icons::EDIT)
-                    .on_select_tx(move |app: &mut App, tx: &mut Tx| {
-                        app.menu = None;
-                        app.composer = rune::TextEdit::new(body.clone());
-                        app.composer.set_caret(app.composer.text.len());
-                        tx.focus("composer", false);
-                    }),
-            );
+            let id = message.id;
+            menu = menu.item(MenuItem::new("Edit").icon(&icons::EDIT).on_select_tx(
+                move |app: &mut App, tx: &mut Tx| {
+                    app.menu = None;
+                    app.edit_message(id, tx);
+                },
+            ));
         }
     }
     menu.build(kit, layer).w_full().h_full()
@@ -1469,16 +1390,22 @@ pub fn switcher(app: &App, pal: &Pal) -> El {
         }
         list = list.child(line);
     }
-    list.child(
+    let several = downloaded(app).len() > 1;
+    let compare = button(pal, "switcher-compare", "Compare two", Kind::Secondary)
+        .grow(1.0)
+        .h(44.0)
+        .radius(22.0)
+        .on_press(|app: &mut App, tx: &mut Tx| app.open_compare(tx));
+    list.child(row().w_full().gap(8.0).children(several.then_some(compare)).child(
         button(pal, "switcher-browse", "Browse models", Kind::Secondary)
-            .w_full()
+            .grow(1.0)
             .h(44.0)
             .radius(22.0)
             .on_press(|app: &mut App, tx: &mut Tx| {
                 app.sheet = None::<Sheet>;
                 app.go(Tab::Models, tx);
             }),
-    )
+    ))
 }
 
 fn full_text(message: &crate::chat::Message) -> String {

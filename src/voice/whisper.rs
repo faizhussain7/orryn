@@ -94,6 +94,7 @@ fn echo(tokens: &[c_int]) -> Option<usize> {
 impl Whisper {
     pub fn load(path: &Path, threads: i32) -> Option<Self> {
         let path = CString::new(path.to_str()?).ok()?;
+        crate::llm::graphics::prepare();
         let ear = NonNull::new(unsafe { orryn_ear_open(path.as_ptr(), cfg!(target_os = "macos")) })?;
         let at = ear.as_ptr();
         let tokens = unsafe {

@@ -7,6 +7,8 @@ use llama_cpp_2::model::LlamaModel;
 use llama_cpp_2::model::params::LlamaModelParams;
 use llama_cpp_sys_2::{GGML_LOG_LEVEL_ERROR, ggml_log_level, llama_log_set};
 
+use super::graphics::Place;
+
 const MAX_LINES: usize = 40;
 const MAX_DETAIL: usize = 200;
 const REASON: &str = "error loading model: ";
@@ -26,7 +28,7 @@ unsafe extern "C" fn keep_error(level: ggml_log_level, text: *const c_char, _: *
     }
 }
 
-pub fn open(backend: &LlamaBackend, path: &Path) -> Result<LlamaModel, String> {
+pub fn open(backend: &LlamaBackend, path: &Path, place: Place) -> Result<LlamaModel, String> {
     if path.file_name().is_some_and(|name| {
         name.to_string_lossy()
             .to_ascii_lowercase()
@@ -54,14 +56,14 @@ pub fn open(backend: &LlamaBackend, path: &Path) -> Result<LlamaModel, String> {
             }
         })
     };
-    let lines = match attempt(LlamaModelParams::default()) {
+    let lines = match attempt(place.params()) {
         Ok(model) => return Ok(model),
         Err(lines) => lines,
     };
     if !lines.iter().any(|line| line.contains("mmap failed")) {
         return Err(explain(&lines, size));
     }
-    attempt(LlamaModelParams::default().with_use_mmap(false)).map_err(|lines| explain(&lines, size))
+    attempt(place.params().with_use_mmap(false)).map_err(|lines| explain(&lines, size))
 }
 
 fn explain(lines: &[String], size: u64) -> String {

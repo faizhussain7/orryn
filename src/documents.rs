@@ -1,6 +1,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use parking_lot::Mutex;
 use roxmltree::{Document as Xml, Node};
@@ -15,6 +16,7 @@ const ATTACHED_CHARS: usize = 1_000_000;
 const ARCHIVE_FILES: usize = 400;
 const ENTRY_BYTES: u64 = 2 * 1024 * 1024;
 const PASSAGE: usize = 700;
+const RANK_EASE: f32 = 60.0;
 const SHARE: usize = if cfg!(target_os = "android") {
     8_000
 } else {
@@ -34,7 +36,12 @@ const COMMON: &[&str] = &[
 
 static INCOMING: Mutex<()> = Mutex::new(());
 
-pub fn receive(name: &str, from: impl Read) -> Result<String, String> {
+pub enum Attached {
+    Text(String),
+    Photo(Arc<[u8]>),
+}
+
+pub fn receive(name: &str, from: impl Read) -> Result<Attached, String> {
     let _one = INCOMING.lock();
     let dir = crate::paths::data_dir().join("incoming");
     let _ = std::fs::remove_dir_all(&dir);
@@ -52,20 +59,27 @@ fn copy(dir: &Path, name: &str, from: impl Read) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-pub fn attached(path: &Path) -> Result<String, String> {
+pub fn attached(path: &Path) -> Result<Attached, String> {
     let meta = std::fs::metadata(path).map_err(|e| format!("Could not read that file: {e}"))?;
     if !meta.is_file() {
         return Err("Attach a file, not a folder".into());
     }
+    if crate::photo::is_photo_file(path) {
+        if meta.len() > FILE_BYTES {
+            return Err("Photos up to 60 MB can be attached".into());
+        }
+        let bytes = std::fs::read(path).map_err(|e| format!("Could not read that file: {e}"))?;
+        return crate::photo::prepare(&bytes).map(Attached::Photo);
+    }
     if let Some(found) = text(path, ATTACHED_CHARS) {
-        return found.map(|(body, _)| body);
+        return found.map(|(body, _)| Attached::Text(body));
     }
     let kind = path
         .extension()
         .map(|kind| kind.to_string_lossy().to_lowercase())
         .unwrap_or_default();
     if PICTURES.contains(&kind.as_str()) {
-        return Err("Orryn can't read pictures yet. Attach a document or text file".into());
+        return Err("Orryn can't open this kind of picture. Save it as JPEG or PNG and attach that".into());
     }
     if SOUNDS.contains(&kind.as_str()) {
         return Err(
@@ -85,7 +99,7 @@ pub fn attached(path: &Path) -> Result<String, String> {
     if body.is_empty() {
         return Err("That file is empty".into());
     }
-    Ok(body)
+    Ok(Attached::Text(body))
 }
 
 fn decode(bytes: &[u8]) -> Option<String> {
@@ -108,11 +122,21 @@ fn decode(bytes: &[u8]) -> Option<String> {
     (!bytes.contains(&0)).then(|| String::from_utf8_lossy(bytes).into_owned())
 }
 
+#[cfg(test)]
 pub fn relevant(text: &str, question: &str) -> (String, bool) {
+    relevant_by(text, question, |_| None)
+}
+
+pub fn relevant_by(
+    text: &str,
+    question: &str,
+    closeness: impl FnOnce(&[String]) -> Option<Vec<f32>>,
+) -> (String, bool) {
     if text.chars().count() <= SHARE {
         return (text.to_string(), false);
     }
     let passages = passages(text);
+    let close = closeness(&passages);
     let room = SHARE / PASSAGE;
     let question = question.to_lowercase();
     let words: HashSet<&str> = question
@@ -134,8 +158,7 @@ pub fn relevant(text: &str, question: &str) -> (String, bool) {
             }
         }
     }
-    let mut ranked: Vec<usize> = (0..passages.len()).filter(|&at| scores[at] > 0.0).collect();
-    ranked.sort_by(|&a, &b| scores[b].total_cmp(&scores[a]));
+    let ranked = merged(&[&scores, close.as_deref().unwrap_or_default()]);
     let mut chosen = BTreeSet::from([0]);
     chosen.extend(ranked.into_iter().take(room * 2 / 3));
     let left = room.saturating_sub(chosen.len()).max(1);
@@ -152,6 +175,20 @@ pub fn relevant(text: &str, question: &str) -> (String, bool) {
     (picked, true)
 }
 
+fn merged(lists: &[&[f32]]) -> Vec<usize> {
+    let mut points: HashMap<usize, f32> = HashMap::new();
+    for scores in lists {
+        let mut order: Vec<usize> = (0..scores.len()).filter(|&at| scores[at] > 0.0).collect();
+        order.sort_by(|&a, &b| scores[b].total_cmp(&scores[a]));
+        for (place, at) in order.into_iter().enumerate() {
+            *points.entry(at).or_default() += 1.0 / (RANK_EASE + place as f32);
+        }
+    }
+    let mut best: Vec<usize> = points.keys().copied().collect();
+    best.sort_by(|a, b| points[b].total_cmp(&points[a]).then(a.cmp(b)));
+    best
+}
+
 fn headings(passage: &str) -> String {
     passage
         .lines()
@@ -163,7 +200,7 @@ fn headings(passage: &str) -> String {
         .join(" ")
 }
 
-fn passages(text: &str) -> Vec<String> {
+pub fn passages(text: &str) -> Vec<String> {
     let mut found = Vec::new();
     let mut current = String::new();
     let mut length = 0;

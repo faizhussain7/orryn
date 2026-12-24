@@ -70,6 +70,8 @@ jobs:
     name: Windows app
     if: inputs.platform == 'all' || inputs.platform == 'no-macos' || inputs.platform == 'windows'
     runs-on: windows-latest
+    env:
+      CMAKE_GENERATOR: Ninja
     steps:
       - uses: actions/checkout@v7
       - uses: Swatinem/rust-cache@v2
@@ -78,6 +80,19 @@ jobs:
         run: |
           rm -rf target/sherpa-onnx-prebuilt
           cargo clean -p sherpa-onnx-sys --release
+      - name: Install the Vulkan kit
+        shell: pwsh
+        env:
+          VERSION: 1.4.357.0
+          SHA256: 81f474711e9042f4cd22b31b2f7a8870db2e428b21586fb43dd80150be97310d
+        run: |
+          $setup = "$env:RUNNER_TEMP\vulkan.exe"
+          curl.exe --fail --location --silent --show-error --retry 3 --output $setup "https://sdk.lunarg.com/sdk/download/$env:VERSION/windows/vulkansdk-windows-X64-$env:VERSION.exe"
+          if ((Get-FileHash $setup -Algorithm SHA256).Hash -ne $env:SHA256) { throw 'The Vulkan kit is not the expected file' }
+          Start-Process $setup -ArgumentList '--accept-licenses', '--default-answer', '--confirm-command', 'install' -Wait
+          $kit = "C:\VulkanSDK\$env:VERSION"
+          if (-not (Test-Path "$kit\Bin\glslc.exe")) { throw 'The Vulkan kit did not install' }
+          Add-Content $env:GITHUB_ENV "VULKAN_SDK=$kit"
       - run: cargo build --release --locked
       - run: cargo build --release --locked --manifest-path browser/Cargo.toml --target-dir target
       - uses: actions/upload-artifact@v7

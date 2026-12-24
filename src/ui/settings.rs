@@ -1,8 +1,9 @@
 mod about;
 mod activity;
+mod backup;
 mod pages;
 mod routines;
-mod rows;
+pub(super) mod rows;
 
 use std::sync::atomic::Ordering;
 
@@ -14,6 +15,7 @@ use super::{App, COLUMN, Layout, MOBILE, Tab, icons, logo, motion};
 use crate::device::human_bytes;
 use crate::update::supported;
 use crate::voice::Setup;
+pub use backup::Safe;
 pub use routines::Draft;
 use rows::card;
 
@@ -31,6 +33,7 @@ pub enum Page {
     General,
     Alerts,
     Permissions,
+    Backup,
     Storage,
     Updates,
     Help,
@@ -40,7 +43,7 @@ pub enum Page {
 
 const GROUPS: [&[Page]; 3] = [
     &[Page::Assistant, Page::Voice, Page::Routines, Page::Activity, Page::Replies, Page::Web],
-    &[Page::General, Page::Alerts, Page::Permissions, Page::Storage, Page::Updates],
+    &[Page::General, Page::Alerts, Page::Permissions, Page::Backup, Page::Storage, Page::Updates],
     &[Page::Help, Page::Support],
 ];
 
@@ -56,6 +59,7 @@ impl Page {
             Page::General => "General",
             Page::Alerts => "Notifications",
             Page::Permissions => "Permissions",
+            Page::Backup => "Backup",
             Page::Storage => "Storage and downloads",
             Page::Updates => "Updates",
             Page::Help => "Help",
@@ -75,6 +79,7 @@ impl Page {
             Page::General => &icons::SETTINGS,
             Page::Alerts => &icons::BELL,
             Page::Permissions => &icons::SHIELD,
+            Page::Backup => &icons::LOCK,
             Page::Storage => &icons::DISK,
             Page::Updates => &icons::RETRY,
             Page::Help => &icons::HELP,
@@ -127,6 +132,7 @@ impl Page {
 
 const FIND: &[(&str, Page, &str)] = &[
     ("Memory", Page::Assistant, "vault facts remember"),
+    ("Search by meaning", Page::Assistant, "find chats files similar semantic history"),
     ("Device tools", Page::Assistant, "apps files phone computer"),
     ("When Orryn acts", Page::Assistant, "ask first auto run edits full approve"),
     ("Thinking", Page::Assistant, "reasoning time limit"),
@@ -148,11 +154,17 @@ const FIND: &[(&str, Page, &str)] = &[
     ("Web search", Page::Web, "internet online browse"),
     ("Keep browser sign-ins", Page::Web, "login cookies"),
     ("Theme", Page::General, "dark light system colour color appearance"),
+    ("Text size", Page::General, "font bigger larger smaller zoom scale"),
+    ("Heat and battery", Page::General, "hot warm slow power saver performance care"),
+    #[cfg(target_os = "windows")]
+    ("Graphics card", Page::General, "gpu nvidia amd radeon geforce arc vulkan faster speed"),
     ("Haptics", Page::General, "vibration touch"),
     ("Open at login", Page::General, "start startup"),
     ("Keyboard shortcuts", Page::General, "keys"),
     ("Model notifications", Page::Alerts, "alerts test sound"),
     ("Permissions", Page::Permissions, "allow access contacts calendar files location"),
+    ("Save a backup", Page::Backup, "export password encrypted copy move new phone computer"),
+    ("Bring back a backup", Page::Backup, "restore import transfer"),
     ("Models on disk", Page::Storage, "space size free folder"),
     ("Incomplete downloads", Page::Storage, "clean up partial"),
     ("Download speed", Page::Storage, "connections limit queue resume"),

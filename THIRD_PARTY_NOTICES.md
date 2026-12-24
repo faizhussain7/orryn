@@ -18,6 +18,10 @@ under its own license.
 | sherpa-onnx (voice, wake word and language pack engine) | Apache-2.0 | <https://github.com/k2-fsa/sherpa-onnx> |
 | qrcodegen (the payment codes in Settings) | MIT | <https://github.com/nayuki/QR-Code-generator> |
 | ONNX Runtime | MIT | <https://github.com/microsoft/onnxruntime> |
+| stb_image and miniaudio (reading pictures for models that can see, inside llama.cpp) | MIT or public domain | <https://github.com/nothings/stb>, <https://github.com/mackron/miniaudio> |
+| Vulkan and SPIR-V headers (graphics card support on Windows) | Apache-2.0 OR MIT | <https://github.com/KhronosGroup/Vulkan-Headers>, <https://github.com/KhronosGroup/SPIRV-Headers> |
+| argon2 and chacha20poly1305 (encryption and backups) | MIT OR Apache-2.0 | <https://github.com/RustCrypto> |
+| image (preparing photos) | MIT OR Apache-2.0 | <https://github.com/image-rs/image> |
 | Gradle Wrapper | Apache-2.0 | <https://gradle.org> |
 
 Rune's own notices, including cursor images and other bundled assets, are in
@@ -33,6 +37,12 @@ Supertonic 3 for the voice, Silero VAD, a Zipformer wake word model and the
 optional language pack, Meta Omnilingual ASR, come from the
 [sherpa-onnx releases](https://github.com/k2-fsa/sherpa-onnx/releases). Each has
 its own license.
+
+The optional helper for search by meaning is IBM's Granite Embedding 97M
+Multilingual R2 (Apache-2.0), in the
+[GGUF version by mykor](https://huggingface.co/mykor/granite-embedding-97m-multilingual-r2-GGUF).
+It is downloaded only when you ask for it. The helper file for photos comes from
+the same place as the model it belongs to and has that model's license.
 
 Models are not part of Orryn. Each model you download from Hugging Face has its
 own license and usage terms; check them before use.

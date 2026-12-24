@@ -108,7 +108,7 @@ impl InferenceEngine for Scripted {
             users: messages
                 .iter()
                 .filter_map(|message| match message {
-                    ChatMsg::User(text) => Some(text.clone()),
+                    ChatMsg::User { text, .. } => Some(text.clone()),
                     _ => None,
                 })
                 .collect(),

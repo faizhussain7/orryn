@@ -2,7 +2,25 @@
 mod cores;
 mod echo;
 #[cfg(feature = "llm")]
+mod eyes;
+#[cfg(feature = "llm")]
 mod grammar;
+#[cfg(feature = "llm")]
+pub mod graphics;
+#[cfg(not(feature = "llm"))]
+pub mod graphics {
+    pub fn allow(_: bool) {}
+    pub fn settled() {}
+    pub fn stopped_working() -> bool {
+        false
+    }
+    pub fn needs_restart() -> bool {
+        false
+    }
+    pub fn card() -> Option<String> {
+        None
+    }
+}
 #[cfg(test)]
 pub mod scripted;
 
@@ -14,16 +32,35 @@ pub mod loops;
 #[cfg(feature = "llm")]
 mod opening;
 #[cfg(feature = "llm")]
+pub mod sense;
+#[cfg(not(feature = "llm"))]
+pub mod sense {
+    pub struct Sense;
+
+    impl Sense {
+        pub fn read(&mut self, _: &[String]) -> Result<Vec<Vec<f32>>, String> {
+            Err("This build has no engine".into())
+        }
+    }
+
+    pub fn with<R>(_: &std::path::Path, _: impl FnOnce(&mut Sense) -> R) -> Result<R, String> {
+        Err("This build has no engine".into())
+    }
+}
+#[cfg(feature = "llm")]
 mod template;
 #[cfg(feature = "llm")]
 mod thoughts;
 mod warm;
 
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use serde_json::Value;
 
-use crate::models::{ModelStatus, local_path};
+#[cfg(feature = "llm")]
+use crate::models::local_path;
+use crate::models::{ModelInfo, ModelStatus};
 use crate::state::SharedState;
 
 pub use echo::EchoEngine;
@@ -36,8 +73,17 @@ pub struct ToolCallRecord {
 }
 
 #[derive(Debug, Clone)]
+pub struct Photo {
+    pub id: String,
+    pub bytes: Arc<[u8]>,
+}
+
+#[derive(Debug, Clone)]
 pub enum ChatMsg {
-    User(String),
+    User {
+        text: String,
+        photos: Vec<Photo>,
+    },
     Assistant {
         thought: String,
         content: String,
@@ -48,6 +94,19 @@ pub enum ChatMsg {
         name: String,
         content: String,
     },
+}
+
+impl ChatMsg {
+    pub fn user(text: impl Into<String>) -> Self {
+        Self::User { text: text.into(), photos: Vec::new() }
+    }
+
+    pub fn photos(&self) -> &[Photo] {
+        match self {
+            Self::User { photos, .. } => photos,
+            _ => &[],
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -122,6 +181,13 @@ pub trait InferenceEngine: Send + Sync {
     ) -> Result<GenerationStats, String>;
 }
 
+pub fn working() -> bool {
+    #[cfg(feature = "llm")]
+    return llama::working();
+    #[cfg(not(feature = "llm"))]
+    false
+}
+
 pub fn unload_cached_model(path: Option<&std::path::Path>) {
     #[cfg(feature = "llm")]
     {
@@ -133,34 +199,38 @@ pub fn unload_cached_model(path: Option<&std::path::Path>) {
     }
 }
 
+#[derive(Clone, Copy, Default)]
+#[cfg_attr(not(feature = "llm"), allow(dead_code))]
+pub struct Wish {
+    think: Option<usize>,
+    page: bool,
+    steady: bool,
+    settled: bool,
+    gentle: bool,
+}
+
 pub fn build_engine(
     state: &SharedState,
     think: Option<usize>,
     page: bool,
 ) -> Box<dyn InferenceEngine> {
-    engine(state, think, page, false)
+    engine(state, Wish { think, page, ..Wish::default() })
 }
 
 pub fn build_step_engine(state: &SharedState, think: Option<usize>) -> Box<dyn InferenceEngine> {
-    engine(state, think, false, true)
+    engine(state, Wish { think, steady: true, ..Wish::default() })
 }
 
 pub fn build_quiet_engine(state: &SharedState) -> Box<dyn InferenceEngine> {
-    engine(state, None, false, false)
+    engine(state, Wish::default())
 }
 
-fn engine(
-    state: &SharedState,
-    think: Option<usize>,
-    page: bool,
-    steady: bool,
-) -> Box<dyn InferenceEngine> {
+fn engine(state: &SharedState, wish: Wish) -> Box<dyn InferenceEngine> {
     #[cfg(test)]
     if let Some(engine) = scripted::engine(state) {
         return engine;
     }
     let guard = state.read();
-    let settled = guard.settings.thinking == crate::thinking::Thinking::Auto;
     let active = guard.settings.active_model.clone();
     let info = active.as_ref().and_then(|id| guard.find_model(id));
     let ready = active
@@ -188,27 +258,35 @@ fn engine(
     let Some(info) = info else {
         return Box::new(EchoEngine::unavailable(downloading_name));
     };
+    open(state, &info, wish)
+        .unwrap_or_else(|problem| Box::new(EchoEngine::download_only(&info.name, &problem)))
+}
 
-    let path = local_path(&info);
+pub fn open_engine(state: &SharedState, info: &ModelInfo) -> Result<Box<dyn InferenceEngine>, String> {
+    #[cfg(test)]
+    if let Some(engine) = scripted::engine(state) {
+        return Ok(engine);
+    }
+    open(state, info, Wish::default())
+}
 
-    #[cfg(feature = "llm")]
-    {
-        match llama::LlamaEngine::load(&path, &info.name, think, page, steady, settled) {
-            Ok(engine) => return Box::new(engine),
-            Err(err) => {
-                return Box::new(EchoEngine::download_only(&info.name, &err));
-            }
+#[cfg(feature = "llm")]
+fn open(state: &SharedState, info: &ModelInfo, wish: Wish) -> Result<Box<dyn InferenceEngine>, String> {
+    let wish = {
+        let settings = &state.read().settings;
+        Wish {
+            settled: settings.thinking == crate::thinking::Thinking::Auto,
+            gentle: settings.go_easy,
+            ..wish
         }
-    }
+    };
+    llama::LlamaEngine::load(&local_path(info), &info.name, wish, crate::models::sight::here(&info.repo))
+        .map(|engine| Box::new(engine) as Box<dyn InferenceEngine>)
+}
 
-    #[cfg(not(feature = "llm"))]
-    {
-        let _ = (path, think, page, steady, settled);
-        Box::new(EchoEngine::download_only(
-            &info.name,
-            "Model file is on disk, but this build was compiled without the `llm` feature.",
-        ))
-    }
+#[cfg(not(feature = "llm"))]
+fn open(_: &SharedState, _: &ModelInfo, _: Wish) -> Result<Box<dyn InferenceEngine>, String> {
+    Err("Model file is on disk, but this build was compiled without the `llm` feature.".into())
 }
 
 #[cfg(test)]

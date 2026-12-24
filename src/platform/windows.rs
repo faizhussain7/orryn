@@ -92,6 +92,10 @@ pub fn bluetooth() -> Result<String, String> {
     .map_err(|e| e.message().to_string())
 }
 
+pub fn heat() -> u8 {
+    0
+}
+
 pub fn battery() -> Option<Value> {
     let mut power: SYSTEM_POWER_STATUS = unsafe { std::mem::zeroed() };
     if unsafe { GetSystemPowerStatus(&mut power) } == 0 || power.BatteryLifePercent > 100 {

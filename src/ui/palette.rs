@@ -3,7 +3,8 @@ use rune_kit::Kit;
 
 use super::settings::{self, Page};
 use super::theme::{Pal, find, finder, label};
-use super::{App, Sheet, Tab, downloaded};
+use super::{App, Sheet, Tab, downloaded, recall};
+use crate::meaning;
 use crate::models::ModelId;
 
 const SHOWN: usize = 8;
@@ -13,6 +14,7 @@ enum Command {
     NewChat,
     Talk,
     Translate,
+    Compare,
     Go(Tab),
     Setting(Page),
     History,
@@ -27,6 +29,7 @@ enum Command {
 
 struct Entry {
     title: String,
+    note: String,
     group: &'static str,
     command: Command,
 }
@@ -34,6 +37,7 @@ struct Entry {
 fn entries(app: &App) -> Vec<Entry> {
     let entry = |title: &str, group, command| Entry {
         title: title.to_string(),
+        note: String::new(),
         group,
         command,
     };
@@ -42,6 +46,7 @@ fn entries(app: &App) -> Vec<Entry> {
         entry("Talk with Orryn", "Action", Command::Talk),
         entry("Live translation", "Action", Command::Translate),
         entry("Chat history", "Action", Command::History),
+        entry("Compare two models", "Action", Command::Compare),
         entry("Saved pages", "Action", Command::SavedPages),
         entry("Copy this chat as Markdown", "Action", Command::CopyChat),
         entry(
@@ -91,13 +96,17 @@ fn matching(app: &App) -> Vec<Entry> {
     }
     for (title, page) in settings::found(&query) {
         if !found.iter().any(|entry| entry.title == title) {
-            found.push(Entry { title: title.into(), group: "Setting", command: Command::Setting(page) });
+            found.push(Entry { title: title.into(), note: String::new(), group: "Setting", command: Command::Setting(page) });
         }
     }
-    found.extend(said(app, &query));
+    let said = said(app, &query);
+    let close = near(app, typed, &said, &found);
+    found.extend(said);
+    found.extend(close);
     found.truncate(SHOWN - 1);
     found.push(Entry {
         title: format!("Find “{typed}” on Hugging Face"),
+        note: String::new(),
         group: "Models",
         command: Command::FindModel(typed.to_string()),
     });
@@ -110,12 +119,32 @@ fn said(app: &App, query: &str) -> Vec<Entry> {
     state
         .sessions
         .iter()
-        .filter(|chat| !holds(&chat.title) && chat.messages.iter().any(|message| holds(&message.body)))
+        .filter(|chat| !holds(&chat.title))
+        .filter_map(|chat| {
+            let said = chat.messages.iter().flat_map(|message| message.body.lines()).find(|line| holds(line))?;
+            Some((chat, meaning::line(said)))
+        })
         .take(SHOWN)
-        .map(|chat| Entry {
+        .map(|(chat, note)| Entry {
             title: chat.title.clone(),
+            note,
             group: "Said in chat",
             command: Command::OpenChat(chat.id.clone()),
+        })
+        .collect()
+}
+
+fn near(app: &App, typed: &str, said: &[Entry], named: &[Entry]) -> Vec<Entry> {
+    let known = |chat: &str| {
+        said.iter().chain(named).any(|entry| matches!(&entry.command, Command::OpenChat(id) if id == chat))
+    };
+    let close = app.recall.found(typed).into_iter().filter(|one| !known(&one.chat));
+    close
+        .map(|one| Entry {
+            note: meaning::line(&one.text),
+            title: one.title,
+            group: "Close in meaning",
+            command: Command::OpenChat(one.chat),
         })
         .collect()
 }
@@ -127,6 +156,7 @@ fn run(app: &mut App, command: Command, tx: &mut Tx) {
         Command::NewChat => app.new_chat(tx),
         Command::Talk => app.voice_talk(tx),
         Command::Translate => app.sheet = Some(Sheet::Translate),
+        Command::Compare => app.open_compare(tx),
         Command::Go(tab) => app.go(tab, tx),
         Command::Setting(page) => app.open_setting(page, tx),
         Command::History => app.sheet = Some(Sheet::History),
@@ -173,6 +203,8 @@ pub fn view(app: &App, pal: &Pal, kit: &Kit) -> El {
     let field = find(pal, &app.palette, input);
 
     let found = matching(app);
+    let chats = found.iter().any(|entry| matches!(entry.command, Command::OpenChat(_)));
+    let offer = (!chats && app.palette.text.trim().chars().count() > 2).then(|| recall::offer(app, pal)).flatten();
     let mut list = col().w_full().gap(2.0);
     if found.is_empty() {
         list = list.child(label("Nothing matches.", 12.5, pal.muted));
@@ -187,8 +219,9 @@ pub fn view(app: &App, pal: &Pal, kit: &Kit) -> El {
                 .label(entry.title.clone())
                 .focusable(true)
                 .w_full()
-                .h(36.0)
+                .min_h(36.0)
                 .px(10.0)
+                .py(6.0)
                 .gap(10.0)
                 .radius(9.0)
                 .center_y()
@@ -200,13 +233,15 @@ pub fn view(app: &App, pal: &Pal, kit: &Kit) -> El {
                 .hover(pal.raised)
                 .on_press(move |app: &mut App, tx: &mut Tx| run(app, command.clone(), tx))
                 .child(
-                    label(entry.title, 13.0, pal.text)
-                        .truncate()
+                    col()
                         .grow(1.0)
-                        .min_w(0.0),
+                        .min_w(0.0)
+                        .gap(2.0)
+                        .child(label(entry.title, 13.0, pal.text).w_full().truncate())
+                        .children((!entry.note.is_empty()).then(|| label(entry.note, 12.0, pal.muted).w_full().truncate())),
                 )
                 .child(label(entry.group, 11.0, pal.muted).shrink()),
         );
     }
-    col().w_full().gap(10.0).child(field).child(list)
+    col().w_full().gap(10.0).child(field).child(list).children(offer)
 }

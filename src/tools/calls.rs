@@ -736,6 +736,10 @@ fn parse_tool_value(val: &Value, seq: usize) -> Option<Read> {
                 Some(ToolCall::SaveMemory { fact })
             }
         }
+        "search_chats" | "search_history" | "past_chats" => {
+            let about = [arg_str("about"), arg_str("query")].concat();
+            (!about.is_empty()).then_some(ToolCall::SearchChats { about })
+        }
         "list_memories" | "get_memories" | "memories" => Some(ToolCall::ListMemories),
         other
             if FACTS.contains(&other)

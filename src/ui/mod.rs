@@ -1,6 +1,8 @@
 mod browse;
 mod cards;
 mod chat;
+mod chats;
+mod compare;
 mod desktop;
 mod home;
 mod icons;
@@ -10,6 +12,8 @@ mod models;
 mod motion;
 mod pages;
 mod palette;
+mod photos;
+mod recall;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub mod panel;
 mod scenes;
@@ -21,7 +25,7 @@ mod voice;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -35,6 +39,7 @@ use rune_kit::{Sheet as BottomSheet, SheetDesktopPresentation, SheetState, Swipe
 
 use crate::agent::Wake;
 use crate::chat::Chat;
+use crate::documents::Attached;
 use crate::genui::GenUiAction;
 use crate::library::Library;
 use crate::models::{ModelInfo, ModelStatus};
@@ -63,6 +68,7 @@ const COLUMN: f32 = 760.0;
 const TOP_BAR: f32 = 56.0;
 const RAIL_W: f32 = 72.0;
 const SHORT: f32 = 520.0;
+const NARROWEST: f32 = 300.0;
 const DOCK: f32 = 62.0;
 const FONTS: &[&[u8]] = &[
     include_bytes!("../../assets/fonts/Inter-Regular.ttf"),
@@ -71,7 +77,7 @@ const FONTS: &[&[u8]] = &[
     include_bytes!("../../assets/fonts/Marcellus-Regular.ttf"),
 ];
 type Ran = Arc<Mutex<Option<(String, String)>>>;
-type Picked = Arc<Mutex<Option<(String, Result<String, String>)>>>;
+type Picked = Arc<Mutex<Vec<(String, Result<Attached, String>)>>>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
@@ -120,8 +126,11 @@ pub enum Sheet {
     Filters,
     Pages,
     Translate,
+    Chat(String),
+    Folder(String),
     Model(Box<ModelInfo>),
     DeleteModel(Box<ModelInfo>),
+    Rival(usize),
 }
 
 struct Notice {
@@ -134,8 +143,12 @@ pub struct App {
     pub chat: Chat,
     pub library: Library,
     pub hub: crate::models::Hub,
+    pub sight: crate::models::sight::Sight,
+    pub recall: crate::meaning::Recall,
     pub tab: Tab,
     pub composer: TextEdit,
+    pub compare: crate::compare::Compare,
+    pub versus: TextEdit,
     pub search: TextEdit,
     pub memory_input: TextEdit,
     pub palette: TextEdit,
@@ -144,6 +157,11 @@ pub struct App {
     pub chat_menu: Option<(String, f32, f32)>,
     pub history_swipe: SwipeState<String>,
     pub history_search: rune::TextEdit,
+    pub naming: chats::Naming,
+    pub folded: HashSet<String>,
+    pub rewriting: TextEdit,
+    pub editing: Option<u64>,
+    zoom: AtomicU32,
     pub drawer: SheetState,
     pub footer_height: f32,
     pub memory_swipe: SwipeState<String>,
@@ -151,6 +169,7 @@ pub struct App {
     images: OnceLock<ImageCache>,
     math: rune_kit::math::Client,
     pictures: Mutex<HashMap<String, Image>>,
+    awaited: Mutex<Vec<Image>>,
     settled: bool,
     pub suggest: Suggestions,
     pub follow: FollowUps,
@@ -174,6 +193,7 @@ pub struct App {
     pub split: AtomicBool,
     pub coffee: u32,
     pub draft: Option<settings::Draft>,
+    pub safe: settings::Safe,
     #[cfg(target_os = "android")]
     pub standing: crate::platform::assist::Standing,
     #[cfg(target_os = "android")]
@@ -207,8 +227,12 @@ impl App {
             chat,
             library: Library::default(),
             hub: Default::default(),
+            sight: Default::default(),
+            recall: Default::default(),
             tab: Tab::Chat,
             composer: TextEdit::new(""),
+            compare: Default::default(),
+            versus: TextEdit::new(""),
             search: TextEdit::new(""),
             memory_input: TextEdit::new(""),
             palette: TextEdit::new(""),
@@ -217,6 +241,11 @@ impl App {
             chat_menu: None,
             history_swipe: SwipeState::new(),
             history_search: rune::TextEdit::default(),
+            naming: Default::default(),
+            folded: HashSet::new(),
+            rewriting: TextEdit::new(""),
+            editing: None,
+            zoom: AtomicU32::new(100),
             drawer: open_drawer(),
             footer_height: 70.0,
             memory_swipe: SwipeState::new(),
@@ -224,6 +253,7 @@ impl App {
             images: OnceLock::new(),
             math: rune_kit::math::Client::default(),
             pictures: Mutex::default(),
+            awaited: Mutex::default(),
             settled: false,
             suggest: Suggestions::default(),
             follow: FollowUps::default(),
@@ -247,6 +277,7 @@ impl App {
             split: AtomicBool::new(false),
             coffee: crate::support::AMOUNTS[1],
             draft: None,
+            safe: Default::default(),
             #[cfg(target_os = "android")]
             standing: Default::default(),
             #[cfg(target_os = "android")]
@@ -322,6 +353,15 @@ impl App {
         self.tap(tx);
     }
 
+    fn zoom(&self, cx: &mut Cx<App>) {
+        let shown = self.zoom.load(Ordering::Relaxed) as f32 / 100.0;
+        let window = cx.window_size().0 * shown;
+        let wanted = f32::from(self.state.read().settings.size) / 100.0;
+        let zoom = wanted.min((window / NARROWEST).max(1.0));
+        self.zoom.store((zoom * 100.0).round() as u32, Ordering::Relaxed);
+        cx.zoom((zoom * 100.0).round() / 100.0);
+    }
+
     fn sync_bars(&self) {
         let dark = self.dark();
         let wanted = if dark { 1 } else { 2 };
@@ -365,6 +405,7 @@ impl App {
         };
         self.tab = tab;
         self.setting = None;
+        self.close_compare();
         self.setting_search.clear();
         self.unfolded = None;
         self.turned = 0.0;
@@ -427,6 +468,14 @@ impl App {
         supported
     }
 
+    fn graphics_gave_up(&mut self, tx: &mut Tx) {
+        if !std::mem::take(&mut self.state.write().graphics_failed) {
+            return;
+        }
+        self.state.read().save_settings();
+        self.say("Orryn closed while using the graphics card, so the processor answers now. You can change this in Settings", tx);
+    }
+
     pub fn flip(&mut self, change: fn(&mut crate::state::AppSettings), tx: &mut Tx) {
         {
             let mut state = self.state.write();
@@ -462,6 +511,13 @@ impl App {
 
     pub fn attach_files(&mut self, paths: &[PathBuf], tx: &mut Tx) {
         self.dropping = false;
+        let photos: Vec<&PathBuf> = paths.iter().filter(|path| crate::photo::is_photo_file(path)).collect();
+        if !photos.is_empty() {
+            for path in photos.into_iter().take(crate::photo::MOST) {
+                self.attach_file(path, tx);
+            }
+            return;
+        }
         let Some(path) = paths.first() else {
             return;
         };
@@ -475,10 +531,14 @@ impl App {
             self.library.import(path.clone(), wake);
             return;
         }
+        self.attach_file(path, tx);
+    }
+
+    fn attach_file(&mut self, path: &std::path::Path, tx: &mut Tx) {
         let name = path
             .file_name()
             .map_or_else(|| "file".into(), |n| n.to_string_lossy().into_owned());
-        let path = path.clone();
+        let path = path.to_path_buf();
         self.read_attachment(name, tx, move || crate::documents::attached(&path));
     }
 
@@ -486,19 +546,20 @@ impl App {
         &mut self,
         name: String,
         tx: &mut Tx,
-        read: impl FnOnce() -> Result<String, String> + Send + 'static,
+        read: impl FnOnce() -> Result<Attached, String> + Send + 'static,
     ) {
         self.say(format!("Reading {name}…"), tx);
         let (picked, wake) = (self.picked.clone(), self.wake());
         std::thread::spawn(move || {
             let found = read();
-            *picked.lock() = Some((name, found));
+            picked.lock().push((name, found));
             wake();
         });
     }
 
     fn attach_text(&mut self, name: String, text: String, tx: &mut Tx) {
         self.toast = None;
+        crate::meaning::shared().read_ahead(&text);
         self.chat.attachment = Some((name, text));
         self.go(Tab::Chat, tx);
         tx.focus("composer", false);
@@ -507,15 +568,32 @@ impl App {
     pub fn picture(&self, key: &str, bytes: &Arc<[u8]>) -> Option<Image> {
         let cache = self.images.get()?;
         let mut pictures = self.pictures.lock();
-        Some(
-            pictures
-                .entry(key.to_string())
-                .or_insert_with(|| cache.load(bytes.clone()))
-                .clone(),
-        )
+        if let Some(image) = pictures.get(key) {
+            return Some(image.clone());
+        }
+        let image = cache.load(bytes.clone());
+        if !image.is_ready() {
+            self.awaited.lock().push(image.clone());
+        }
+        pictures.insert(key.to_string(), image.clone());
+        Some(image)
+    }
+
+    pub fn pictures_shown(&self) -> bool {
+        self.awaited.lock().is_empty()
+    }
+
+    fn pictures_arrived(&self) -> bool {
+        let mut awaited = self.awaited.lock();
+        let before = awaited.len();
+        awaited.retain(|image| !image.is_ready());
+        awaited.len() < before
     }
 
     pub fn send(&mut self, prompt: String, tx: &mut Tx) {
+        if let Some(why) = self.unseen() {
+            return self.say(why, tx);
+        }
         let routine = crate::routines::called(&self.state.read().settings.routines, &prompt).map(|one| one.ask.clone());
         let prompt = routine.unwrap_or(prompt);
         if !self.state.read().settings.web_search {
@@ -527,6 +605,7 @@ impl App {
         }
         self.suggest.stop();
         self.follow.stop();
+        self.compare.stop();
         let wake = self.wake();
         if self.chat.send(&prompt, &self.state, wake) {
             self.tap(tx);
@@ -535,8 +614,11 @@ impl App {
     }
 
     pub fn send_composer(&mut self, tx: &mut Tx) {
-        if self.chat.pending() || self.composer.text.trim().is_empty() {
+        if self.chat.pending() || self.composer.text.trim().is_empty() && self.chat.photos.is_empty() {
             return;
+        }
+        if let Some(why) = self.unseen() {
+            return self.say(why, tx);
         }
         let prompt = self.composer.text.clone();
         self.composer.clear();
@@ -548,6 +630,7 @@ impl App {
 
     pub fn new_chat(&mut self, tx: &mut Tx) {
         browse::close();
+        self.editing = None;
         self.follow.stop();
         self.voice.reply = None;
         self.chat.new_session(&self.state);
@@ -561,6 +644,7 @@ impl App {
 
     pub fn open_session(&mut self, id: &str, tx: &mut Tx) {
         browse::close();
+        self.editing = None;
         self.follow.stop();
         self.chat.open_session(id, &self.state);
         self.checked.clear();
@@ -834,6 +918,8 @@ impl App {
                 crate::update::watch(true);
             }
             crate::update::ready(self.wake());
+            self.learn_chats();
+            self.graphics_gave_up(tx);
         }
         if !self.frozen && crate::update::wanted() {
             self.update_wanted(tx);
@@ -857,10 +943,12 @@ impl App {
         let mut changed = self.chat.catch_up(&self.state);
         changed |= self.chat.sync(&self.state);
         changed |= self.math.changed();
+        changed |= self.pictures_arrived();
         changed |= self.drive_voice(tx);
         if streaming && !self.chat.pending() {
             tx.haptic(Haptic::Notify(rune::HapticOutcome::Success));
             self.suggest_follow_ups();
+            self.learn_chats();
         }
         changed |= self.follow.changed();
         changed |= self.ring_timers(tx);
@@ -902,12 +990,15 @@ impl App {
             self.hub.want_readme(&repo, &wake);
         }
         changed |= self.hub.changed();
+        changed |= self.watch_sight(tx);
+        changed |= self.watch_recall(tx);
 
         if !self.frozen && self.tab == Tab::Chat && self.chat.messages.is_empty() {
             let wake = self.wake();
             self.suggest.want(&self.chat.session_id, &self.state, wake);
         }
         changed |= self.suggest.changed();
+        changed |= self.compare.changed();
         changed |= self.update.changed();
 
         self.save_frame(tx);
@@ -921,10 +1012,11 @@ impl App {
             }
         }
 
-        let picked = self.picked.lock().take();
-        if let Some((name, text)) = picked {
-            match text {
-                Ok(text) => self.attach_text(name, text, tx),
+        let picked = std::mem::take(&mut *self.picked.lock());
+        for (name, found) in picked {
+            match found {
+                Ok(Attached::Text(text)) => self.attach_text(name, text, tx),
+                Ok(Attached::Photo(bytes)) => self.attach_photo(name, bytes, tx),
                 Err(error) => self.say(error, tx),
             }
             changed = true;
@@ -993,12 +1085,13 @@ impl App {
             }
             Key::Escape => {
                 if self.viewer.take().is_some()
+                    || self.editing.take().is_some()
                     || self.menu.take().is_some()
                     || self.chat_menu.take().is_some()
                     || self.sheet.take().is_some()
                 {
                     true
-                } else if self.tab == Tab::Settings && self.close_setting() {
+                } else if self.close_compare() || self.tab == Tab::Settings && self.close_setting() {
                     true
                 } else if self.tab != Tab::Chat {
                     self.go(Tab::Chat, tx);
@@ -1091,6 +1184,7 @@ fn view(app: &App, cx: &mut Cx<App>) -> El {
         let card = panel::still(app, &pal, &kit);
         return col().w_full().h_full().fill(pal.border).items_center().pt(24.0).child(card);
     }
+    app.zoom(cx);
     let (width, full_height) = cx.window_size();
     let chrome = cx.chrome_insets();
     let bar = chrome.height;
@@ -1144,6 +1238,7 @@ fn view(app: &App, cx: &mut Cx<App>) -> El {
 
     let page = match app.tab {
         Tab::Chat => chat::view(app, &pal, &kit, layout),
+        Tab::Models if app.compare.open => compare::view(app, &pal, &kit, layout),
         Tab::Models => models::view(app, &pal, &kit, layout),
         Tab::Memory => memory::view(app, &pal, &kit, layout),
         Tab::Settings => settings::view(app, &pal, &kit, layout),
@@ -1348,7 +1443,7 @@ fn view(app: &App, cx: &mut Cx<App>) -> El {
 
     let mut layer = Vec::new();
     let shell = chat::message_menu(app, &kit, shell, &mut layer);
-    let shell = chat::session_menu(app, &kit, shell, &mut layer);
+    let shell = chats::session_menu(app, &kit, shell, &mut layer);
     sheets(app, &pal, &kit, cx, layout, &mut layer);
     layer.extend(pages::fullscreen(
         app,
@@ -1380,9 +1475,9 @@ fn view(app: &App, cx: &mut Cx<App>) -> El {
                 .transition(Transition::opacity())
                 .child(strong(
                     if MOBILE {
-                        "Drop a text file to ask about it"
+                        "Drop a photo or document to ask about it"
                     } else {
-                        "Drop a text file to ask about it, or a GGUF model to add it"
+                        "Drop a photo or document to ask about it, or a GGUF model to add it"
                     },
                     16.0,
                     pal.text,
@@ -1520,69 +1615,7 @@ fn sidebar(app: &App, pal: &Pal) -> El {
         nav = nav.child(line);
     }
 
-    let mut recent = col()
-        .key("recent")
-        .w_full()
-        .gap(1.0)
-        .scroll(ScrollSpec::default());
-    for session in app.state.read().sessions.iter() {
-        let on = app.tab == Tab::Chat && app.chat.session_id == session.id;
-        let (open, drop, menu) = (session.id.clone(), session.id.clone(), session.id.clone());
-        recent = recent.child(
-            row()
-                .key(format!("recent-{}", session.id))
-                .hover_group()
-                .w_full()
-                .h(32.0)
-                .pr(2.0)
-                .radius(12.0)
-                .center_y()
-                .shrink()
-                .fill(if on {
-                    pal.raised
-                } else {
-                    rune::Color::TRANSPARENT
-                })
-                .hover(pal.raised)
-                .on_secondary_press(move |app: &mut App, p, _| {
-                    app.chat_menu = Some((menu.clone(), p.x, p.y));
-                })
-                .child(
-                    row()
-                        .key(format!("recent-open-{}", session.id))
-                        .role("button")
-                        .label(session.title.clone())
-                        .focusable(true)
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .h_full()
-                        .pl(14.0)
-                        .center_y()
-                        .on_press(move |app: &mut App, tx: &mut Tx| app.open_session(&open, tx))
-                        .child(
-                            label(
-                                session.title.clone(),
-                                12.5,
-                                if on { pal.text } else { pal.muted },
-                            )
-                            .truncate()
-                            .min_w(0.0),
-                        ),
-                )
-                .child(
-                    theme::icon_button(
-                        pal,
-                        format!("recent-drop-{}", session.id),
-                        &icons::TRASH,
-                        "Delete chat",
-                    )
-                    .size(28.0, 28.0)
-                    .radius(10.0)
-                    .group_opacity(if on { 1.0 } else { 0.0 }, 1.0)
-                    .on_press(move |app: &mut App, tx: &mut Tx| chat::delete_chat(app, &drop, tx)),
-                ),
-        );
-    }
+    let recent = chats::sidebar(app, pal);
 
     let toggle = theme::icon_button(
         pal,
@@ -1674,7 +1707,7 @@ fn sidebar(app: &App, pal: &Pal) -> El {
             .h(28.0)
             .pl(14.0)
             .center_y()
-            .child(display("Recent", 15.0, pal.muted).grow(1.0))
+            .child(display("Chats", 15.0, pal.muted).grow(1.0))
             .child(history.size(28.0, 28.0).radius(10.0)),
     )
     .child(recent.grow(1.0).min_h(0.0).transition(fade()))
@@ -1738,7 +1771,7 @@ fn top_bar(app: &App, pal: &Pal) -> El {
         .gap(4.0)
         .center_y()
         .shrink();
-    if let Some(page) = settings::bar(app, pal) {
+    if let Some(page) = settings::bar(app, pal).or_else(|| compare::bar(app, pal)) {
         return bar.px(4.0).child(page);
     }
     let chat = app.tab == Tab::Chat;
@@ -1852,7 +1885,9 @@ fn sheets(
             SEARCH_ALL.to_string(),
             palette::view(app, pal, kit),
         ),
-        Sheet::History => ("history", "Chats".into(), chat::history(app, pal, kit)),
+        Sheet::History => ("history", "Chats".into(), chats::history(app, pal, kit)),
+        Sheet::Chat(id) => ("chat-options", "Chat options".into(), chats::options(app, pal, kit, id)),
+        Sheet::Folder(name) => ("folder-options", "Folder".into(), chats::folder(app, pal, kit, name)),
         Sheet::Pages => ("pages", "Saved pages".into(), pages::library(app, pal)),
         Sheet::Translate => ("translate", "Live translation".into(), home::translate(app, pal)),
         Sheet::Switcher => (
@@ -1875,6 +1910,7 @@ fn sheets(
             "Delete model?".into(),
             models::confirm_delete(pal, info),
         ),
+        Sheet::Rival(at) => ("rival", "Choose a model".into(), compare::rivals(app, pal, *at)),
     };
     let (window_w, window_h) = cx.window_size();
     let [top, right, bottom, left] = cx.safe_area();

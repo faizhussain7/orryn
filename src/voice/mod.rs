@@ -37,7 +37,7 @@ use listen::{Input, Listener};
 pub use listen::{Mode, SILENCE};
 #[cfg(target_os = "macos")]
 use mac::Sound;
-pub use models::{Files, Setup};
+pub use crate::models::parts::{Files, Setup};
 pub use orders::{Media, Order, Volume};
 pub use powers::{Glance, ends_pair, glance, pair};
 pub use router::{Quick, alike, look_up};
@@ -135,8 +135,8 @@ impl Default for Voice {
         let language = device.first().cloned().unwrap_or_else(|| "en".into());
         let home = Home { now: language.clone(), device, ..Home::default() };
         Self {
-            files: Files::basic(),
-            pack: Files::languages(),
+            files: models::basic(),
+            pack: models::languages(),
             levels: Levels::default(),
             open: false,
             panel: false,

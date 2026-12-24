@@ -1,8 +1,10 @@
 mod catalog;
 mod download;
 mod fit;
-mod gguf;
+pub(crate) mod gguf;
 mod hub;
+pub mod parts;
+pub mod sight;
 
 pub use catalog::{
     CatalogFilter, CatalogPage, CatalogQuery, CatalogSort, ModelCategory, ModelSeries,
@@ -52,6 +54,8 @@ pub struct ModelInfo {
     pub author: String,
     #[serde(default)]
     pub tags_label: String,
+    #[serde(default)]
+    pub sees: bool,
 }
 
 pub fn make_id(repo: &str, filename: &str) -> ModelId {
@@ -280,5 +284,5 @@ pub fn models_disk_usage() -> (u64, u64) {
             }
         }
     }
-    (gguf_bytes, partial_bytes)
+    (gguf_bytes.saturating_add(sight::kept()), partial_bytes)
 }

@@ -40,3 +40,16 @@ fn nothing_in_common_still_gives_a_spread_of_the_file() {
     assert!(partial && !picked.is_empty());
     assert!(picked.contains("Paragraph 0 "));
 }
+
+#[test]
+fn a_part_that_is_close_in_meaning_is_read_even_when_no_word_matches() {
+    let filler = "Rows of ordinary notes about the garden and the weather, written down each day.\n".repeat(900);
+    let half = filler.len() / 2;
+    let start = filler[..half].rfind('\n').unwrap() + 1;
+    let text = format!("{}The holiday flat costs 900 a week.\n{}", &filler[..start], &filler[start..]);
+    let close = |passages: &[String]| {
+        Some(passages.iter().map(|one| if one.contains("holiday flat") { 0.9 } else { 0.1 }).collect())
+    };
+    let (picked, partial) = crate::documents::relevant_by(&text, "accommodation price", close);
+    assert!(partial && picked.contains("holiday flat costs 900"));
+}

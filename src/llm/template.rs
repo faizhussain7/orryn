@@ -14,6 +14,7 @@ pub struct Template {
     jinja: Option<ChatTemplate>,
     bos: String,
     eos: String,
+    typed: bool,
     pub profile: Profile,
 }
 
@@ -77,10 +78,19 @@ impl Template {
             jinja: source.and_then(|source| ChatTemplate::from_str(source).ok()),
             bos,
             eos,
+            typed: false,
             profile: Profile::default(),
         };
+        if !template.hears() {
+            template.typed = true;
+            template.typed = template.hears();
+        }
         template.profile = template.learn();
         template
+    }
+
+    fn hears(&self) -> bool {
+        self.fill(&[ChatMsg::user(SAID)], &[], "", false, true).is_some_and(|text| text.contains(SAID))
     }
 
     pub fn starts_with_bos(&self, prompt: &str) -> bool {
@@ -119,6 +129,13 @@ impl Template {
             filled.push(Message::system(system.to_string()));
         }
         filled.extend(messages.iter().map(message));
+        if self.typed {
+            for message in &mut filled {
+                if let Some(Content::Text(text)) = &message.content {
+                    message.content = Some(Content::Parts(vec![json!({ "type": "text", "text": text })]));
+                }
+            }
+        }
         let mut extra = Map::new();
         extra.insert("enable_thinking".into(), think.into());
         for (key, token) in [("bos_token", &self.bos), ("eos_token", &self.eos)] {
@@ -140,7 +157,7 @@ impl Template {
     }
 
     fn learn(&self) -> Profile {
-        let ask = || ChatMsg::User("Hi".into());
+        let ask = || ChatMsg::user("Hi");
         let tools = [json!({
             "type": "function",
             "function": {
@@ -210,7 +227,7 @@ impl Template {
 fn message(message: &ChatMsg) -> Message {
     let mut extra = Map::new();
     match message {
-        ChatMsg::User(text) => Message::user(text.clone()),
+        ChatMsg::User { text, photos } => Message::user(super::eyes::placed(text, photos)),
         ChatMsg::Assistant {
             thought,
             content,
@@ -400,8 +417,19 @@ mod tests {
     }
 
     #[test]
+    fn a_template_that_wants_typed_parts_still_hears_every_word() {
+        const TYPED: &str = "{% for m in messages %}{{ m.role }}: {% for part in m.content %}{% if part.type == 'text' %}{{ part.text }}{% endif %}{% endfor %}<end>\n{% endfor %}{% if add_generation_prompt %}assistant:{% endif %}";
+        const EITHER: &str = "{% for m in messages %}{% if m.content is string %}[s]{{ m.content }}{% else %}[p]{{ m.content[0].text }}{% endif %}{% endfor %}";
+        let talk = [ChatMsg::user("What time is it?")];
+        let prompt = template(TYPED).render(&talk, &[], "Be brief.", false).unwrap();
+        assert_eq!(prompt, "system: Be brief.<end>\nuser: What time is it?<end>\nassistant:");
+        let prompt = template(EITHER).render(&talk, &[], "Be brief.", false).unwrap();
+        assert_eq!(prompt, "[s]Be brief.[s]What time is it?");
+    }
+
+    #[test]
     fn a_switch_that_moves_the_start_of_the_prompt_is_noticed() {
-        let ask = [ChatMsg::User("What time is it?".into())];
+        let ask = [ChatMsg::user("What time is it?")];
         for source in [CHANNEL, TAGGED, JSON, NAMED, ALWAYS] {
             let template = template(source);
             let on = template.render(&ask, &[], "Be brief.", true).unwrap();
@@ -414,7 +442,7 @@ mod tests {
 
     #[test]
     fn a_reply_without_thinking_starts_past_the_thought() {
-        let ask = [ChatMsg::User("Hi".into())];
+        let ask = [ChatMsg::user("Hi")];
         for source in [CHANNEL, TAGGED, JSON, ALWAYS] {
             let template = template(source);
             let mut prompt = template.render(&ask, &[], "Be brief.", false).unwrap();
