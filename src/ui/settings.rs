@@ -2,7 +2,7 @@ mod about;
 mod activity;
 mod pages;
 mod routines;
-mod rows;
+pub(super) mod rows;
 
 use std::sync::atomic::Ordering;
 
@@ -148,6 +148,7 @@ const FIND: &[(&str, Page, &str)] = &[
     ("Web search", Page::Web, "internet online browse"),
     ("Keep browser sign-ins", Page::Web, "login cookies"),
     ("Theme", Page::General, "dark light system colour color appearance"),
+    ("Text size", Page::General, "font bigger larger smaller zoom scale"),
     ("Haptics", Page::General, "vibration touch"),
     ("Open at login", Page::General, "start startup"),
     ("Keyboard shortcuts", Page::General, "keys"),

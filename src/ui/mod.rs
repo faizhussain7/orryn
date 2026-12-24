@@ -1,6 +1,7 @@
 mod browse;
 mod cards;
 mod chat;
+mod chats;
 mod desktop;
 mod home;
 mod icons;
@@ -21,7 +22,7 @@ mod voice;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -63,6 +64,7 @@ const COLUMN: f32 = 760.0;
 const TOP_BAR: f32 = 56.0;
 const RAIL_W: f32 = 72.0;
 const SHORT: f32 = 520.0;
+const NARROWEST: f32 = 300.0;
 const DOCK: f32 = 62.0;
 const FONTS: &[&[u8]] = &[
     include_bytes!("../../assets/fonts/Inter-Regular.ttf"),
@@ -120,6 +122,8 @@ pub enum Sheet {
     Filters,
     Pages,
     Translate,
+    Chat(String),
+    Folder(String),
     Model(Box<ModelInfo>),
     DeleteModel(Box<ModelInfo>),
 }
@@ -144,6 +148,11 @@ pub struct App {
     pub chat_menu: Option<(String, f32, f32)>,
     pub history_swipe: SwipeState<String>,
     pub history_search: rune::TextEdit,
+    pub naming: chats::Naming,
+    pub folded: HashSet<String>,
+    pub rewriting: TextEdit,
+    pub editing: Option<u64>,
+    zoom: AtomicU32,
     pub drawer: SheetState,
     pub footer_height: f32,
     pub memory_swipe: SwipeState<String>,
@@ -217,6 +226,11 @@ impl App {
             chat_menu: None,
             history_swipe: SwipeState::new(),
             history_search: rune::TextEdit::default(),
+            naming: Default::default(),
+            folded: HashSet::new(),
+            rewriting: TextEdit::new(""),
+            editing: None,
+            zoom: AtomicU32::new(100),
             drawer: open_drawer(),
             footer_height: 70.0,
             memory_swipe: SwipeState::new(),
@@ -320,6 +334,15 @@ impl App {
         }
         tx.set_color_scheme(self.scheme());
         self.tap(tx);
+    }
+
+    fn zoom(&self, cx: &mut Cx<App>) {
+        let shown = self.zoom.load(Ordering::Relaxed) as f32 / 100.0;
+        let window = cx.window_size().0 * shown;
+        let wanted = f32::from(self.state.read().settings.size) / 100.0;
+        let zoom = wanted.min((window / NARROWEST).max(1.0));
+        self.zoom.store((zoom * 100.0).round() as u32, Ordering::Relaxed);
+        cx.zoom((zoom * 100.0).round() / 100.0);
     }
 
     fn sync_bars(&self) {
@@ -548,6 +571,7 @@ impl App {
 
     pub fn new_chat(&mut self, tx: &mut Tx) {
         browse::close();
+        self.editing = None;
         self.follow.stop();
         self.voice.reply = None;
         self.chat.new_session(&self.state);
@@ -561,6 +585,7 @@ impl App {
 
     pub fn open_session(&mut self, id: &str, tx: &mut Tx) {
         browse::close();
+        self.editing = None;
         self.follow.stop();
         self.chat.open_session(id, &self.state);
         self.checked.clear();
@@ -993,6 +1018,7 @@ impl App {
             }
             Key::Escape => {
                 if self.viewer.take().is_some()
+                    || self.editing.take().is_some()
                     || self.menu.take().is_some()
                     || self.chat_menu.take().is_some()
                     || self.sheet.take().is_some()
@@ -1091,6 +1117,7 @@ fn view(app: &App, cx: &mut Cx<App>) -> El {
         let card = panel::still(app, &pal, &kit);
         return col().w_full().h_full().fill(pal.border).items_center().pt(24.0).child(card);
     }
+    app.zoom(cx);
     let (width, full_height) = cx.window_size();
     let chrome = cx.chrome_insets();
     let bar = chrome.height;
@@ -1348,7 +1375,7 @@ fn view(app: &App, cx: &mut Cx<App>) -> El {
 
     let mut layer = Vec::new();
     let shell = chat::message_menu(app, &kit, shell, &mut layer);
-    let shell = chat::session_menu(app, &kit, shell, &mut layer);
+    let shell = chats::session_menu(app, &kit, shell, &mut layer);
     sheets(app, &pal, &kit, cx, layout, &mut layer);
     layer.extend(pages::fullscreen(
         app,
@@ -1520,69 +1547,7 @@ fn sidebar(app: &App, pal: &Pal) -> El {
         nav = nav.child(line);
     }
 
-    let mut recent = col()
-        .key("recent")
-        .w_full()
-        .gap(1.0)
-        .scroll(ScrollSpec::default());
-    for session in app.state.read().sessions.iter() {
-        let on = app.tab == Tab::Chat && app.chat.session_id == session.id;
-        let (open, drop, menu) = (session.id.clone(), session.id.clone(), session.id.clone());
-        recent = recent.child(
-            row()
-                .key(format!("recent-{}", session.id))
-                .hover_group()
-                .w_full()
-                .h(32.0)
-                .pr(2.0)
-                .radius(12.0)
-                .center_y()
-                .shrink()
-                .fill(if on {
-                    pal.raised
-                } else {
-                    rune::Color::TRANSPARENT
-                })
-                .hover(pal.raised)
-                .on_secondary_press(move |app: &mut App, p, _| {
-                    app.chat_menu = Some((menu.clone(), p.x, p.y));
-                })
-                .child(
-                    row()
-                        .key(format!("recent-open-{}", session.id))
-                        .role("button")
-                        .label(session.title.clone())
-                        .focusable(true)
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .h_full()
-                        .pl(14.0)
-                        .center_y()
-                        .on_press(move |app: &mut App, tx: &mut Tx| app.open_session(&open, tx))
-                        .child(
-                            label(
-                                session.title.clone(),
-                                12.5,
-                                if on { pal.text } else { pal.muted },
-                            )
-                            .truncate()
-                            .min_w(0.0),
-                        ),
-                )
-                .child(
-                    theme::icon_button(
-                        pal,
-                        format!("recent-drop-{}", session.id),
-                        &icons::TRASH,
-                        "Delete chat",
-                    )
-                    .size(28.0, 28.0)
-                    .radius(10.0)
-                    .group_opacity(if on { 1.0 } else { 0.0 }, 1.0)
-                    .on_press(move |app: &mut App, tx: &mut Tx| chat::delete_chat(app, &drop, tx)),
-                ),
-        );
-    }
+    let recent = chats::sidebar(app, pal);
 
     let toggle = theme::icon_button(
         pal,
@@ -1674,7 +1639,7 @@ fn sidebar(app: &App, pal: &Pal) -> El {
             .h(28.0)
             .pl(14.0)
             .center_y()
-            .child(display("Recent", 15.0, pal.muted).grow(1.0))
+            .child(display("Chats", 15.0, pal.muted).grow(1.0))
             .child(history.size(28.0, 28.0).radius(10.0)),
     )
     .child(recent.grow(1.0).min_h(0.0).transition(fade()))
@@ -1852,7 +1817,9 @@ fn sheets(
             SEARCH_ALL.to_string(),
             palette::view(app, pal, kit),
         ),
-        Sheet::History => ("history", "Chats".into(), chat::history(app, pal, kit)),
+        Sheet::History => ("history", "Chats".into(), chats::history(app, pal, kit)),
+        Sheet::Chat(id) => ("chat-options", "Chat options".into(), chats::options(app, pal, kit, id)),
+        Sheet::Folder(name) => ("folder-options", "Folder".into(), chats::folder(app, pal, kit, name)),
         Sheet::Pages => ("pages", "Saved pages".into(), pages::library(app, pal)),
         Sheet::Translate => ("translate", "Live translation".into(), home::translate(app, pal)),
         Sheet::Switcher => (

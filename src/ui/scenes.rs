@@ -15,6 +15,46 @@ pub const SCENES: &[Scene] = &[
         app.state.write().settings.dark_mode = false;
     }),
     ("home-setup", sample_model),
+    ("home-first", |_| {}),
+    ("home-again", |app| {
+        home(app);
+        shelf(app);
+    }),
+    ("home-again-light", |app| {
+        home(app);
+        shelf(app);
+        app.state.write().settings.dark_mode = false;
+    }),
+    ("home-largest", |app| {
+        home(app);
+        shelf(app);
+        app.state.write().settings.size = 140;
+    }),
+    ("chats", |app| {
+        conversation(app);
+        shelf(app);
+        app.sheet = Some(Sheet::History);
+    }),
+    ("chat-options", |app| {
+        conversation(app);
+        shelf(app);
+        app.open_options("2");
+    }),
+    ("chat-folder", |app| {
+        conversation(app);
+        shelf(app);
+        app.open_folder("Work");
+    }),
+    ("chat-edit", |app| {
+        versions(app);
+        app.editing = Some(1);
+        app.rewriting = rune::TextEdit::new("How is my device doing, and what should I do next week?");
+    }),
+    ("chat-versions", versions),
+    ("chat-largest", |app| {
+        conversation(app);
+        app.state.write().settings.size = 140;
+    }),
     ("home-timer", |app| {
         home(app);
         let length = std::time::Duration::from_secs(600);
@@ -291,6 +331,32 @@ pub const SHOWCASE: &[(&str, &str)] = &[
 fn home(app: &mut App) {
     sample_model(app);
     app.state.write().settings.set_up = true;
+}
+
+fn shelf(app: &mut App) {
+    let now = chrono::Local::now().timestamp();
+    let one = |id: &str, title: &str, days: i64, pinned: bool, folder: Option<&str>| crate::state::ChatSession {
+        id: id.into(),
+        title: title.into(),
+        model_name: Some("SmolLM2".into()),
+        updated_at: now - days * 86_400,
+        pinned,
+        folder: folder.map(Into::into),
+        ..Default::default()
+    };
+    app.state.write().sessions = vec![
+        one("1", "Plan my week around three priorities", 0, true, None),
+        one("2", "Write the release notes for the spring update", 0, false, Some("Work")),
+        one("3", "Compare two insurance offers", 1, false, None),
+        one("4", "Questions for the design review", 3, false, Some("Work")),
+        one("5", "Spanish phrases for the trip", 4, false, Some("Travel")),
+        one("6", "Why is the sky blue?", 20, false, None),
+    ];
+}
+
+fn versions(app: &mut App) {
+    conversation(app);
+    app.chat.edited_sample();
 }
 
 fn routines(app: &mut App) {

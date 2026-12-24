@@ -7,7 +7,7 @@ use rune::{
 };
 
 use super::theme::{Pal, display, label, strong};
-use super::{App, Notice, Sheet, chat, logo};
+use super::{App, Notice, Sheet, chats, logo};
 use crate::update::Phase;
 
 const FRAME_FILE: &str = "window.json";
@@ -205,6 +205,10 @@ impl App {
             self.say("There is no chat to export yet", tx);
             return;
         };
+        if super::MOBILE {
+            tx.copy(text);
+            return self.say("Copied", tx);
+        }
         let options = FileDialogOptions {
             title: "Export chat".into(),
             file_name: Some(format!("{}.md", file_name(&title))),
@@ -249,7 +253,7 @@ impl App {
             return;
         }
         let id = self.chat.session_id.clone();
-        chat::delete_chat(self, &id, tx);
+        chats::delete_chat(self, &id, tx);
     }
 
     pub fn toggle_sidebar(&mut self, tx: &mut Tx) {

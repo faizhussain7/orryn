@@ -563,6 +563,47 @@ fn themes(pal: &Pal, settings: &AppSettings, width: f32) -> El {
     tiles
 }
 
+fn sizes(pal: &Pal, settings: &AppSettings, width: f32) -> El {
+    let side = (width - 14.0 - 4.0 * 4.0) / crate::state::SIZES.len() as f32 - 0.5;
+    let mut line = row().w_full().padding(6.0).gap(4.0);
+    for (size, name) in crate::state::SIZES {
+        let on = settings.size == size;
+        line = line.child(
+            col()
+                .key(format!("size-{size}"))
+                .role("radio")
+                .a11y_selected(on)
+                .label(format!("{name} text"))
+                .focusable(true)
+                .w(side)
+                .h(72.0)
+                .gap(4.0)
+                .center()
+                .radius(15.0)
+                .fill(if on { pal.accent_soft } else { rune::Color::TRANSPARENT })
+                .hover(if on { pal.accent_soft } else { pal.raised })
+                .press_scale(0.97)
+                .on_press(move |app: &mut App, tx: &mut Tx| {
+                    {
+                        let mut state = app.state.write();
+                        state.settings.size = size;
+                        state.save_settings();
+                    }
+                    app.tap(tx);
+                })
+                .child(
+                    row().h(32.0).center().child(display(
+                        "Aa",
+                        20.0 * f32::from(size) / 100.0,
+                        if on { pal.accent } else { pal.text },
+                    )),
+                )
+                .child(label(name, 11.5, if on { pal.accent } else { pal.muted }).truncate()),
+        );
+    }
+    line
+}
+
 fn keys(pal: &Pal, shown: &str) -> El {
     let mut caps = row().gap(4.0).center_y();
     for key in shown.split(' ') {
@@ -582,7 +623,10 @@ fn keys(pal: &Pal, shown: &str) -> El {
 }
 
 fn general(app: &App, pal: &Pal, kit: &Kit, settings: &AppSettings, width: f32) -> Vec<El> {
-    let mut parts = vec![group(pal, "Theme", "", [themes(pal, settings, width)])];
+    let mut parts = vec![
+        group(pal, "Theme", "", [themes(pal, settings, width)]),
+        group(pal, "Text size", "Buttons and pictures grow with the text.", [sizes(pal, settings, width)]),
+    ];
     if MOBILE {
         parts.push(group(
             pal,
@@ -590,7 +634,7 @@ fn general(app: &App, pal: &Pal, kit: &Kit, settings: &AppSettings, width: f32) 
             "",
             [
                 switch(pal, kit, "Haptics", "A small tap you can feel", settings.haptics, |s| s.haptics = !s.haptics),
-                system(pal, "display", "Brightness and text size"),
+                system(pal, "display", "Brightness and display"),
             ],
         ));
         return parts;

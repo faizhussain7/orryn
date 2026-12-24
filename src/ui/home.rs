@@ -1,17 +1,21 @@
 use rune::{El, Tx, col, icon, row};
 
-use super::logo::mark;
+use super::chats::latest;
 use super::motion::arrive;
 use super::settings::Page;
-use super::theme::{Kind, Pal, button, display, icon_button, label, pill, strong};
-use super::{App, Layout, MOBILE, SHORT, Sheet, Tab, icons, voice};
+use super::theme::{self, Pal, button, display, icon_button, label, pill, strong};
+use super::{App, Layout, MOBILE, Sheet, TALK_KEYS, Tab, icons, voice};
 use crate::device::human_bytes;
+use crate::suggest::Kind;
 use crate::timers::{clock, now};
 #[cfg(not(target_os = "android"))]
 use crate::tools::DevicePerm;
 use crate::voice::{LANGUAGES, Setup, name};
 
 const DAY: &str = "What is on my calendar today, and what should I do first?";
+const DESK: f32 = 720.0;
+const TWO_LISTS: f32 = 560.0;
+const ORB_ROOM: f32 = 420.0;
 
 fn greeting(hour: u32) -> &'static str {
     match hour {
@@ -22,55 +26,43 @@ fn greeting(hour: u32) -> &'static str {
     }
 }
 
-fn quick(pal: &Pal, key: &'static str, glyph: &'static rune::Icon, name: &'static str) -> El {
-    col()
+type Act = fn(&mut App, &mut Tx);
+
+type Shortcut = (&'static str, &'static str, &'static rune::Icon, Act);
+
+const TALK: Shortcut = ("home-talk", "Talk", &icons::MIC, |app, tx| app.voice_talk(tx));
+
+const SHORTCUTS: [Shortcut; 4] = [
+    ("home-translate", "Translate", &icons::TRANSLATE, |app, tx| {
+        app.sheet = Some(Sheet::Translate);
+        app.tap(tx);
+    }),
+    ("home-day", "My day", &icons::SUN, |app, tx| app.send(DAY.to_string(), tx)),
+    ("home-routines", "Routines", &icons::ROUTINE, |app, tx| app.open_setting(Page::Routines, tx)),
+    ("home-activity", "Activity", &icons::ACTIVITY, |app, tx| app.open_setting(Page::Activity, tx)),
+];
+
+fn shortcut(pal: &Pal, (key, name, glyph, act): Shortcut) -> El {
+    row()
         .key(key)
         .role("button")
         .label(name)
         .focusable(true)
-        .w(76.0)
+        .h(if MOBILE { 42.0 } else { 36.0 })
+        .px(14.0)
         .gap(8.0)
-        .items_center()
-        .press_scale(0.95)
-        .child(
-            row()
-                .size(48.0, 48.0)
-                .radius(24.0)
-                .center()
-                .fill(pal.card)
-                .border(1.0, pal.border)
-                .hover(pal.raised)
-                .child(icon(glyph, 19.0).color(pal.secondary)),
-        )
-        .child(label(name, 12.0, pal.secondary))
+        .radius(21.0)
+        .center_y()
+        .shrink()
+        .border(1.0, pal.border_strong)
+        .hover(pal.raised)
+        .press_scale(0.96)
+        .on_press(act)
+        .child(icon(glyph, 16.0).color(pal.secondary))
+        .child(label(name, 13.0, pal.text))
 }
 
-fn actions(pal: &Pal) -> El {
-    row()
-        .key("home-actions")
-        .gap(8.0)
-        .justify_center()
-        .transition(arrive())
-        .enter_delay(0.16)
-        .child(quick(pal, "home-translate", &icons::TRANSLATE, "Translate").on_press(|app: &mut App, tx: &mut Tx| {
-            app.sheet = Some(Sheet::Translate);
-            app.tap(tx);
-        }))
-        .child(
-            quick(pal, "home-day", &icons::SUN, "My day")
-                .on_press(|app: &mut App, tx: &mut Tx| app.send(DAY.to_string(), tx)),
-        )
-        .child(
-            quick(pal, "home-routines", &icons::ROUTINE, "Routines")
-                .on_press(|app: &mut App, tx: &mut Tx| app.open_setting(Page::Routines, tx)),
-        )
-        .child(
-            quick(pal, "home-activity", &icons::ACTIVITY, "Activity")
-                .on_press(|app: &mut App, tx: &mut Tx| app.open_setting(Page::Activity, tx)),
-        )
-}
-
-fn talk(app: &App, pal: &Pal, side: f32) -> El {
+fn talk(app: &App, pal: &Pal, side: f32, words: bool) -> El {
     let named = app.state.read().settings.hey_orryn && app.voice.files.now() == Setup::Ready;
     col()
         .key("home-talk")
@@ -84,8 +76,8 @@ fn talk(app: &App, pal: &Pal, side: f32) -> El {
         .enter_delay(0.1)
         .on_press(|app: &mut App, tx: &mut Tx| app.voice_talk(tx))
         .child(voice::resting(app, pal, side))
-        .child(strong("Tap to talk", 15.0, pal.accent))
-        .children(named.then(|| label("or say “Hey Orryn”", 12.5, pal.muted)))
+        .children(words.then(|| strong("Tap to talk", 15.0, pal.accent)))
+        .children((words && named).then(|| label("or say “Hey Orryn”", 12.5, pal.muted)))
 }
 
 fn step(pal: &Pal, at: usize, done: bool, title: &str, hint: String, act: Option<El>) -> El {
@@ -128,11 +120,11 @@ fn setup(app: &App, pal: &Pal, ready: bool, width: f32) -> Option<El> {
     if ready && voiced && helping {
         return None;
     }
-    let model = button(pal, "setup-model", "Choose", Kind::Primary)
+    let model = button(pal, "setup-model", "Choose", theme::Kind::Primary)
         .on_press(|app: &mut App, tx: &mut Tx| app.go(Tab::Models, tx));
     let voice = match &files {
         Setup::Getting(part) => label(format!("{}%", (part * 100.0) as u32), 14.0, pal.accent),
-        _ => button(pal, "setup-voice", "Download", if ready { Kind::Primary } else { Kind::Secondary }).on_press(
+        _ => button(pal, "setup-voice", "Download", if ready { theme::Kind::Primary } else { theme::Kind::Secondary }).on_press(
             |app: &mut App, tx: &mut Tx| {
                 app.voice.get_files(&app.wake());
                 tx.request_poll();
@@ -154,7 +146,7 @@ fn setup(app: &App, pal: &Pal, ready: bool, width: f32) -> Option<El> {
         "Let Orryn work in other apps",
         "It can read a screen you ask about and type what you dictate",
     );
-    let help = button(pal, "setup-help", if MOBILE { "Choose" } else { "Allow" }, Kind::Secondary).on_press(
+    let help = button(pal, "setup-help", if MOBILE { "Choose" } else { "Allow" }, theme::Kind::Secondary).on_press(
         |app: &mut App, tx: &mut Tx| {
             #[cfg(target_os = "android")]
             crate::platform::assist::choose();
@@ -183,7 +175,7 @@ fn setup(app: &App, pal: &Pal, ready: bool, width: f32) -> Option<El> {
                     .center_y()
                     .child(display("Get Orryn ready", 19.0, pal.text).grow(1.0))
                     .child(
-                        button(pal, "setup-later", if ready { "Hide" } else { "Later" }, Kind::Ghost)
+                        button(pal, "setup-later", if ready { "Hide" } else { "Later" }, theme::Kind::Ghost)
                             .on_press(|app: &mut App, tx: &mut Tx| app.flip(|s| s.set_up = true, tx)),
                     ),
             )
@@ -200,55 +192,130 @@ fn setup(app: &App, pal: &Pal, ready: bool, width: f32) -> Option<El> {
     )
 }
 
-fn ideas(app: &App, pal: &Pal, width: f32) -> El {
-    let mut ideas = col().w_full().gap(8.0).items_center();
-    let questions = app.suggest.questions();
-    for (index, question) in questions.iter().take(3).enumerate() {
-        let prompt = question.clone();
+fn glyph(kind: Kind) -> &'static rune::Icon {
+    match kind {
+        Kind::Write => &icons::EDIT,
+        Kind::Plan => &icons::ACTIVITY,
+        Kind::Learn => &icons::THINK,
+        Kind::Make => &icons::TOOL,
+        Kind::Yours => &icons::SPARK,
+    }
+}
+
+fn day() -> usize {
+    use chrono::Datelike;
+    chrono::Local::now().num_days_from_ce() as usize
+}
+
+fn fresh(pal: &Pal) -> El {
+    icon_button(pal, "ideas-new", &icons::RETRY, "New ideas").size(30.0, 30.0).radius(15.0).on_press(
+        |app: &mut App, tx: &mut Tx| {
+            let wake = app.wake();
+            app.suggest.refresh(&app.state, wake);
+            app.tap(tx);
+        },
+    )
+}
+
+fn heading(pal: &Pal, name: &str, act: Option<El>) -> El {
+    row().w_full().h(32.0).pl(12.0).pr(4.0).center_y().child(label(name, 13.0, pal.muted).grow(1.0)).children(act)
+}
+
+fn entry(pal: &Pal, key: String, glyph: &'static rune::Icon, text: String, when: Option<String>) -> El {
+    row()
+        .key(key)
+        .role("button")
+        .label(text.clone())
+        .focusable(true)
+        .w_full()
+        .min_h(40.0)
+        .px(12.0)
+        .py(8.0)
+        .gap(12.0)
+        .radius(14.0)
+        .center_y()
+        .hover(pal.raised)
+        .press_scale(0.985)
+        .child(icon(glyph, 16.0).color(pal.muted).shrink())
+        .child(label(text, 13.5, pal.text).truncate().grow(1.0).min_w(0.0))
+        .children(when.map(|when| label(when, 12.0, pal.muted).shrink()))
+}
+
+fn lists(app: &App, pal: &Pal, width: f32) -> El {
+    let before = latest(app, 4);
+    let beside = width >= TWO_LISTS && !before.is_empty();
+    let side = if beside { (width - 20.0) / 2.0 } else { width };
+    let list = |key: &'static str, delay: f32| {
+        col().key(key).w(side).shrink().gap(2.0).transition(arrive()).enter_delay(delay)
+    };
+    let mut ideas = list("home-ideas", 0.16).child(heading(pal, "Try asking", Some(fresh(pal))));
+    for (at, (kind, text)) in app.suggest.ideas(day()).into_iter().enumerate() {
+        let prompt = text.clone();
         ideas = ideas.child(
-            row()
-                .key(format!("starter-{index}"))
-                .role("button")
-                .label(question.clone())
-                .focusable(true)
-                .max_w(width)
-                .min_h(38.0)
-                .px(16.0)
-                .py(9.0)
-                .radius(19.0)
-                .center_y()
-                .fill(pal.card.alpha(0.75))
-                .border(1.0, pal.border)
-                .hover(pal.raised)
-                .press_scale(0.97)
-                .transition(arrive())
-                .enter_delay(0.22 + 0.05 * index as f32)
-                .on_press(move |app: &mut App, tx: &mut Tx| app.send(prompt.clone(), tx))
-                .child(label(question.clone(), 13.0, pal.text).min_w(0.0).wrap()),
+            entry(pal, format!("idea-{at}"), glyph(kind), text, None)
+                .on_press(move |app: &mut App, tx: &mut Tx| app.send(prompt.clone(), tx)),
         );
     }
-    if !questions.is_empty() && !app.suggest.thinking() {
-        ideas = ideas.child(
-            button(pal, "starter-refresh", "New ideas", Kind::Ghost).on_press(|app: &mut App, tx: &mut Tx| {
-                let wake = app.wake();
-                app.suggest.refresh(&app.state, wake);
-                app.tap(tx);
-            }),
+    let mut recent = list("home-recent", 0.2).child(heading(pal, "Pick up again", None));
+    for (id, title, when) in before {
+        recent = recent.child(
+            entry(pal, format!("again-{id}"), &icons::CHAT, title, Some(when))
+                .on_press(move |app: &mut App, tx: &mut Tx| app.open_session(&id, tx)),
         );
     }
-    if app.suggest.thinking() && questions.len() < 3 {
-        ideas = ideas.child(
-            row()
-                .key("starter-thinking")
-                .h(30.0)
-                .gap(8.0)
-                .center_y()
-                .transition(arrive())
-                .child(mark(pal, "starter-mark", 16.0, !app.frozen))
-                .child(label("Thinking of ideas…", 12.0, pal.muted)),
+    let all = if beside { row().items_start() } else { col() };
+    all.w(width).gap(if beside { 20.0 } else { 14.0 }).child(ideas).children((beside).then_some(recent))
+}
+
+fn cards(app: &App, pal: &Pal) -> El {
+    let one = |key: String, glyph: &'static rune::Icon, text: String, note: Option<String>, tint: rune::Color| {
+        col()
+            .key(key)
+            .role("button")
+            .label(text.clone())
+            .focusable(true)
+            .w(158.0)
+            .h(92.0)
+            .shrink()
+            .padding(13.0)
+            .gap(9.0)
+            .radius(20.0)
+            .fill(pal.card)
+            .border(1.0, pal.border)
+            .press_scale(0.97)
+            .press_fill(pal.raised)
+            .child(
+                row()
+                    .w_full()
+                    .gap(7.0)
+                    .center_y()
+                    .child(icon(glyph, 16.0).color(tint).shrink())
+                    .children(note.map(|note| label(note, 12.0, pal.muted).truncate().min_w(0.0))),
+            )
+            .child(label(text, 13.0, pal.text).w_full().max_lines(2))
+    };
+    let mut line = row()
+        .key("home-cards")
+        .w_full()
+        .gap(10.0)
+        .shrink()
+        .scroll_x()
+        .transition(arrive())
+        .enter_delay(0.16);
+    for (id, title, when) in latest(app, 1) {
+        line = line.child(
+            one("again".into(), &icons::HISTORY, title, Some(format!("Pick up, {when}")), pal.accent)
+                .on_press(move |app: &mut App, tx: &mut Tx| app.open_session(&id, tx)),
         );
     }
-    ideas
+    for (at, (kind, text)) in app.suggest.ideas(day()).into_iter().enumerate() {
+        let prompt = text.clone();
+        line = line.child(
+            one(format!("idea-{at}"), glyph(kind), text, None, pal.secondary)
+                .on_press(move |app: &mut App, tx: &mut Tx| app.send(prompt.clone(), tx)),
+        );
+    }
+    line
 }
 
 fn timers(app: &App, pal: &Pal, width: f32) -> Vec<El> {
@@ -279,50 +346,134 @@ fn timers(app: &App, pal: &Pal, width: f32) -> Vec<El> {
         .collect()
 }
 
+fn promise(ready: bool) -> &'static str {
+    match (ready, MOBILE) {
+        (true, true) => "Everything stays on this phone",
+        (true, false) => "Everything stays on this computer",
+        (false, _) => "Download a model once. After that it works offline",
+    }
+}
+
+fn hello(app: &App, pal: &Pal, ready: bool, size: f32) -> El {
+    col()
+        .key("home-greeting")
+        .gap(6.0)
+        .min_w(0.0)
+        .transition(arrive())
+        .enter_delay(0.04)
+        .child(display(greeting(app.hour()), size, pal.text))
+        .child(label(promise(ready), 13.5, pal.secondary).wrap())
+}
+
+fn browse(pal: &Pal) -> El {
+    button(pal, "get-model", "Browse models", theme::Kind::Primary)
+        .on_press(|app: &mut App, tx: &mut Tx| app.go(Tab::Models, tx))
+}
+
+pub fn desk(app: &App, pal: &Pal, width: f32, composer: El) -> El {
+    let ready = app.state.read().engine_ready;
+    let column = width.min(DESK);
+    let setup = setup(app, pal, ready, column);
+    let keys = row()
+        .key("home-talk")
+        .role("button")
+        .label("Talk with Orryn")
+        .help("Talk with Orryn")
+        .focusable(true)
+        .gap(14.0)
+        .center_y()
+        .shrink()
+        .press_scale(0.97)
+        .on_press(|app: &mut App, tx: &mut Tx| app.voice_talk(tx))
+        .child(
+            col()
+                .items_end()
+                .gap(3.0)
+                .child(strong("Talk", 14.0, pal.accent))
+                .child(label(format!("Hold {TALK_KEYS}"), 12.0, pal.muted)),
+        )
+        .child(voice::resting(app, pal, 76.0));
+    let mut page = col()
+        .w(column)
+        .grow(1.0)
+        .gap(18.0)
+        .py(28.0)
+        .justify_center()
+        .child(
+            row()
+                .w_full()
+                .gap(20.0)
+                .px(8.0)
+                .center_y()
+                .child(hello(app, pal, ready, 36.0).grow(1.0))
+                .children(ready.then_some(keys)),
+        )
+        .child(composer);
+    page = page.children(timers(app, pal, column));
+    if ready {
+        page = page.child(
+            row()
+                .key("home-shortcuts")
+                .w_full()
+                .gap(8.0)
+                .flex_wrap()
+                .transition(arrive())
+                .enter_delay(0.12)
+                .children(SHORTCUTS.map(|one| shortcut(pal, one))),
+        );
+    }
+    if ready {
+        page = page.child(lists(app, pal, column));
+    } else if setup.is_none() {
+        page = page.child(row().w_full().child(browse(pal)));
+    }
+    page.children(setup)
+}
+
 pub fn view(app: &App, pal: &Pal, width: f32, layout: Layout) -> El {
     let ready = app.state.read().engine_ready;
     let column = width.min(540.0);
-    let line = match (ready, MOBILE) {
-        (true, true) => "Everything stays on this phone.",
-        (true, false) => "Everything stays on this computer.",
-        (false, _) => "Download a model once. After that it works offline.",
-    };
     let setup = setup(app, pal, ready, column);
+    let room = layout.height - app.footer_height - layout.over_dock - layout.under_bar;
     let calm = setup.is_none();
-    let side = match (calm, layout.height < 700.0) {
-        (true, false) => 188.0,
-        (true, true) => 148.0,
-        _ => 116.0,
+    let orb = ready && calm && room >= ORB_ROOM;
+    let side = match room {
+        560.0.. => 176.0,
+        460.0.. => 132.0,
+        _ => 88.0,
     };
     let mut page = col()
         .w(column)
         .grow(1.0)
-        .gap(if calm { 24.0 } else { 18.0 })
-        .pt(layout.under_bar + 14.0)
-        .pb(app.footer_height + layout.over_dock + 16.0)
-        .items_center()
-        .justify_center()
-        .child(
-            col()
-                .key("home-greeting")
-                .items_center()
-                .gap(8.0)
-                .transition(arrive())
-                .enter_delay(0.04)
-                .child(display(greeting(app.hour()), 32.0, pal.text))
-                .child(label(line, 13.5, pal.secondary).wrap()),
-        );
-    if ready && layout.height >= SHORT {
-        page = page.child(talk(app, pal, side));
-    }
+        .gap(18.0)
+        .pt(layout.under_bar + 22.0)
+        .pb(app.footer_height + layout.over_dock + 12.0)
+        .child(row().w_full().px(4.0).child(hello(app, pal, ready, 34.0).grow(1.0)));
+    let middle = col().w_full().grow(1.0).center().py(8.0);
+    page = page.child(if orb {
+        middle.child(talk(app, pal, side, room >= 460.0))
+    } else if !ready && calm {
+        middle.child(browse(pal))
+    } else {
+        middle
+    });
     page = page.children(timers(app, pal, column));
     page = page.children(setup);
+    if ready {
+        page = page.child(cards(app, pal));
+    }
     if ready && calm {
-        page = page.child(actions(pal)).child(ideas(app, pal, column));
-    } else if !ready && calm {
         page = page.child(
-            button(pal, "get-model", "Browse models", Kind::Primary)
-                .on_press(|app: &mut App, tx: &mut Tx| app.go(Tab::Models, tx)),
+            row()
+                .key("home-shortcuts")
+                .w_full()
+                .gap(8.0)
+                .shrink()
+                .scroll_x()
+                .transition(arrive())
+                .enter_delay(0.2)
+                .children((!orb).then(|| shortcut(pal, TALK)))
+                .children(SHORTCUTS.map(|one| shortcut(pal, one))),
         );
     }
     page
@@ -377,7 +528,7 @@ pub fn translate(app: &App, pal: &Pal) -> El {
         ));
     }
     let same = one == two;
-    let start = button(pal, "translate-start", "Start talking", if same { Kind::Secondary } else { Kind::Primary })
+    let start = button(pal, "translate-start", "Start talking", if same { theme::Kind::Secondary } else { theme::Kind::Primary })
         .w_full()
         .on_press(move |app: &mut App, tx: &mut Tx| {
             if one == two {

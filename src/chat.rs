@@ -821,6 +821,11 @@ impl Chat {
         ids
     }
 
+    pub fn edited_sample(&mut self) {
+        let earlier = self.messages.first().map(Message::saved);
+        self.aside.extend(earlier.map(|message| Aside { after: 0, message: SavedMessage { id: 0, ..message } }));
+    }
+
     pub fn version(&self, id: u64) -> Option<(usize, usize)> {
         let at = self.messages.iter().position(|m| m.id == id)?;
         let ids = self.versions(at);
