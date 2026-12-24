@@ -1,8 +1,8 @@
 use std::path::Path;
 
 #[cfg(target_os = "android")]
-pub fn removes_echo() -> bool {
-    super::call("removesEcho", serde_json::json!({})).unwrap_or(false)
+pub fn remove_echo(session: i32) {
+    let _ = super::call::<serde_json::Value>("removeEcho", serde_json::json!({ "session": session }));
 }
 
 pub fn languages() -> Vec<String> {

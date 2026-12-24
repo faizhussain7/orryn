@@ -187,6 +187,11 @@ fn bare_page(body: &str) -> Option<Vec<Part>> {
     Some(parts)
 }
 
+fn opens(mark: &str, next: Option<&str>) -> bool {
+    matches!(mark, "```ui" | "```surface")
+        || mark == "```" && next.is_some_and(|line| line.trim_start().starts_with("card "))
+}
+
 pub fn split(body: &str) -> Vec<Part> {
     if let Some(parts) = bare_page(body) {
         return parts;
@@ -196,7 +201,8 @@ pub fn split(body: &str) -> Vec<Part> {
     let mut page: Option<(String, String)> = None;
     let mut block: Option<String> = None;
     let mut code = false;
-    for line in body.split_inclusive('\n') {
+    let mut lines = body.split_inclusive('\n').peekable();
+    while let Some(line) = lines.next() {
         let mark = line.trim().to_ascii_lowercase();
         if let Some((fence, source)) = &mut page {
             if mark != "```" {
@@ -217,7 +223,7 @@ pub fn split(body: &str) -> Vec<Part> {
                 block = None;
             }
             Some(source) => source.push_str(line),
-            None if !code && (mark == "```ui" || mark == "```surface") => {
+            None if !code && opens(&mark, lines.peek().copied()) => {
                 if !prose.trim().is_empty() {
                     parts.push(Part::Markdown(prose.trim_matches('\n').to_string()));
                 }
@@ -261,12 +267,13 @@ pub fn split(body: &str) -> Vec<Part> {
 pub fn unfinished(body: &str) -> bool {
     let mut open = false;
     let mut code = false;
-    for line in body.lines() {
+    let mut lines = body.lines().peekable();
+    while let Some(line) = lines.next() {
         let mark = line.trim().to_ascii_lowercase();
         if open {
             open = !(mark.starts_with("```") && mark != "```ui");
         } else if mark.starts_with("```") {
-            if code || !(mark == "```ui" || mark == "```surface") {
+            if code || !opens(&mark, lines.peek().copied()) {
                 code = !code;
             } else {
                 open = true;
@@ -802,7 +809,8 @@ pub fn fill(text: &str, values: &HashMap<String, String>) -> String {
         let Some(length) = rest[open..].find('}') else {
             break;
         };
-        out.push_str(&rest[..open]);
+        let before = &rest[..open];
+        out.push_str(before.strip_suffix("$$").map_or(before, |_| &before[..before.len() - 1]));
         let inside = &rest[open + 1..open + length];
         match evaluate(inside, values) {
             Some(value) => out.push_str(&value.show()),
@@ -886,8 +894,8 @@ enum Token {
     Op(&'static str),
 }
 
-const OPERATORS: [&str; 17] = [
-    "==", "!=", "<=", ">=", "&&", "||", "<", ">", "+", "-", "*", "/", "%", "(", ")", ",", "!",
+const OPERATORS: [&str; 19] = [
+    "==", "!=", "<=", ">=", "&&", "||", "**", "^", "<", ">", "+", "-", "*", "/", "%", "(", ")", ",", "!",
 ];
 
 fn lex(source: &str) -> Option<Vec<Token>> {
@@ -979,6 +987,15 @@ impl Reader<'_> {
             let value = self.unary()?;
             return Some(Value::Number(f64::from(!value.truth())));
         }
+        let base = self.single()?;
+        if self.take("^") || self.take("**") {
+            let power = self.unary()?;
+            return apply("^", &base, &power);
+        }
+        Some(base)
+    }
+
+    fn single(&mut self) -> Option<Value> {
         if self.take("(") {
             let value = self.binary(0)?;
             return self.take(")").then_some(value);
@@ -1014,6 +1031,8 @@ impl Reader<'_> {
             "floor" => first.floor(),
             "ceil" => first.ceil(),
             "abs" => first.abs(),
+            "sqrt" => first.sqrt(),
+            "pow" => first.powf(*numbers.get(1)?),
             "min" => numbers.iter().copied().fold(first, f64::min),
             "max" => numbers.iter().copied().fold(first, f64::max),
             _ => return None,
@@ -1045,6 +1064,7 @@ fn apply(op: &str, left: &Value, right: &Value) -> Option<Value> {
                 "*" => a * b,
                 "/" => a / b,
                 "%" => a % b,
+                "^" => a.powf(b),
                 _ => return None,
             };
             result.is_finite().then_some(Value::Number(result))
@@ -1052,14 +1072,16 @@ fn apply(op: &str, left: &Value, right: &Value) -> Option<Value> {
     }
 }
 
-const FUNCTIONS: [&str; 7] = ["if", "round", "floor", "ceil", "abs", "min", "max"];
+const FUNCTIONS: [&str; 9] =
+    ["if", "round", "floor", "ceil", "abs", "min", "max", "pow", "sqrt"];
 const MOST_PROBLEMS: usize = 4;
 
 fn sources(body: &str) -> Vec<String> {
     let mut found = Vec::new();
     let mut open: Option<String> = None;
     let mut code = false;
-    for line in body.lines() {
+    let mut lines = body.lines().peekable();
+    while let Some(line) = lines.next() {
         let mark = line.trim().to_ascii_lowercase();
         match &mut open {
             Some(source) if mark.starts_with("```") => {
@@ -1070,7 +1092,7 @@ fn sources(body: &str) -> Vec<String> {
                 source.push_str(line);
                 source.push('\n');
             }
-            None if !code && (mark == "```ui" || mark == "```surface") => {
+            None if !code && opens(&mark, lines.peek().copied()) => {
                 open = Some(String::new());
             }
             None => {
@@ -1084,13 +1106,29 @@ fn sources(body: &str) -> Vec<String> {
     found
 }
 
-fn names_in(text: &str, used: &mut Vec<String>) {
+fn works(sum: &str, tokens: &[Token]) -> bool {
+    let names = tokens.iter().filter_map(|token| match token {
+        Token::Name(name) => Some(name.clone()),
+        _ => None,
+    });
+    let values = names.zip([7.0, 3.1, 11.3, 5.7, 13.9].iter().cycle().map(f64::to_string)).collect();
+    evaluate(sum, &values).is_some()
+}
+
+fn sums_in(text: &str, used: &mut Vec<String>, found: &mut Vec<String>) {
     let mut rest = text;
     while let Some(open) = rest.find('{') {
         let Some(length) = rest[open..].find('}') else {
             break;
         };
-        if let Some(tokens) = lex(&rest[open + 1..open + length]) {
+        let sum = &rest[open + 1..open + length];
+        let tokens = lex(sum);
+        if sum.contains(['(', '+', '*', '/', '^'])
+            && !tokens.as_ref().is_some_and(|tokens| works(sum, tokens))
+        {
+            found.push(format!("the sum {{{sum}}} cannot be worked out, so check its brackets and signs"));
+        }
+        if let Some(tokens) = tokens {
             for (at, token) in tokens.iter().enumerate() {
                 if let Token::Name(name) = token
                     && !matches!(tokens.get(at + 1), Some(Token::Op("(")))
@@ -1131,7 +1169,7 @@ fn audit(nodes: &[Node], seen: &mut Audit) {
             seen.declared.push(id.clone());
         }
         for text in node.args.iter().chain(node.when.iter()) {
-            names_in(text, &mut seen.used);
+            sums_in(text, &mut seen.used, &mut seen.found);
         }
         match node.kind {
             Kind::Each => {
@@ -1378,6 +1416,15 @@ mod tests {
         assert!(holds("days > 2 and days < 4", &values));
         assert_eq!(fill("{if(days > 5, 'long', 'short')}", &values), "short");
         assert_eq!(fill("{nothing}", &values), "{nothing}");
+        for (sum, result) in [
+            ("2 ^ 3 ^ 2", "512"),
+            ("-2 ** 2", "-4"),
+            ("round(100 * (1 + 5 / 100) ^ 2, 2)", "110.25"),
+            ("pow(days, 2) + sqrt(16)", "13"),
+        ] {
+            assert_eq!(fill(&format!("{{{sum}}}"), &values), result, "{sum}");
+        }
+        assert_eq!(fill("$${days * 2}, ${days}", &values), "$6, $3");
         let Part::Surface(nodes) = &split("```ui\ncard \"A\"\n  but")[0] else {
             panic!("no surface");
         };

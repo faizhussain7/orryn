@@ -9,10 +9,6 @@ use super::listen::Input;
 pub struct Sound;
 
 impl Sound {
-    pub fn clean(&self) -> bool {
-        false
-    }
-
     pub fn kind(&self) -> Kind {
         Kind::Both
     }

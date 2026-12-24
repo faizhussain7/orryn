@@ -5,6 +5,7 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.media.audiofx.AcousticEchoCanceler;
+import android.media.audiofx.AudioEffect;
 import android.os.LocaleList;
 import android.os.Bundle;
 import android.speech.tts.TextToSpeech;
@@ -20,6 +21,7 @@ import java.util.concurrent.TimeUnit;
 final class OrrynVoice {
     private static final long WAIT_SECONDS = 20;
     private static TextToSpeech speaker;
+    private static AcousticEchoCanceler canceler;
 
     private OrrynVoice() {}
 
@@ -42,8 +44,15 @@ final class OrrynVoice {
         return tags;
     }
 
-    static boolean removesEcho() {
-        return AcousticEchoCanceler.isAvailable();
+    static synchronized boolean removeEcho(int session) {
+        if (canceler != null) {
+            canceler.release();
+            canceler = null;
+        }
+        if (session > 0 && AcousticEchoCanceler.isAvailable()) {
+            canceler = AcousticEchoCanceler.create(session);
+        }
+        return canceler != null && canceler.setEnabled(true) == AudioEffect.SUCCESS;
     }
 
     static synchronized boolean speakToFile(Context app, String language, String text, float pace, String path)

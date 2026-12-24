@@ -171,6 +171,7 @@ pub struct App {
     pictures: Mutex<HashMap<String, Image>>,
     awaited: Mutex<Vec<Image>>,
     settled: bool,
+    writing: bool,
     pub suggest: Suggestions,
     pub follow: FollowUps,
     pub viewer: Option<viewer::Viewer>,
@@ -254,6 +255,7 @@ impl App {
             math: rune_kit::math::Client::default(),
             pictures: Mutex::default(),
             awaited: Mutex::default(),
+            writing: false,
             settled: false,
             suggest: Suggestions::default(),
             follow: FollowUps::default(),
@@ -939,6 +941,11 @@ impl App {
                 self.voice_talk(tx);
             }
         }
+        let writing = !self.composer.text.is_empty();
+        if writing && !self.writing && !self.frozen {
+            crate::agent::prepare(&self.state);
+        }
+        self.writing = writing;
         let streaming = self.chat.pending();
         let mut changed = self.chat.catch_up(&self.state);
         changed |= self.chat.sync(&self.state);
@@ -1454,6 +1461,7 @@ fn view(app: &App, cx: &mut Cx<App>) -> El {
     layer.extend(voice::view(
         app,
         &pal,
+        &kit,
         [width, full_height],
         [top.max(bar), right, bottom, left],
     ));

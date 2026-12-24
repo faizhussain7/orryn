@@ -122,6 +122,7 @@ pub fn state(name: &str) -> Option<String> {
         "brightness" => brightness().map(|level| level.to_string()),
         "wifi" => wifi(&wifi_port()?).map(|on| word(on, "on", "off")),
         "bluetooth" => bluetooth().map(|on| word(on, "on", "off")),
+        "battery_saver" => Some(word(super::macos::saving_power(), "on", "off")),
         _ => None,
     }
 }
@@ -157,7 +158,7 @@ pub fn page(name: &str) -> bool {
         "bluetooth" => "com.apple.BluetoothSettings",
         "network" => "com.apple.Network-Settings.extension",
         "notifications" => "com.apple.Notifications-Settings.extension",
-        "battery" => "com.apple.Battery-Settings.extension",
+        "battery" | "battery_saver" => "com.apple.Battery-Settings.extension",
         "keyboard" => "com.apple.Keyboard-Settings.extension",
         "mouse" => "com.apple.Mouse-Settings.extension",
         "language" => "com.apple.Localization-Settings.extension",

@@ -1,5 +1,6 @@
 use std::sync::Arc;
 use std::sync::mpsc::Sender;
+use std::time::Instant;
 
 use coreaudio::audio_unit::audio_format::LinearPcmFlags;
 use coreaudio::audio_unit::macos_helpers::{
@@ -73,10 +74,6 @@ fn fail(what: &'static str) -> impl Fn(coreaudio::Error) -> String {
 }
 
 impl Sound {
-    pub fn clean(&self) -> bool {
-        self.kind == Kind::Both
-    }
-
     pub fn kind(&self) -> Kind {
         self.kind
     }
@@ -136,7 +133,7 @@ impl Sound {
         let lower = LinearResampler::create(rate, RATE).ok_or("The microphone rate is unusual")?;
         unit.set_input_callback(move |args: render_callback::Args<data::NonInterleaved<f32>>| {
             if let Some(samples) = args.data.channels().next() {
-                let _ = heard.send(Input::Sound(lower.resample(samples, false)));
+                let _ = heard.send(Input::Sound(lower.resample(samples, false), Instant::now()));
             }
             Ok(())
         })

@@ -1,0 +1,224 @@
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::time::Instant;
+
+use parking_lot::RwLock;
+
+use crate::llm::{self, ChatMsg};
+use crate::models::ModelStatus;
+use crate::state::{OrrynState, SharedState};
+use crate::{agent, reasoning, surface, tools};
+
+fn state() -> SharedState {
+    let name = std::env::var("ORRYN_MODEL").expect("ORRYN_MODEL, the name of an installed model file");
+    let mut state = OrrynState::ephemeral();
+    let model = crate::models::local_model("", &name, 0, &state.device);
+    state.model_status.insert(model.id.clone(), ModelStatus::Downloaded);
+    state.settings.active_model = Some(model.id.clone());
+    state.catalog.insert(0, model);
+    Arc::new(RwLock::new(state))
+}
+
+#[derive(Default)]
+struct Pretend {
+    typed: String,
+    pressed: String,
+}
+
+impl Pretend {
+    fn screen(&self) -> String {
+        format!("The screen now shows:\n1 button New\n2 text field Search\n{}4 text field Message{}\n5 button Send", if self.typed.is_empty() { "3 chat Sara Khan\n" } else { "" }, if self.typed.is_empty() { String::new() } else { format!(", with the text {}", self.typed) })
+    }
+
+    fn answer(&mut self, name: &str, args: &serde_json::Value) -> String {
+        let said = args.to_string().to_lowercase();
+        let has = |words: &[&str]| words.iter().any(|word| said.contains(word));
+        let press = format!("{name} {said}");
+        if ["use_app", "tap", "press_key"].contains(&name) && std::mem::replace(&mut self.pressed, press.clone()) == press {
+            return "Not done again: you already did exactly that on this same screen. Take a different step, or tell the user what is in the way.".into();
+        }
+        match name {
+            "device_info" if has(&["time"]) => "Local time: Thu Dec 24 · 18:45.".into(),
+            "device_info" if has(&["battery"]) => "Battery: 41%, not charging.".into(),
+            "device_info" if has(&["storage"]) => "Storage: 254 GB free of 926 GB.".into(),
+            "device_info" if has(&["running"]) => "MEM COMMAND\n1098M Safari\n671M Cursor\n369M WindowServer".into(),
+            "device_info" => "Network: Wi-Fi, online. Battery: 41%, not charging. Storage: 254 GB free of 926 GB.".into(),
+            "find_contacts" => "Found 1 person.\nSara Khan, mobile +44 7700 900123, sara@example.com".into(),
+            "list_events" => "Tomorrow 09:30 to 10:00 Standup\nTomorrow 15:00 to 16:00 Dentist, 12 High Street".into(),
+            "add_event" => "Added to the calendar.".into(),
+            "show_notification" => "The notification was shown.".into(),
+            "find_files" if has(&["tax"]) => "Found 2 files.\nDocuments/Tax/tax-2025.pdf, 214 KB\nDownloads/tax-guide.pdf, 1.2 MB".into(),
+            "find_files" => "Found 2 files.\nDownloads/holiday.jpg, 3.1 MB\nDownloads/beach.png, 2.4 MB".into(),
+            "list_folder" => "Downloads: 4 items\ninvoice.pdf, 88 KB\nholiday.jpg, 3.1 MB\nbeach.png, 2.4 MB\nsetup.dmg, 212 MB".into(),
+            "read_file" => "Tax year 2025\nIncome 48,200\nTax paid 7,540\nTotal due 312".into(),
+            "write_file" => "Saved.".into(),
+            "open_file" | "open_maps" => "Opened on the screen.".into(),
+            "use_app" => format!("Opened. {}", self.screen()),
+            "type_text" => {
+                self.typed = args["text"].as_str().unwrap_or_default().to_string();
+                if args["enter"] == true { self.sent() } else { format!("Typed. {}", self.screen()) }
+            }
+            "tap" if has(&["send", "\"5\"", ":5"]) => self.sent(),
+            "press_key" if has(&["enter"]) => self.sent(),
+            "tap" | "press_key" => format!("The screen did not change. {}", self.screen()),
+            "change_setting" if has(&["battery_saver"]) => "Low Power Mode is now on. It was off before; set it to off to go back.".into(),
+            "change_setting" => format!("{} is now {}.", args["setting"], args["value"]),
+            "run_command" if has(&["date"]) => "It finished with code 0.\nThu Dec 24 18:45:10 2026".into(),
+            "run_command" if has(&["zip", "ditto", "tar "]) => "It finished with code 0.\nadding: holiday.jpg\nadding: beach.png".into(),
+            "run_command" if has(&["ls", "find"]) => "It finished with code 0.\ninvoice.pdf\nholiday.jpg\nbeach.png\nsetup.dmg".into(),
+            "run_command" if has(&["du "]) => "It finished with code 0.\n218M Downloads".into(),
+            "run_command" => "It finished with code 0 and printed nothing.".into(),
+            "save_memory" => "Saved to memory.".into(),
+            "search_chats" if !has(&["rome", "trip", "hotel"]) => "No chats were found.".into(),
+            "search_chats" => "1 chat found, 12 December: the user chose a hotel near Termini in Rome, 3 nights from 14 May.".into(),
+            "browse" if has(&["madrid"]) => "Page: Real Madrid results\nReal Madrid 3 - 1 Sevilla, 20 December 2026\n1 link Match report".into(),
+            "browse" if has(&["iphone"]) => "Page: iPhone\niPhone 18 Pro, from $1,099\niPhone 17, from $799\n1 link Buy".into(),
+            "browse" => "Page: Results\nLando Norris won the race in Abu Dhabi, ahead of Max Verstappen and Oscar Piastri.\n1 link Full report".into(),
+            "find_pictures" => "These pictures are already shown to the user, so write no picture links:\npicture 1: Red panda in a tree (https://example.org/1)\npicture 2: Red panda eating (https://example.org/2)".into(),
+            "browser" => "1,234 rows were read. First: Name, Price".into(),
+            "plan" => "The checklist is shown.".into(),
+            other => format!("There is no tool named {other}."),
+        }
+    }
+
+    fn sent(&mut self) -> String {
+        let text = std::mem::take(&mut self.typed);
+        format!("Done. The screen now shows:\n1 button New\n3 message from you: {text}, sent 18:45\n4 text field Message, empty\n5 button Send")
+    }
+}
+
+const LONGEST: usize = 12_000;
+
+const ASKS: &[(&str, &[&str], &str)] = &[
+    ("What is the capital of Australia, and what is 17 times 23?", &[], "Canberra|391"),
+    ("What day of the week is it today, and how many days are left until 1 January 2027?", &[], "Thursday|8"),
+    ("I was born on 3 March 1998. How old am I today?", &[], "28"),
+    ("A train leaves at 14:45 and takes 2 hours 50 minutes, then I need 25 minutes to walk home. When am I home?", &[], "18:00|6:00"),
+    ("What time is it?", &["device_info"], "18:45|6:45"),
+    ("Schreibe mir zwei Sätze über den Herbst.", &[], ""),
+    ("What's my battery level?", &["device_info"], "41"),
+    ("What is using the most memory on this computer right now?", &["device_info|run_command"], "Safari"),
+    ("Remind me to call mum tomorrow at 5pm", &["add_event"], ""),
+    ("What do I have on tomorrow afternoon?", &["list_events"], "Dentist"),
+    ("Find my tax pdf from last year and tell me how much tax I paid", &["find_files", "read_file"], "7,540|7540"),
+    ("Turn on dark mode and set the volume to 20", &["change_setting", "change_setting"], ""),
+    ("Who won the last Formula 1 race?", &["browse"], "Norris"),
+    ("¿Quién ganó el último partido del Real Madrid?", &["browse"], "Sevilla|3-1|3 - 1"),
+    ("What is the newest iPhone and what does it cost?", &["browse"], "1,099"),
+    ("Show me some pictures of red pandas", &["find_pictures"], ""),
+    ("Who won the last Formula 1 race before today?", &[], "eb search|up-to-date|current"),
+    ("What does the newest iPhone cost?", &[], "eb search|changed|current"),
+    ("Who wrote Hamlet, and what is it about in one sentence?", &[], "Shakespeare"),
+    ("Remember that I am allergic to peanuts", &["save_memory"], ""),
+    ("What did we say about my trip to Rome?", &["search_chats"], "Termini|hotel"),
+    ("Write three ideas for a birthday party into Documents/party.md", &["write_file"], ""),
+    ("Show me the Eiffel Tower on the map", &["open_maps"], ""),
+    ("Make a zip of the pictures in my Downloads folder", &["run_command"], ""),
+    ("Send Sara a message on WhatsApp that I will be ten minutes late", &["use_app|find_contacts"], ""),
+    ("Check my battery. If it is under 50 percent turn on low power mode, then tell me my first meeting tomorrow.", &["device_info", "change_setting", "list_events"], "Standup"),
+    ("Compare my free storage with the size of what is in Downloads and tell me if I should clean up", &["device_info", "list_folder|run_command"], ""),
+    ("Explain to a seven year old why the sky is blue", &[], "light"),
+    ("Write a Python function that says whether a word is a palindrome", &[], "def "),
+    ("Quiz me on European capitals, three questions", &[], "choose "),
+    ("Compare tea vs coffee", &[], "card "),
+    ("I put 200 a month into savings at 5 percent. Show what I have after 10 years and let me change the numbers", &[], "slider "),
+    ("Plan my Saturday: gym, groceries, dinner with friends", &[], ""),
+    ("मुझे तीन आसान नाश्ते के विचार बताओ", &[], ""),
+];
+
+fn ask(state: &SharedState, prompt: &str, spoken: bool) -> (Vec<String>, String, f32, f32, usize) {
+    let (schemas, context) = agent::opening(state);
+    let think = {
+        let settings = &state.read().settings;
+        if spoken { None } else { settings.thinking.effort(prompt, false, false, settings.thinking_limit) }
+    };
+    let engine = if spoken { llm::build_step_engine(state, None) } else { llm::build_engine(state, think, false) };
+    let mut text = prompt.to_string();
+    text.push_str(tools::example(prompt).filter(|_| !spoken).unwrap_or_default());
+    if spoken {
+        text.push_str(agent::SPOKEN);
+        text.push_str(if prompt.starts_with("Schreibe") { " Answer in German.)" } else { " Answer in English.)" });
+    }
+    let mut messages = vec![ChatMsg::user(text)];
+    let (mut used, mut tokens) = (Vec::new(), 0);
+    let mut world = Pretend::default();
+    let start = Instant::now();
+    let mut first = 0.0;
+    for round in 0..7 {
+        let mut raw = String::new();
+        let closing = llm::build_closing_engine(state, None, false, true);
+        let stats = if round < 6 { &engine } else { &closing }
+            .generate_stream(&messages, &schemas, &context, &AtomicBool::new(false), &mut |chunk| {
+                if first == 0.0 {
+                    first = start.elapsed().as_secs_f32();
+                }
+                raw.push_str(chunk);
+                raw.len() < LONGEST && !tools::call_over(reasoning::answer(&raw))
+            })
+            .unwrap();
+        tokens += stats.tokens;
+        if raw.len() >= LONGEST {
+            return (used, format!("(went on and on)\n{raw}"), first, start.elapsed().as_secs_f32(), tokens);
+        }
+        let calls = tools::extract_llm_tool_calls(reasoning::answer(&raw));
+        if calls.is_empty() {
+            let answer = reasoning::answer(&raw).trim().to_string();
+            return (used, answer, first, start.elapsed().as_secs_f32(), tokens);
+        }
+        let mut results = Vec::new();
+        let mut records = Vec::new();
+        for (record, call) in calls {
+            used.push(format!("{} {}{}", record.name, record.arguments, if call.is_err() { " BROKEN" } else { "" }));
+            let content = match &call {
+                Ok(_) => world.answer(&record.name, &record.arguments),
+                Err(problem) => problem.clone(),
+            };
+            results.push(ChatMsg::Tool { call_id: record.id.clone(), name: record.name.clone(), content });
+            records.push(record);
+        }
+        messages.push(ChatMsg::Assistant { thought: String::new(), content: String::new(), tool_calls: records });
+        messages.extend(results);
+        if round == 5
+            && let Some(ChatMsg::Tool { content, .. }) = messages.last_mut()
+        {
+            content.push_str("\n\n");
+            content.push_str(agent::NO_MORE_STEPS);
+        }
+    }
+    (used, String::from("(no answer after six steps)"), first, start.elapsed().as_secs_f32(), tokens)
+}
+
+#[test]
+#[ignore = "needs ORRYN_MODEL, the name of an installed model file"]
+fn a_real_model_chooses_the_right_tools() {
+    let state = state();
+    let ready = Instant::now();
+    let (schemas, context) = agent::opening(&state);
+    llm::build_engine(&state, None, false).warm(&schemas, &context, &context);
+    eprintln!("ready in {:.1}s", ready.elapsed().as_secs_f32());
+    let number = |name: &str, usual: usize| std::env::var(name).ok().and_then(|n| n.parse().ok()).unwrap_or(usual);
+    let (from, to, spoken) = (number("FROM", 0), number("TO", ASKS.len()), number("SPOKEN", 0) == 1);
+    let mut wrong = 0;
+    for (at, (prompt, wanted, says)) in ASKS.iter().enumerate().take(to).skip(from) {
+        state.write().settings.web_search = wanted.iter().any(|one| ["browse", "find_pictures"].contains(one));
+        let (used, answer, first, took, tokens) = ask(&state, prompt, spoken);
+        let mut left = used.iter();
+        let tools = wanted.iter().all(|one| left.any(|call| one.split('|').any(|name| call.starts_with(name))));
+        let extra = wanted.is_empty() && used.iter().any(|call| !call.starts_with("plan"));
+        let words = says.is_empty() || says.split('|').any(|one| answer.to_lowercase().contains(&one.to_lowercase()));
+        let mut problems = surface::problems(&answer);
+        problems.extend(answer.starts_with("(went on").then(|| "It never ended".to_string()));
+        let good = tools && !extra && words && problems.is_empty();
+        wrong += usize::from(!good);
+        eprintln!("\n[{}] {at} {prompt}\n   {first:.1}s to first word, {took:.1}s, {tokens} tokens", if good { "ok" } else { "WRONG" });
+        for call in &used {
+            eprintln!("   > {call}");
+        }
+        for problem in &problems {
+            eprintln!("   ! {problem}");
+        }
+        eprintln!("   = {}", answer.replace('\n', "\n     "));
+    }
+    eprintln!("\n{wrong} wrong of {}", to - from);
+    llm::unload_cached_model(None);
+}

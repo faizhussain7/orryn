@@ -547,7 +547,11 @@ pub fn battery() -> Option<Value> {
     } else {
         "Plugged in"
     };
-    Some(json!({"level": level, "state": state, "saver": NSProcessInfo::processInfo().isLowPowerModeEnabled()}))
+    Some(json!({"level": level, "state": state, "saver": saving_power()}))
+}
+
+pub fn saving_power() -> bool {
+    NSProcessInfo::processInfo().isLowPowerModeEnabled()
 }
 
 pub fn clipboard() -> Result<String, String> {

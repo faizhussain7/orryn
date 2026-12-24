@@ -205,6 +205,7 @@ pub enum Shape {
     Free,
     Call,
     Verdict,
+    Words,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -224,6 +225,15 @@ pub fn build_engine(
     page: bool,
 ) -> Box<dyn InferenceEngine> {
     engine(state, Wish { think, page, ..Wish::default() })
+}
+
+pub fn build_closing_engine(
+    state: &SharedState,
+    think: Option<usize>,
+    page: bool,
+    steady: bool,
+) -> Box<dyn InferenceEngine> {
+    engine(state, Wish { shape: Shape::Words, think, page, steady, ..Wish::default() })
 }
 
 pub fn build_step_engine(state: &SharedState, think: Option<usize>) -> Box<dyn InferenceEngine> {

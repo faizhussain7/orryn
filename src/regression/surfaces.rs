@@ -40,9 +40,10 @@ fn the_ways_models_really_write_an_interface_all_read_the_same() {
     let single = "```ui\ncard 'Recipe'\n  stat 'Time' '20 min'\n  step 'Boil' 'Boil water'\n```";
     let bulleted = "```ui\n- card \"Recipe\"\n  - stat \"Time\" \"20 min\"\n  - step \"Boil\" \"Boil water\"\n```";
     let loud = "```UI\nCARD \"Recipe\"\n  STAT \"Time\" \"20 min\"\n  STEP \"Boil\" \"Boil water\"\n```";
+    let unnamed = "```\ncard \"Recipe\"\n  stat \"Time\" \"20 min\"\n  step \"Boil\" \"Boil water\"\n```";
     let want = kinds(double);
     assert_eq!(want, ["Card", "Stat", "Step"]);
-    for (name, reply) in [("single quotes", single), ("bullets", bulleted), ("capitals", loud)] {
+    for (name, reply) in [("single quotes", single), ("bullets", bulleted), ("capitals", loud), ("no name", unnamed)] {
         assert_eq!(kinds(reply), want, "{name}");
         assert_eq!(args(reply, "Stat"), [["Time", "20 min"]], "{name}");
     }
@@ -265,4 +266,21 @@ fn big_numbers_get_separators_and_small_ones_do_not() {
     assert_eq!(grouped("1234567"), "1,234,567");
     assert_eq!(grouped("$4000.1234"), "$4,000.1234");
     assert_eq!(grouped("999"), "999");
+}
+
+#[test]
+fn a_sum_that_cannot_be_worked_out_is_sent_back() {
+    let card = |sum: &str| {
+        format!("```ui\ncard \"Savings\"\n  slider amount \"Deposit\" 100 500 200\n  slider rate \"Rate\" 1 15 5\n  stat \"Value\" \"${{{sum}}}\"\n```")
+    };
+    for good in [
+        "round(amount * ((1 + rate/1200)**120 - 1) / (rate/1200), 2)",
+        "if(amount > 100, amount - 100, 0) / (amount - rate)",
+        "amount",
+    ] {
+        assert!(problems(&card(good)).is_empty(), "{good}: {:?}", problems(&card(good)));
+    }
+    for bad in ["round(amount * ((1 + rate/1200)**120 - 1)) / (rate/1200), 2)", "amount * / 2", "sum(amount)"] {
+        assert_eq!(problems(&card(bad)).len(), 1, "{bad}");
+    }
 }

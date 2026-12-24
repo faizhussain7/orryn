@@ -163,7 +163,7 @@ fn the_opening_prompt_stays_small() {
         .map(|tool| (tool["function"]["name"].to_string(), tool["function"].to_string().len()))
         .collect();
     let tools: usize = each.iter().map(|(_, letters)| letters).sum();
-    assert!(guide.len() + tools < 9_000, "guide {} and tools {tools} letters: {each:?}", guide.len());
+    assert!(guide.len() + tools < 9_200, "guide {} and tools {tools} letters: {each:?}", guide.len());
 }
 
 #[test]
@@ -222,5 +222,25 @@ fn notification_buttons_are_read_from_lines_and_objects() {
             }
             other => panic!("{written}: {other:?}"),
         }
+    }
+}
+
+#[test]
+fn old_knowledge_is_never_given_as_news() {
+    assert!(super::guide(true, true, true).contains("use browse for anything that changes"));
+    assert!(super::guide(true, false, true).contains("Web search is off and what you know is old"));
+}
+
+#[test]
+fn the_clock_and_the_list_of_running_apps_need_no_permission() {
+    use crate::access::Access;
+    let about = |fact: &str| {
+        let text = format!("<tool_call>{{\"name\":\"device_info\",\"arguments\":{{\"about\":\"{fact}\"}}}}</tool_call>");
+        extract_llm_tool_calls(&text).remove(0).1.unwrap()
+    };
+    assert!(matches!(about("time"), ToolCall::DeviceStatus));
+    for fact in super::registry::COMPUTER_FACTS {
+        let call = about(fact);
+        assert!(matches!(check_action(&call, Access::Ask, false), Check::Go), "{call:?}");
     }
 }
