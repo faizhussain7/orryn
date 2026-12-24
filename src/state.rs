@@ -74,6 +74,18 @@ pub struct AppSettings {
     pub routines: Vec<crate::routines::Routine>,
     #[serde(default)]
     pub set_up: bool,
+    #[serde(default = "full_size")]
+    pub size: u16,
+    #[serde(default = "enabled")]
+    pub go_easy: bool,
+    #[serde(default = "enabled")]
+    pub graphics: bool,
+}
+
+pub const SIZES: [(u16, &str); 5] = [(90, "Small"), (100, "Standard"), (112, "Large"), (125, "Larger"), (140, "Largest")];
+
+fn full_size() -> u16 {
+    100
 }
 
 fn two() -> usize {
@@ -122,6 +134,9 @@ impl Default for AppSettings {
             languages: Vec::new(),
             routines: Vec::new(),
             set_up: false,
+            size: full_size(),
+            go_easy: true,
+            graphics: true,
         }
     }
 }
@@ -184,6 +199,12 @@ pub struct SavedMessage {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Aside {
+    pub after: u64,
+    pub message: SavedMessage,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ChatSession {
     pub id: String,
     pub title: String,
@@ -194,11 +215,36 @@ pub struct ChatSession {
     pub updated_at: i64,
     #[serde(default)]
     pub messages: Vec<SavedMessage>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub aside: Vec<Aside>,
+    #[serde(default)]
+    pub named: bool,
+    #[serde(default)]
+    pub pinned: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
+}
+
+const KEPT_CHATS: usize = 200;
+const LONGEST_NAME: usize = 60;
+
+fn name(text: &str) -> Option<String> {
+    let words = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let short: String = words.chars().take(LONGEST_NAME).collect();
+    (!short.is_empty()).then_some(short)
 }
 
 impl ChatSession {
     pub fn newest(&self) -> u64 {
-        self.messages.iter().map(|message| message.id).max().unwrap_or(0)
+        self.every_message().map(|message| message.id).max().unwrap_or(0)
+    }
+
+    pub fn every_message(&self) -> impl Iterator<Item = &SavedMessage> {
+        self.messages.iter().chain(self.aside.iter().map(|aside| &aside.message))
+    }
+
+    fn kept(&self) -> bool {
+        self.pinned || self.folder.is_some()
     }
 }
 
@@ -471,23 +517,80 @@ impl OrrynState {
         }
     }
 
-    pub fn upsert_session(&mut self, session: ChatSession) {
+    pub fn upsert_session(&mut self, mut session: ChatSession) {
         if let Some(pos) = self.sessions.iter().position(|s| s.id == session.id) {
-            self.sessions.remove(pos);
+            let known = self.sessions.remove(pos);
+            session.pinned = known.pinned;
+            session.folder = known.folder;
+            session.named = known.named;
+            if known.named {
+                session.title = known.title;
+            }
         }
         self.sessions.insert(0, session);
-        if self.sessions.len() > 40 {
-            self.sessions.truncate(40);
+        self.drop_oldest();
+        self.save_sessions();
+    }
+
+    fn drop_oldest(&mut self) {
+        let mut loose = 0;
+        self.sessions.retain(|session| {
+            loose += usize::from(!session.kept());
+            session.kept() || loose <= KEPT_CHATS
+        });
+    }
+
+    fn change_session(&mut self, id: &str, change: impl FnOnce(&mut ChatSession)) {
+        if let Some(session) = self.sessions.iter_mut().find(|session| session.id == id) {
+            change(session);
+            self.save_sessions();
+        }
+    }
+
+    pub fn rename_session(&mut self, id: &str, text: &str) {
+        if let Some(name) = name(text) {
+            self.change_session(id, |session| {
+                session.title = name;
+                session.named = true;
+            });
+        }
+    }
+
+    pub fn pin_session(&mut self, id: &str, pinned: bool) {
+        self.change_session(id, |session| session.pinned = pinned);
+    }
+
+    pub fn file_session(&mut self, id: &str, folder: Option<&str>) {
+        let folder = folder.and_then(name);
+        let folder = folder.map(|wanted| {
+            let known = self.folders().into_iter().find(|known| known.to_lowercase() == wanted.to_lowercase());
+            known.unwrap_or(wanted)
+        });
+        self.change_session(id, |session| session.folder = folder);
+    }
+
+    pub fn folders(&self) -> Vec<String> {
+        let mut found: Vec<String> = self.sessions.iter().filter_map(|session| session.folder.clone()).collect();
+        found.sort_by_key(|folder| folder.to_lowercase());
+        found.dedup();
+        found
+    }
+
+    pub fn change_folder(&mut self, from: &str, to: Option<&str>) {
+        let to = to.and_then(name);
+        for session in &mut self.sessions {
+            if session.folder.as_deref() == Some(from) {
+                session.folder.clone_from(&to);
+            }
         }
         self.save_sessions();
     }
 
     pub fn amend_reply(&mut self, session: &str, id: u64, amend: impl FnOnce(&mut SavedMessage)) {
-        let found = self
-            .sessions
-            .iter_mut()
-            .find(|s| s.id == session)
-            .and_then(|s| s.messages.iter_mut().find(|m| m.id == id && !m.user));
+        let found = self.sessions.iter_mut().find(|s| s.id == session).and_then(|s| {
+            let aside = s.aside.iter_mut().map(|aside| &mut aside.message);
+            s.messages.iter_mut().chain(aside).find(|m| m.id == id && !m.user)
+        });
         if let Some(message) = found {
             amend(message);
             self.save_sessions();
@@ -612,8 +715,7 @@ fn save_json<T: Serialize>(name: &str, value: &T) -> Result<(), String> {
 
 fn pictures(session: &ChatSession) -> impl Iterator<Item = &Picture> {
     session
-        .messages
-        .iter()
+        .every_message()
         .flat_map(|m| &m.blocks)
         .filter_map(|block| match block {
             UiBlock::Gallery { items, .. } => Some(items),

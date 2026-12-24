@@ -7,7 +7,7 @@ use crate::llm::ChatMsg;
 use crate::page;
 use crate::reader;
 use crate::reasoning;
-use crate::state::{ChatSession, OrrynState, SavedMessage, SharedState, read_picture};
+use crate::state::{Aside, ChatSession, OrrynState, SavedMessage, SharedState, read_picture};
 use crate::surface::{Part, has_page, split};
 use crate::tools;
 use crate::web;
@@ -39,6 +39,48 @@ impl Message {
     pub fn worked(&self) -> bool {
         self.steps.iter().any(AgentStep::work)
     }
+
+    fn answered(&self) -> bool {
+        let empty = self.body.trim().is_empty() && self.blocks.is_empty();
+        !(self.interrupted || empty || self.body == STOPPED || self.body.starts_with(ENGINE_ERROR))
+    }
+
+    fn saved(&self) -> SavedMessage {
+        SavedMessage {
+            id: self.id,
+            user: self.user,
+            body: self.body.clone(),
+            time: self.time.clone(),
+            model_tag: self.model_tag.clone(),
+            speed_tag: self.speed_tag.clone(),
+            blocks: self.blocks.clone(),
+            steps: self.steps.clone(),
+            context: self.context,
+            guarded: self.guarded,
+            heard: self.heard.clone(),
+            unfinished: (self.streaming || self.interrupted).then_some(self.resumes),
+        }
+    }
+
+    fn restored(saved: SavedMessage) -> Self {
+        let unfinished = saved.unfinished.is_some();
+        Self {
+            id: saved.id,
+            user: saved.user,
+            interrupted: unfinished,
+            resumes: saved.unfinished.unwrap_or(0),
+            body: if unfinished && saved.body.is_empty() { INTERRUPTED.into() } else { saved.body },
+            time: saved.time,
+            model_tag: saved.model_tag,
+            speed_tag: saved.speed_tag,
+            blocks: restore_pictures(saved.blocks),
+            steps: settled(saved.steps),
+            context: saved.context,
+            guarded: saved.guarded,
+            heard: saved.heard,
+            ..Self::default()
+        }
+    }
 }
 
 fn with_screen(name: &str, text: &str, question: &str) -> String {
@@ -59,11 +101,14 @@ fn settled(mut steps: Vec<AgentStep>) -> Vec<AgentStep> {
 
 pub const INTERRUPTED: &str =
     "The app closed before this reply finished. Tap retry to run it again.";
+const STOPPED: &str = "Generation stopped.";
+const ENGINE_ERROR: &str = "Local engine error:";
 
 #[derive(Default)]
 pub struct Chat {
     pub session_id: String,
     pub messages: Vec<Message>,
+    aside: Vec<Aside>,
     pub attachment: Option<(String, String)>,
     pub guest: bool,
     screen: Option<(String, String)>,
@@ -142,37 +187,16 @@ impl Chat {
         self.attachment = None;
         self.session_id = uuid::Uuid::new_v4().to_string();
         self.messages.clear();
+        self.aside.clear();
         self.next_id = 1;
     }
 
     fn load(&mut self, session: ChatSession) {
+        let newest = session.newest();
         self.attachment = None;
         self.session_id = session.id;
-        self.messages = session
-            .messages
-            .into_iter()
-            .map(|m| Message {
-                id: m.id,
-                user: m.user,
-                interrupted: m.unfinished.is_some(),
-                resumes: m.unfinished.unwrap_or(0),
-                body: if m.unfinished.is_some() && m.body.is_empty() {
-                    INTERRUPTED.into()
-                } else {
-                    m.body
-                },
-                time: m.time,
-                model_tag: m.model_tag,
-                speed_tag: m.speed_tag,
-                blocks: restore_pictures(m.blocks),
-                steps: settled(m.steps),
-                context: m.context,
-                guarded: m.guarded,
-                heard: m.heard,
-                ..Message::default()
-            })
-            .collect();
-        let last_id = self.messages.iter().map(|m| m.id).max().unwrap_or(0);
+        self.aside = session.aside;
+        self.messages = session.messages.into_iter().map(Message::restored).collect();
         if let Some(time) = self
             .messages
             .last()
@@ -180,13 +204,13 @@ impl Chat {
             .map(|m| m.time.clone())
         {
             self.messages.push(Message {
-                id: last_id + 1,
+                id: newest + 1,
                 body: INTERRUPTED.into(),
                 time,
                 ..Message::default()
             });
         }
-        self.next_id = self.messages.iter().map(|m| m.id).max().unwrap_or(0) + 1;
+        self.next_id = self.messages.iter().map(|m| m.id).max().unwrap_or(0).max(newest) + 1;
         self.reconnect();
     }
 
@@ -344,31 +368,15 @@ impl Chat {
             let g = state.read();
             (g.settings.active_model.clone(), active_model_name(&g))
         };
-        let messages = self
-            .messages
-            .iter()
-            .map(|m| SavedMessage {
-                id: m.id,
-                user: m.user,
-                body: m.body.clone(),
-                time: m.time.clone(),
-                model_tag: m.model_tag.clone(),
-                speed_tag: m.speed_tag.clone(),
-                blocks: m.blocks.clone(),
-                steps: m.steps.clone(),
-                context: m.context,
-                guarded: m.guarded,
-                heard: m.heard.clone(),
-                unfinished: (m.streaming || m.interrupted).then_some(m.resumes),
-            })
-            .collect();
         state.write().upsert_session(ChatSession {
             id: self.session_id.clone(),
             title,
             model_id,
             model_name,
             updated_at: chrono::Utc::now().timestamp(),
-            messages,
+            messages: self.messages.iter().map(Message::saved).collect(),
+            aside: self.aside.clone(),
+            ..ChatSession::default()
         });
     }
 
@@ -458,12 +466,26 @@ impl Chat {
             id: self.next_id,
             user: true,
             body: prompt.clone(),
-            time: time.clone(),
+            time,
             screen,
             ..Message::default()
         });
+        self.next_id += 1;
+        self.reply_to(prompt, spoken, fresh, state, wake);
+        true
+    }
+
+    fn reply_to(
+        &mut self,
+        prompt: String,
+        spoken: Option<Spoken>,
+        fresh: bool,
+        state: &SharedState,
+        wake: Wake,
+    ) {
+        let time = chrono::Local::now().format("%H:%M").to_string();
         let history = self.history();
-        let mut request = self.request(prompt.clone(), history, state);
+        let mut request = self.request(prompt, history, state);
         self.create = false;
         if spoken.as_ref().is_some_and(|spoken| spoken.from.is_some()) {
             request.history = request.history.pop().into_iter().collect();
@@ -497,8 +519,8 @@ impl Chat {
             )
         };
 
-        let reply_id = self.next_id + 1;
-        self.next_id += 2;
+        let reply_id = self.next_id;
+        self.next_id += 1;
         self.messages.push(Message {
             id: reply_id,
             time,
@@ -512,7 +534,6 @@ impl Chat {
 
         request.reply = reply_id;
         self.turn = Some((reply_id, Turn::start(request, state.clone(), wake)));
-        true
     }
 
     fn request(&self, prompt: String, history: Vec<ChatMsg>, state: &SharedState) -> Request {
@@ -732,7 +753,7 @@ impl Chat {
             }
             if message.body.is_empty() {
                 message.body = if partial.is_empty() {
-                    "Generation stopped.".into()
+                    STOPPED.into()
                 } else {
                     partial
                 };
@@ -742,16 +763,94 @@ impl Chat {
     }
 
     pub fn regenerate(&mut self, state: &SharedState, wake: Wake) -> bool {
+        self.catch_up(state);
+        match self.messages.iter().rposition(|m| m.user) {
+            Some(at) => self.answer_again(at, state, wake),
+            None => false,
+        }
+    }
+
+    fn answer_again(&mut self, asked: usize, state: &SharedState, wake: Wake) -> bool {
         if self.pending() {
             return false;
         }
-        let Some(at) = self.messages.iter().rposition(|m| m.user) else {
+        self.create = self.shows_page();
+        if self.messages[asked + 1..].iter().any(Message::answered) {
+            self.put_aside(asked + 1);
+        } else {
+            self.messages.truncate(asked + 1);
+        }
+        let prompt = self.messages[asked].body.clone();
+        self.reply_to(prompt, None, false, state, wake);
+        true
+    }
+
+    pub fn edit(&mut self, id: u64, text: &str, state: &SharedState, wake: Wake) -> bool {
+        let text = text.trim();
+        let Some(at) = self.messages.iter().position(|m| m.user && m.id == id) else {
             return false;
         };
-        let prompt = self.messages[at].body.clone();
-        self.create = self.shows_page();
-        self.messages.truncate(at);
-        self.send(&prompt, state, wake)
+        if self.pending() || text.is_empty() {
+            return false;
+        }
+        if self.messages[at].body == text {
+            return self.answer_again(at, state, wake);
+        }
+        self.screen = self.messages[at].screen.clone();
+        self.put_aside(at);
+        self.send(text, state, wake)
+    }
+
+    fn before(&self, at: usize) -> u64 {
+        at.checked_sub(1).map_or(0, |before| self.messages[before].id)
+    }
+
+    fn put_aside(&mut self, from: usize) {
+        let mut after = self.before(from);
+        for message in self.messages.drain(from..) {
+            self.aside.push(Aside { after, message: message.saved() });
+            after = message.id;
+        }
+    }
+
+    fn versions(&self, at: usize) -> Vec<u64> {
+        let (after, shown) = (self.before(at), &self.messages[at]);
+        let others = self.aside.iter().filter(|aside| aside.after == after && aside.message.user == shown.user);
+        let mut ids: Vec<u64> = others.map(|aside| aside.message.id).chain([shown.id]).collect();
+        ids.sort_unstable();
+        ids
+    }
+
+    pub fn version(&self, id: u64) -> Option<(usize, usize)> {
+        let at = self.messages.iter().position(|m| m.id == id)?;
+        let ids = self.versions(at);
+        let place = ids.iter().position(|other| *other == id)?;
+        (ids.len() > 1).then_some((place + 1, ids.len()))
+    }
+
+    pub fn show_version(&mut self, id: u64, step: isize, state: &SharedState) -> bool {
+        if self.pending() {
+            return false;
+        }
+        let Some(at) = self.messages.iter().position(|m| m.id == id) else {
+            return false;
+        };
+        let ids = self.versions(at);
+        let place = ids.iter().position(|other| *other == id);
+        let wanted = place.and_then(|place| place.checked_add_signed(step)).and_then(|place| ids.get(place));
+        let Some(&wanted) = wanted else {
+            return false;
+        };
+        self.put_aside(at);
+        let mut next = Some(wanted);
+        while let Some(id) = next
+            && let Some(found) = self.aside.iter().position(|aside| aside.message.id == id)
+        {
+            self.messages.push(Message::restored(self.aside.remove(found).message));
+            next = self.aside.iter().filter(|aside| aside.after == id).map(|aside| aside.message.id).max();
+        }
+        self.persist(state);
+        true
     }
 }
 
@@ -807,7 +906,7 @@ fn apply(message: &mut Message, progress: Progress, stream: bool) {
                 message.speed_tag = Some(format!("{:.1} tok/s", stats.tok_per_sec));
             }
         }
-        Some(Err(err)) => message.body = format!("Local engine error: {err}"),
+        Some(Err(err)) => message.body = format!("{ENGINE_ERROR} {err}"),
         None => {
             if !text.is_empty() {
                 message.body = text;
@@ -833,7 +932,7 @@ pub fn checkpoint(state: &SharedState, session: &str, id: u64, progress: Progres
         if done {
             saved.unfinished = None;
             if message.body.is_empty() && message.blocks.is_empty() {
-                message.body = "Generation stopped.".into();
+                message.body = STOPPED.into();
             }
         }
         saved.body = message.body;
@@ -928,6 +1027,86 @@ mod tests {
 
         chat.delete_session(&first, &state);
         assert!(chat.messages.is_empty() && state.read().sessions.is_empty());
+    }
+
+    #[test]
+    fn an_edited_message_keeps_every_version_and_what_followed_it() {
+        let state = state();
+        let mut chat = Chat::restore(&state);
+        for question in ["first", "second"] {
+            chat.send(question, &state, Arc::new(|| {}));
+            finish(&mut chat, &state);
+        }
+        let bodies = |chat: &Chat| -> Vec<String> { chat.messages.iter().filter(|m| m.user).map(|m| m.body.clone()).collect() };
+        let id = chat.messages[0].id;
+        assert_eq!(chat.version(id), None);
+        assert!(!chat.edit(id, "  ", &state, Arc::new(|| {})));
+        assert!(chat.edit(id, "first, better", &state, Arc::new(|| {})));
+        finish(&mut chat, &state);
+        assert_eq!(bodies(&chat), ["first, better"]);
+
+        let mut chat = Chat::restore(&state);
+        let id = chat.messages[0].id;
+        assert_eq!(chat.version(id), Some((2, 2)));
+        assert!(!chat.show_version(id, 1, &state));
+        assert!(chat.show_version(id, -1, &state));
+        assert_eq!(bodies(&chat), ["first", "second"]);
+        assert_eq!(chat.version(chat.messages[0].id), Some((1, 2)));
+
+        chat.send("third", &state, Arc::new(|| {}));
+        finish(&mut chat, &state);
+        let mut ids: Vec<u64> = state.read().sessions[0].every_message().map(|m| m.id).collect();
+        let count = ids.len();
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!((ids.len(), count), (8, 8));
+    }
+
+    #[test]
+    fn a_new_reply_keeps_the_old_one_unless_it_failed() {
+        let state = state();
+        let mut chat = Chat::restore(&state);
+        chat.note("hi", "Hello.", &state);
+        assert!(chat.regenerate(&state, Arc::new(|| {})));
+        finish(&mut chat, &state);
+        let reply = chat.messages[1].id;
+        assert_eq!((chat.messages.len(), chat.version(reply)), (2, Some((2, 2))));
+        chat.messages[1].body = format!("{ENGINE_ERROR} no memory");
+        assert!(chat.regenerate(&state, Arc::new(|| {})));
+        finish(&mut chat, &state);
+        assert_eq!(chat.version(chat.messages[1].id), Some((2, 2)));
+        assert!(chat.show_version(chat.messages[1].id, -1, &state));
+        assert_eq!(chat.messages[1].body, "Hello.");
+    }
+
+    #[test]
+    fn a_named_pinned_and_filed_chat_stays_so_while_it_grows() {
+        let state = state();
+        let mut chat = Chat::restore(&state);
+        chat.note("what is rust", "A language.", &state);
+        let id = chat.session_id.clone();
+        {
+            let mut state = state.write();
+            state.rename_session(&id, "  My   notes ");
+            state.rename_session(&id, "   ");
+            state.pin_session(&id, true);
+            state.file_session(&id, Some("Work"));
+        }
+        chat.note("and c", "Also a language.", &state);
+        for number in 0..250 {
+            let mut other = Chat::default();
+            other.clear();
+            other.note(&format!("chat {number}"), "ok", &state);
+        }
+        let mut state = state.write();
+        let mine = state.sessions.iter().find(|session| session.id == id).cloned().unwrap();
+        assert_eq!((mine.title.as_str(), mine.pinned, mine.folder.as_deref()), ("My notes", true, Some("Work")));
+        assert_eq!((mine.messages.len(), state.sessions.len()), (4, 201));
+        let other = state.sessions[0].id.clone();
+        state.file_session(&other, Some("work"));
+        assert_eq!(state.folders(), ["Work"]);
+        state.change_folder("Work", None);
+        assert!(state.folders().is_empty());
     }
 
     #[test]
