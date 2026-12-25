@@ -116,7 +116,8 @@ impl InferenceEngine for Scripted {
     ) -> Result<GenerationStats, String> {
         if self.shape == Shape::Verdict {
             *self.script.checks.lock().unwrap() += 1;
-            let yes = self.script.verdicts.lock().unwrap().pop_front().unwrap_or(false);
+            let covered = matches!(messages.last(), Some(ChatMsg::User { text, .. }) if text == crate::agent::COVERED);
+            let yes = self.script.verdicts.lock().unwrap().pop_front().unwrap_or(covered);
             on_chunk(if yes { "yes" } else { "no" });
             return Ok(GenerationStats::default());
         }

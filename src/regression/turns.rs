@@ -345,3 +345,11 @@ fn work_in_the_users_browser_never_slips_into_orryns_own() {
     assert!(did.contains(&"Google Chrome typed: hussain@example.com".to_string()), "{did:?}");
     assert!(!did.iter().any(|one| one.starts_with("orryn's browser")), "{did:?}");
 }
+
+#[test]
+fn an_answer_from_memory_is_sent_back_when_the_request_needs_a_tool() {
+    let open = call("use_app", serde_json::json!({ "app": "Chrome", "task": "open the site", "link": "facebook.com" }));
+    let (_stage, mut run) = at_the_desk(&["Facebook is a social network.", &open, "Facebook is open."], 4);
+    run.model.script.judge(&[false, false, false]);
+    assert_eq!(run.ask("Open facebook.com in my Chrome"), "Facebook is open.");
+}

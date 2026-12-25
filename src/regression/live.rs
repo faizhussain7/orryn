@@ -288,9 +288,30 @@ const TALK: &[(&str, &[&str])] = &[
     ("What does wikipedia.org say about the Eiffel Tower?", &["orryn's browser"]),
 ];
 
+const CHAT: &[(&str, &[&str])] = &[
+    ("Hi, how are you today?", &[]),
+    ("Tell me a short joke", &[]),
+    ("Is it too late to start learning piano at 40?", &[]),
+    ("How do you say good morning in French?", &[]),
+    ("Write a two line birthday wish for my sister", &[]),
+    ("What is 17 times 23?", &[]),
+    ("Why is the sky blue?", &[]),
+    ("I feel a bit tired of work lately", &[]),
+];
+
 #[test]
 #[ignore = "needs ORRYN_MODEL, the name of an installed model file"]
 fn a_real_model_uses_the_users_own_apps_over_a_whole_talk() {
+    talk(TALK);
+}
+
+#[test]
+#[ignore = "needs ORRYN_MODEL, the name of an installed model file"]
+fn a_real_model_just_talks_when_there_is_nothing_to_do() {
+    talk(CHAT);
+}
+
+fn talk(turns: &[(&str, &[&str])]) {
     let stage = super::stage::Stage::set();
     let state = state();
     {
@@ -300,7 +321,7 @@ fn a_real_model_uses_the_users_own_apps_over_a_whole_talk() {
     }
     let mut chat = crate::chat::Chat::restore(&state);
     let mut wrong = 0;
-    for (said, wanted) in TALK {
+    for (said, wanted) in turns {
         let start = Instant::now();
         let spoken = agent::Spoken { language: "en".into(), ..Default::default() };
         chat.send_spoken(said, spoken, &state, Arc::new(|| {})).unwrap();
@@ -334,6 +355,6 @@ fn a_real_model_uses_the_users_own_apps_over_a_whole_talk() {
         }
         eprintln!("   = {}", message.body.replace('\n', "\n     "));
     }
-    eprintln!("\n{wrong} wrong of {}", TALK.len());
+    eprintln!("\n{wrong} wrong of {}", turns.len());
     llm::unload_cached_model(None);
 }

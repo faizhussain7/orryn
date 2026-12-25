@@ -1283,7 +1283,10 @@ impl InferenceEngine for LlamaEngine {
             }),
         };
         let mut musing = sampler(model, seed, page, steady, None);
-        let mut answering = sampler(model, seed, page, steady, grammar);
+        let mut answering = match grammar {
+            Some(verdict) if shape == Shape::Verdict => LlamaSampler::chain_simple([verdict, LlamaSampler::greedy()]),
+            grammar => sampler(model, seed, page, steady, grammar),
+        };
         let marks = profile.thoughts.clone();
         let leave: VecDeque<LlamaToken> =
             vocab.tokenize(marks.leave.as_bytes(), false, true).into();
