@@ -22,7 +22,11 @@ use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATU
 use super::desktop::Status;
 use crate::notify::Design;
 
-pub const NO_WINDOW: u32 = 0x0800_0000;
+const NO_WINDOW: u32 = 0x0800_0000;
+
+pub fn without_console(command: &mut Command) -> &mut Command {
+    command.creation_flags(NO_WINDOW)
+}
 
 pub fn status(key: &str) -> Status {
     if key != "location" {
@@ -121,12 +125,11 @@ pub fn battery() -> Option<Value> {
 
 pub fn powershell(script: &str) -> Command {
     let mut command = Command::new("powershell.exe");
-    command
+    without_console(&mut command)
         .args(["-NoProfile", "-NonInteractive", "-Command"])
         .arg(format!(
             "[Console]::OutputEncoding=[Text.Encoding]::UTF8; {script}"
-        ))
-        .creation_flags(NO_WINDOW);
+        ));
     command
 }
 

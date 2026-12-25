@@ -24,7 +24,14 @@ jobs:
     if: inputs.runs == ''
     uses: ./.github/workflows/build.yml
     with:
-      platform: ${{ inputs.macos && 'all' || 'no-macos' }}
+      platform: no-macos
+    secrets: inherit
+
+  macos:
+    if: inputs.macos && inputs.runs == ''
+    uses: ./.github/workflows/build.yml
+    with:
+      platform: macos
     secrets: inherit
 
   publish:
@@ -67,13 +74,13 @@ jobs:
           VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)"
           echo "VERSION=$VERSION" >>"$GITHUB_ENV"
           mkdir -p release
-          if [ "${{ inputs.macos }}" = true ]; then find artifacts/Orryn-macOS -name '*.dmg' -exec cp {} release/ \;; fi
+          if [ "${{ inputs.macos }}" = true ]; then find artifacts -name '*.dmg' -exec cp {} release/ \;; fi
           cp "$(find artifacts/Orryn-Android-release -name app-release.apk)" "release/Orryn-$VERSION-android-arm64.apk"
           cp "artifacts/Orryn-Windows-setup/Orryn-$VERSION-windows-x64-setup.exe" release/
           test -f artifacts/Orryn-Windows/orryn.exe
           test -f artifacts/Orryn-Windows/onnxruntime.dll
           (cd artifacts/Orryn-Windows && zip -q -9 "$GITHUB_WORKSPACE/release/Orryn-$VERSION-windows-x64.zip" ./*)
-          if [ "${{ inputs.macos }}" = true ]; then test -f "release/Orryn-$VERSION-macos-arm64.dmg"; fi
+          if [ "${{ inputs.macos && inputs.runs != '' }}" = true ]; then test -f "release/Orryn-$VERSION-macos-arm64.dmg"; fi
           (cd release && sha256sum Orryn-* >SHA256SUMS.txt)
           cat release/SHA256SUMS.txt
       - name: Write the notes
@@ -110,6 +117,8 @@ jobs:
           if [ "${{ inputs.macos }}" != true ]; then
             sed -i '/macos-arm64.dmg/d; /^\*\*macOS\./d' notes.md
             printf '\nThe macOS app for this version is not part of this release yet. On a Mac, use the newest version that has one from [all releases](https://github.com/faizhussain7/orryn/releases).\n' >>notes.md
+          elif [ ! -f "release/Orryn-$VERSION-macos-arm64.dmg" ]; then
+            printf '\nThe macOS app joins this release as soon as its build is done.\n' >>notes.md
           fi
           sed -i "s/@VERSION@/$VERSION/g" notes.md
       - name: Publish
@@ -126,3 +135,31 @@ jobs:
             --notes-file notes.md \
             --generate-notes \
             "${flags[@]}"
+
+  add-macos:
+    name: Add the macOS app
+    needs: [publish, macos]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: Orryn-macOS
+          path: release
+      - working-directory: release
+        run: |
+          set -euo pipefail
+          FILE="$(ls Orryn-*-macos-arm64.dmg)"
+          TAG="${FILE%-macos-arm64.dmg}"
+          TAG="v${TAG#Orryn-}"
+          gh release download "$TAG" --pattern SHA256SUMS.txt
+          sed -i "/  $FILE\$/d" SHA256SUMS.txt
+          sha256sum "$FILE" >>SHA256SUMS.txt
+          gh release upload "$TAG" SHA256SUMS.txt --clobber
+          gh release upload "$TAG" "$FILE" --clobber
+          gh release view "$TAG" --json body -q .body | sed '/^The macOS app joins this release/d' >notes.md
+          gh release edit "$TAG" --notes-file notes.md

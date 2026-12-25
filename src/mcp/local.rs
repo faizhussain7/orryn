@@ -142,9 +142,9 @@ impl Local {
         if let Some(home) = dirs::home_dir() {
             run.current_dir(home);
         }
-        #[cfg(target_os = "windows")]
-        std::os::windows::process::CommandExt::creation_flags(&mut run, crate::platform::windows::NO_WINDOW);
-        let mut child = run.spawn().map_err(|error| Fault::Said(format!("{command} could not start: {error}")))?;
+        let mut child = crate::platform::without_console(&mut run)
+            .spawn()
+            .map_err(|error| Fault::Said(format!("{command} could not start: {error}")))?;
         let (input, output, errors) = (child.stdin.take(), child.stdout.take(), child.stderr.take());
         let mut link = Self {
             child: Arc::new(Mutex::new(child)),
