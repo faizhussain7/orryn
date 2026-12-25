@@ -1,5 +1,5 @@
 use super::steps::{Keys, Step, Target, Weight, Way};
-use super::{App, Item, NOW, PHONE, Screen, TYPED, Work, called, failed, item, plain_search, searches, short, words};
+use super::{App, Item, NOW, PHONE, Screen, TYPED, Work, called, failed, fields, item, plain_search, searches, short, words};
 use crate::access::Access;
 use crate::browse;
 use crate::platform::screens;
@@ -512,9 +512,9 @@ impl Desk<'_> {
         let field = match into {
             Target::Item(number) => match item(*number) {
                 Some(found) => Some(found),
-                None => return missing(),
+                None => return refuse(format!("There is no item {number} on this screen. {}.", fields(&self.screen.items))),
             },
-            Target::Focus if self.web => return refuse("Give the number of the field to type in."),
+            Target::Focus if self.web => return refuse(format!("Give the number of the field to type in. {}.", fields(&self.screen.items))),
             Target::Focus => None,
             _ => return refuse("Tap that place first, then type without a number."),
         };

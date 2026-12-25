@@ -353,3 +353,15 @@ fn an_answer_from_memory_is_sent_back_when_the_request_needs_a_tool() {
     run.model.script.judge(&[false, false, false]);
     assert_eq!(run.ask("Open facebook.com in my Chrome"), "Facebook is open.");
 }
+
+#[test]
+fn a_wrong_field_number_is_answered_with_the_right_ones() {
+    let open = call("use_app", serde_json::json!({ "app": "WhatsApp", "task": "send Sara Khan: I am late" }));
+    let wrong = call("control", serde_json::json!({ "steps": ["type 9 'I am late'"] }));
+    let right = call("control", serde_json::json!({ "steps": ["type 3 'I am late'"] }));
+    let (stage, mut run) = at_the_desk(&[&open, &wrong, &right, "It is typed."], 6);
+    run.ask("Open WhatsApp and type to Sara Khan that I am late");
+    let result = run.model.script.seen(2).results.last().unwrap().clone();
+    assert!(result.contains("no item 9") && result.contains("3 “Message”"), "{result}");
+    assert!(stage.took().contains(&"WhatsApp typed: I am late".to_string()));
+}

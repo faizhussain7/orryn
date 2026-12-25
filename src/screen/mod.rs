@@ -27,6 +27,7 @@ const REMEMBERED: usize = 8;
 const UPDATES: usize = 4;
 const MOST_SCROLLS: usize = 5;
 const FINDS: usize = 8;
+const FIELDS: usize = 8;
 const FEW_ITEMS: usize = 3;
 const BEAT: Duration = Duration::from_millis(600);
 const SHOWING: Duration = Duration::from_secs(60);
@@ -210,6 +211,20 @@ fn called(item: &Item) -> String {
         })
     } else {
         format!("“{}”", short(&item.label, 60))
+    }
+}
+
+fn fields(items: &[Item]) -> String {
+    let fields: Vec<String> = (1..)
+        .zip(items)
+        .filter(|(_, item)| item.edit && item.kind != "password")
+        .take(FIELDS)
+        .map(|(number, item)| format!("{number} {}", called(item)))
+        .collect();
+    if fields.is_empty() {
+        "Nothing on it can be typed in yet, so first tap what opens a field".into()
+    } else {
+        format!("You can type in: {}", fields.join(", "))
     }
 }
 
@@ -513,11 +528,13 @@ pub fn stays(call: &ToolCall, seen: &[Item]) -> bool {
 pub fn fitted(step: &Step, seen: &[Item]) -> Result<Step, String> {
     let now = items();
     let mut step = step.clone();
+    let types = matches!(step, Step::Type { .. });
     for on in step.targets_mut() {
         match on {
             Target::Item(number) => {
                 let Some(old) = number.checked_sub(1).and_then(|at| seen.get(at)) else {
-                    return Err(format!("There is no item {number} on that screen"));
+                    let help = if types { fields(seen) } else { format!("Its numbers go from 1 to {}", seen.len()) };
+                    return Err(format!("There is no item {number} on that screen. {help}"));
                 };
                 *number = again(old, *number, &now)
                     .ok_or_else(|| format!("{} is not there any more, because the screen changed", called(old)))?;
