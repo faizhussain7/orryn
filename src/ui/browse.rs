@@ -1,3 +1,5 @@
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use parking_lot::Mutex;
 use rune::{El, NativeView, Tx, col, el, row};
 
@@ -6,9 +8,10 @@ use super::{App, MOBILE, Tab, icons, logo, motion};
 use crate::browse::{self, View, host, host_of};
 
 const HEAD: f32 = 48.0;
-pub const STRIP: f32 = 44.0;
-const BESIDE: f32 = 640.0;
-const STACKED: f32 = 520.0;
+const STRIP: f32 = 52.0;
+const CHAT: f32 = 520.0;
+const PAGE: f32 = 380.0;
+const WIDEST: f32 = 920.0;
 const NARROW: f32 = 420.0;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -16,7 +19,7 @@ pub enum Place {
     None,
     Strip,
     Beside(f32),
-    Above(f32),
+    Over,
 }
 
 #[derive(Default)]
@@ -24,9 +27,10 @@ pub struct Browser {
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     desk: desk::Desk,
     slot: NativeView,
-    seen: Option<(bool, bool, bool, String, String, String)>,
+    seen: Option<(bool, Option<bool>, bool, String, String, String)>,
     frame: Option<[f32; 4]>,
     placed: Mutex<Option<[f32; 4]>>,
+    over: AtomicBool,
 }
 
 impl Browser {
@@ -44,13 +48,21 @@ impl Browser {
         let _ = tx;
         let now = browse::view();
         let now = Some((
-            now.live, now.hidden, now.busy, now.url, now.title, now.doing,
+            now.live, now.shown, now.busy, now.url, now.title, now.doing,
         ));
         if self.seen == now {
             return false;
         }
         self.seen = now;
         true
+    }
+
+    pub fn tuck(&self) -> bool {
+        let over = browse::view().live && self.over.load(Ordering::Relaxed);
+        if over {
+            show(false);
+        }
+        over
     }
 
     pub fn arrange(&self, shown: bool) {
@@ -67,21 +79,31 @@ impl Browser {
     }
 }
 
-pub fn place(app: &App, width: f32, height: f32, split: bool, keyboard: bool) -> Place {
+pub fn place(app: &App, width: f32, split: bool) -> Place {
     let view = browse::view();
-    if !view.live || app.frozen || app.tab != Tab::Chat {
+    if !view.live || app.tab != Tab::Chat {
         return Place::None;
     }
-    if view.hidden && app.browser.started() {
-        return Place::Strip;
-    }
-    if split && width >= BESIDE {
-        Place::Beside((width * 0.5).clamp(300.0, 920.0))
-    } else if height >= STACKED && !(MOBILE && keyboard) {
-        Place::Above((height * 0.46).round())
+    let asking = app.chat.messages.last().is_some_and(|message| message.streaming && message.ask.is_some());
+    let ready = app.frozen || app.browser.started();
+    let place = fit(width, split, ready, view.shown, asking);
+    app.browser.over.store(place == Place::Over, Ordering::Relaxed);
+    place
+}
+
+fn fit(width: f32, split: bool, started: bool, shown: Option<bool>, asking: bool) -> Place {
+    let roomy = split && width >= CHAT + PAGE;
+    if roomy && (!started || shown != Some(false)) {
+        Place::Beside((width * 0.5).min(width - CHAT).min(WIDEST))
+    } else if !started || shown == Some(true) && !asking {
+        Place::Over
     } else {
         Place::Strip
     }
+}
+
+fn show(shown: bool) {
+    browse::change(|view| view.shown = Some(shown));
 }
 
 pub fn covered(app: &App) -> bool {
@@ -150,25 +172,25 @@ pub fn strip(pal: &Pal) -> El {
         .w_full()
         .h(STRIP)
         .shrink()
-        .px(14.0)
+        .pl(14.0)
+        .pr(6.0)
         .gap(10.0)
         .center_y()
+        .radius(18.0)
         .fill(pal.card)
-        .child(logo::mark(pal, "browser-mark", 16.0, view.busy))
+        .border(1.0, pal.border)
+        .transition(motion::arrive())
+        .child(logo::mark(pal, "browser-mark", 18.0, view.busy))
         .child(names(&view, pal))
+        .child(pill(pal, "browser-show", "Show page", true).on_press(|_: &mut App| show(true)))
         .child(
-            pill(pal, "browser-show", "Show browser", true)
-                .h(30.0)
-                .on_press(|_: &mut App| browse::change(|view| view.hidden = false)),
-        )
-        .child(
-            icon_button(pal, "browser-strip-close", &icons::CLOSE, "Close browser")
-                .size(32.0, 32.0)
+            icon_button(pal, "browser-strip-close", &icons::CLOSE, "Close page")
+                .size(40.0, 40.0)
                 .on_press(|_: &mut App| close()),
         )
 }
 
-pub fn panel(app: &App, pal: &Pal, width: f32) -> El {
+pub fn panel(app: &App, pal: &Pal, width: f32, over: bool) -> El {
     let view = browse::view();
     let mut head = row()
         .w_full()
@@ -197,26 +219,22 @@ pub fn panel(app: &App, pal: &Pal, width: f32) -> El {
         );
     }
     let url = view.url.clone();
-    head = head
-        .child(
-            icon_button(
-                pal,
-                "browser-outside",
-                &icons::SHARE,
-                "Open in a full browser",
-            )
-            .on_press(move |app: &mut App, tx: &mut Tx| {
-                app.card_action(crate::genui::GenUiAction::OpenUrl(url.clone()), tx)
-            }),
-        )
-        .child(
-            icon_button(pal, "browser-hide", &icons::DOWN, "Hide browser")
-                .on_press(|_: &mut App| browse::change(|view| view.hidden = true)),
-        )
-        .child(
-            icon_button(pal, "browser-close", &icons::CLOSE, "Close browser")
-                .on_press(|_: &mut App| close()),
+    head = head.child(
+        icon_button(pal, "browser-outside", &icons::SHARE, "Open in your own browser").on_press(
+            move |app: &mut App, tx: &mut Tx| app.card_action(crate::genui::GenUiAction::OpenUrl(url.clone()), tx),
+        ),
+    );
+    let hide = if over {
+        pill(pal, "browser-hide", "Back to chat", true)
+    } else {
+        icon_button(pal, "browser-hide", &icons::DOWN, "Hide page")
+    };
+    head = head.child(hide.on_press(|_: &mut App| show(false)));
+    if !over || width >= NARROW {
+        head = head.child(
+            icon_button(pal, "browser-close", &icons::CLOSE, "Close page").on_press(|_: &mut App| close()),
         );
+    }
     let mut page = el()
         .key("browser-page")
         .w_full()
@@ -389,5 +407,31 @@ mod desk {
             }
             view.with_url(url).build_as_child(slot).ok()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CHAT, PAGE, Place, fit};
+
+    #[test]
+    fn a_page_never_squeezes_the_chat() {
+        for width in [320, 420, 640, 760, 899, 900, 1040, 1300, 1800, 2600] {
+            for shown in [None, Some(true), Some(false)] {
+                for started in [true, false] {
+                    if let Place::Beside(page) = fit(width as f32, true, started, shown, false) {
+                        assert!(page >= PAGE && width as f32 - page >= CHAT, "{width} {page}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_small_window_keeps_the_chat_until_the_page_is_asked_for() {
+        assert!(fit(390.0, false, true, None, false) == Place::Strip);
+        assert!(fit(390.0, false, true, Some(true), false) == Place::Over);
+        assert!(fit(390.0, false, true, Some(true), true) == Place::Strip, "a question to the user comes first");
+        assert!(fit(1200.0, true, true, Some(false), false) == Place::Strip);
     }
 }

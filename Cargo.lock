@@ -3386,7 +3386,7 @@ dependencies = [
 
 [[package]]
 name = "orryn"
-version = "6.0.0"
+version = "6.1.0"
 dependencies = [
  "argon2",
  "base64 0.22.1",

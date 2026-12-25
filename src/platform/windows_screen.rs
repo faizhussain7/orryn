@@ -202,7 +202,7 @@ fn raise(window: HWND) -> bool {
     unsafe { GetForegroundWindow() == window }
 }
 
-pub fn open(id: &str, name: &str) -> Result<Value, String> {
+pub fn open(id: &str, name: &str, link: &str) -> Result<Value, String> {
     let ready = windows_open()
         .into_iter()
         .find(|window| matches(*window, name))
@@ -232,6 +232,12 @@ pub fn open(id: &str, name: &str) -> Result<Value, String> {
             }
             std::thread::sleep(Duration::from_millis(250));
         }
+    }
+    if !link.is_empty() {
+        combination("t", &[json!("ctrl")])?;
+        std::thread::sleep(Duration::from_millis(400));
+        write(link);
+        key(VK_RETURN);
     }
     read(true)?;
     after()

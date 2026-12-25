@@ -1108,6 +1108,7 @@ impl App {
                     || self.chat_menu.take().is_some()
                     || self.sheet.take().is_some()
                     || self.tab == Tab::Chat && self.leave_extras()
+                    || self.tab == Tab::Chat && self.browser.tuck()
                 {
                     true
                 } else if self.close_compare() || self.tab == Tab::Settings && self.close_setting() {
@@ -1161,6 +1162,7 @@ pub struct Layout {
     pub under_bar: f32,
     pub over_dock: f32,
     pub margin: f32,
+    pub strip: bool,
 }
 
 pub fn toast_line(app: &App, pal: &Pal, width: f32) -> Option<El> {
@@ -1221,30 +1223,20 @@ fn view(app: &App, cx: &mut Cx<App>) -> El {
         0.0
     };
     let room_w = width - left - right - nav_w;
-    let browser = browse::place(
-        app,
-        room_w,
-        height - top - bottom,
-        wide || rail,
-        keyboard > 0.0,
-    );
+    let browser = browse::place(app, room_w, wide || rail);
     let content_w = match browser {
         browse::Place::Beside(taken) => room_w - taken,
         _ => room_w,
     };
-    let taken_h = match browser {
-        browse::Place::Above(taken) => taken,
-        browse::Place::Strip => browse::STRIP,
-        _ => 0.0,
-    };
     let typing = rail && keyboard > 0.0;
     let warning = app.state.read().storage_warning.clone();
-    let glass = !wide && !typing && warning.is_none() && taken_h == 0.0;
+    let over = browser == browse::Place::Over;
+    let glass = !wide && !typing && warning.is_none() && !over;
     let layout = Layout {
         wide,
         width: width - left - right,
         content_w,
-        height: height - top - bottom - taken_h,
+        height: height - top - bottom,
         touch: cx.touch_controls(),
         under_bar: if glass { TOP_BAR + top } else { 0.0 },
         over_dock: if !wide && !rail && keyboard <= 0.0 {
@@ -1253,6 +1245,7 @@ fn view(app: &App, cx: &mut Cx<App>) -> El {
             0.0
         },
         margin: top.max(bottom).max(bar) + 8.0,
+        strip: browser == browse::Place::Strip,
     };
 
     let page = match app.tab {
@@ -1266,7 +1259,7 @@ fn view(app: &App, cx: &mut Cx<App>) -> El {
     let mut main = col().grow(1.0).min_w(0.0).h_full().min_h(0.0);
     if !wide && !glass {
         main = main.pt(top);
-        if !typing {
+        if !typing && !over {
             main = main.child(top_bar(app, &pal));
         }
     }
@@ -1285,32 +1278,12 @@ fn view(app: &App, cx: &mut Cx<App>) -> El {
                 ),
         );
     }
-    match browser {
-        browse::Place::Above(taken) => {
-            main = main
-                .child(
-                    col()
-                        .key("browser-above")
-                        .w_full()
-                        .h(taken - 1.0)
-                        .shrink()
-                        .child(browse::panel(app, &pal, content_w)),
-                )
-                .child(theme::divider(&pal));
-        }
-        browse::Place::Strip => {
-            main = main
-                .child(browse::strip(&pal).h(browse::STRIP - 1.0))
-                .child(theme::divider(&pal));
-        }
-        _ => {}
-    }
     app.browser.arrange(
-        matches!(browser, browse::Place::Above(_) | browse::Place::Beside(_))
+        matches!(browser, browse::Place::Over | browse::Place::Beside(_))
             && !browse::covered(app),
     );
     let beside = match browser {
-        browse::Place::Beside(taken) => Some((taken, browse::panel(app, &pal, taken))),
+        browse::Place::Beside(taken) => Some((taken, browse::panel(app, &pal, taken, false))),
         _ => None,
     };
     let body = col()
@@ -1319,7 +1292,7 @@ fn view(app: &App, cx: &mut Cx<App>) -> El {
         .grow(1.0)
         .min_h(0.0)
         .transition(motion::page(app.side))
-        .child(page);
+        .child(if over { browse::panel(app, &pal, content_w, true) } else { page });
     let mut stage = col().w_full().grow(1.0).min_h(0.0).child(body);
     if glass {
         stage = stage.child(
@@ -1336,7 +1309,7 @@ fn view(app: &App, cx: &mut Cx<App>) -> El {
     let toast = (app.tab != Tab::Chat)
         .then(|| toast_line(app, &pal, (content_w - 28.0).min(COLUMN)))
         .flatten();
-    if !wide && !rail && keyboard <= 0.0 {
+    if !wide && !rail && !over && keyboard <= 0.0 {
         let mut floating = col()
             .key("floating-dock")
             .pin(Some(0.0), None, Some(0.0), Some(0.0))

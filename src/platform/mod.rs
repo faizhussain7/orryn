@@ -65,6 +65,10 @@ fn call<T: DeserializeOwned>(method: &str, args: Value) -> Result<T, String> {
         ok: Option<Value>,
         err: Option<String>,
     }
+    #[cfg(test)]
+    if let Some(reply) = crate::regression::stage::reply(method, &args) {
+        return serde_json::from_value(reply?).map_err(|e| format!("{method}: {e}"));
+    }
     let reply = raw_call(method, &args.to_string())?;
     let reply: Reply = serde_json::from_str(&reply).map_err(|e| format!("{method}: {e}"))?;
     if let Some(err) = reply.err {
@@ -227,8 +231,8 @@ pub mod screens {
         call("screenFind", json!({ "app": app }))
     }
 
-    pub fn open(app: &App) -> Result<Screen, String> {
-        call("screenOpen", json!({ "id": app.id, "name": app.name }))
+    pub fn open(app: &App, link: &str) -> Result<Screen, String> {
+        call("screenOpen", json!({ "id": app.id, "name": app.name, "link": link }))
     }
 
     pub fn look() -> Result<Screen, String> {

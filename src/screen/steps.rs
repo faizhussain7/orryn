@@ -817,16 +817,16 @@ pub fn read_all(value: &Value) -> (Vec<Step>, String) {
 
 pub fn help(sees: bool) -> String {
     let own = if PHONE {
-        "tap 4, hold 4, type 3 'text' enter, scroll down, swipe left, drag 3 to 9, zoom in, back, home, recent apps, notifications, quick settings, open Maps"
+        "tap N, hold N, type N 'words' enter, scroll down, swipe left, drag N to N, zoom in, back, home, recent apps, notifications, quick settings, open Maps"
     } else {
-        "tap 4, double 4, hold 4 for its menu, type 3 'text' enter, key cmd+l, scroll down, drag 3 to 9, zoom in, open Notes"
+        "tap N, double N, hold N for its menu, type N 'words' enter, key cmd+l, scroll down, drag N to N, zoom in, open Notes"
     };
     let picture = if sees {
         " picture shows you the screen itself, then tap at 500 300 presses a place in it, counted 0 to 1000 across and down."
     } else {
         ""
     };
-    format!("Steps are: {own}, find 'words' (scrolls until they show), wait 2, wait 'words', look, point 4 'what to do' (marks it for the user and waits until they did it).{picture}")
+    format!("Steps are, with an item's own number from the screen for N: {own}, find 'words' (scrolls until they show), wait 2, wait 'words', look, point N 'what to do' (marks it for the user and waits until they did it).{picture}")
 }
 
 #[cfg(test)]
@@ -965,8 +965,9 @@ mod tests {
     fn every_step_the_help_names_can_be_read() {
         for sees in [false, true] {
             let help = help(sees);
-            let list = help.trim_start_matches("Steps are: ").split('.').next().unwrap();
-            for step in list.split(", ") {
+            let (_, list) = help.split_once(": ").unwrap();
+            for step in list.split('.').next().unwrap().split(", ") {
+                let step = step.replace(" N", " 4");
                 let step = step.split(" (").next().unwrap().replace(" for its menu", "").replace(" enter", "");
                 assert!(read(&step).is_some(), "{step}");
             }

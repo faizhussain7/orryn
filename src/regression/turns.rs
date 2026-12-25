@@ -215,7 +215,7 @@ fn a_spoken_turn_asks_for_a_short_answer_and_brings_its_facts() {
     let answer = run.hear("what is on my calendar today", Some("15:00 Dentist")).to_string();
     assert!(answer.contains("dentist"), "{answer}");
     let last = run.model.script.seen(0).last_user().to_string();
-    assert!(last.contains("Spoken aloud") && last.contains("15:00 Dentist"), "{last}");
+    assert!(last.contains(crate::agent::SPOKEN) && last.contains("15:00 Dentist"), "{last}");
 }
 
 #[test]
@@ -266,4 +266,102 @@ fn a_locked_phone_gets_no_memories_and_no_device_tools() {
     let locked = run.model.script.seen(1);
     assert!(!locked.context.contains("4411"), "{}", locked.context);
     assert!(!locked.tools.iter().any(|tool| tool == "list_events"), "{:?}", locked.tools);
+}
+
+fn call(name: &str, arguments: serde_json::Value) -> String {
+    format!("<tool_call>{}</tool_call>", serde_json::json!({ "name": name, "arguments": arguments }))
+}
+
+fn at_the_desk(replies: &[&str], answers: usize) -> (super::stage::Stage, Run) {
+    let stage = super::stage::Stage::set();
+    let mut run = Run::with(replies);
+    let mut state = run.state.write();
+    state.settings.web_search = true;
+    state.settings.access = crate::access::Access::Ask;
+    drop(state);
+    run.answers = vec![crate::agent::Answer::Yes; answers];
+    (stage, run)
+}
+
+#[test]
+fn a_site_opens_in_the_browser_the_user_named_and_nowhere_else() {
+    let open = call("use_app", serde_json::json!({ "app": "Chrome", "task": "open the site", "link": "facebook.com" }));
+    let (stage, mut run) = at_the_desk(&[&open, "Facebook is open in your Chrome."], 4);
+    run.ask("No, open facebook.com in my Chrome, not yours");
+    let did = stage.took();
+    assert!(did.contains(&"Google Chrome went to: https://facebook.com".to_string()), "{did:?}");
+    assert!(!did.iter().any(|one| one.starts_with("orryn's browser")), "{did:?}");
+}
+
+#[test]
+fn naming_a_site_opens_nothing_until_the_model_decides() {
+    let (stage, mut run) = at_the_desk(&["It is a social network."], 0);
+    assert_eq!(run.ask("What is facebook.com?"), "It is a social network.");
+    assert!(stage.took().is_empty());
+}
+
+#[test]
+fn a_browser_says_where_it_is_and_how_to_go_elsewhere() {
+    let first = call("use_app", serde_json::json!({ "app": "browser", "task": "read it", "link": "wikipedia.org" }));
+    let again = call("use_app", serde_json::json!({ "app": "Chrome", "task": "type the mail on the Facebook page" }));
+    let (_stage, mut run) = at_the_desk(&[&first, &again, "Done."], 6);
+    run.ask("Open wikipedia.org in my browser, then type my mail on Facebook");
+    let results = run.model.script.seen(2).results;
+    let last = results.last().unwrap();
+    assert!(last.contains("It is on wikipedia.org now") && last.contains("use_app again with link"), "{last}");
+}
+
+#[test]
+fn a_terminal_opens_but_is_never_typed_in() {
+    let open = call("use_app", serde_json::json!({ "app": "Terminal", "task": "find the newest file" }));
+    let (stage, mut run) = at_the_desk(&[&open, "Terminal is open."], 1);
+    run.ask("Open my terminal and find something");
+    let result = run.model.script.seen(1).results.last().unwrap().clone();
+    assert!(result.contains("run_command"), "{result}");
+    assert_eq!(stage.took(), ["Terminal came to the front"]);
+}
+
+#[test]
+fn saying_it_cannot_after_earlier_work_is_sent_back() {
+    let open = call("use_app", serde_json::json!({ "app": "Chrome", "task": "open the site", "link": "facebook.com" }));
+    let (_stage, mut run) = at_the_desk(&[&open, "I cannot control your Chrome.", "Facebook is open."], 4);
+    run.model.script.judge(&[true, false]);
+    assert_eq!(run.ask("Open facebook.com in my Chrome"), "Facebook is open.");
+}
+
+#[test]
+fn work_in_the_users_browser_never_slips_into_orryns_own() {
+    let open = call("use_app", serde_json::json!({ "app": "Chrome", "task": "type the mail", "link": "facebook.com" }));
+    let wrong = call("browser", serde_json::json!({ "action": "extract", "item": "1" }));
+    let again = call("browse", serde_json::json!({ "target": "https://www.facebook.com" }));
+    let right = call("control", serde_json::json!({ "steps": ["type 5 'hussain@example.com'"] }));
+    let (stage, mut run) = at_the_desk(&[&open, &wrong, &again, &right, "The mail is typed."], 6);
+    run.ask("In my Chrome go to facebook.com and type hussain@example.com");
+    for turn in [2, 3] {
+        let result = run.model.script.seen(turn).results.last().unwrap().clone();
+        assert!(result.contains("Google Chrome") && result.contains("control"), "{result}");
+    }
+    let did = stage.took();
+    assert!(did.contains(&"Google Chrome typed: hussain@example.com".to_string()), "{did:?}");
+    assert!(!did.iter().any(|one| one.starts_with("orryn's browser")), "{did:?}");
+}
+
+#[test]
+fn an_answer_from_memory_is_sent_back_when_the_request_needs_a_tool() {
+    let open = call("use_app", serde_json::json!({ "app": "Chrome", "task": "open the site", "link": "facebook.com" }));
+    let (_stage, mut run) = at_the_desk(&["Facebook is a social network.", &open, "Facebook is open."], 4);
+    run.model.script.judge(&[false, false, false]);
+    assert_eq!(run.ask("Open facebook.com in my Chrome"), "Facebook is open.");
+}
+
+#[test]
+fn a_wrong_field_number_is_answered_with_the_right_ones() {
+    let open = call("use_app", serde_json::json!({ "app": "WhatsApp", "task": "send Sara Khan: I am late" }));
+    let wrong = call("control", serde_json::json!({ "steps": ["type 9 'I am late'"] }));
+    let right = call("control", serde_json::json!({ "steps": ["type 3 'I am late'"] }));
+    let (stage, mut run) = at_the_desk(&[&open, &wrong, &right, "It is typed."], 6);
+    run.ask("Open WhatsApp and type to Sara Khan that I am late");
+    let result = run.model.script.seen(2).results.last().unwrap().clone();
+    assert!(result.contains("no item 9") && result.contains("3 “Message”"), "{result}");
+    assert!(stage.took().contains(&"WhatsApp typed: I am late".to_string()));
 }

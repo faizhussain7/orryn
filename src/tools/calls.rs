@@ -691,16 +691,21 @@ fn parse_tool_value(val: &Value, seq: usize) -> Option<Read> {
         "use_app" => {
             let app = [arg_str("app"), arg_str("name")].concat();
             let task = arg_str("task");
-            let ours = ["browser", "web browser", "orryn browser", "orryn's browser"]
-                .contains(&app.to_lowercase().trim());
+            let ours = ["orryn browser", "orryn's browser"].contains(&app.to_lowercase().trim());
+            let link = [arg_str("link"), arg_str("url"), arg_str("site")]
+                .iter()
+                .map(String::as_str)
+                .chain(task.split_whitespace().filter(|_| ours))
+                .filter(|_| ours || crate::screen::browser(&app))
+                .find_map(crate::browse::address)
+                .unwrap_or_default();
             (!app.is_empty()).then(|| {
-                if ours && !task.is_empty() {
-                    let link = task.split_whitespace().find_map(crate::browse::address);
-                    on_web(link.as_deref().unwrap_or(&task), task.clone())
-                } else if only_opens(&task, &app) {
+                if ours && !(link.is_empty() && task.is_empty()) {
+                    on_web(if link.is_empty() { &task } else { &link }, task.clone())
+                } else if link.is_empty() && only_opens(&task, &app) {
                     ToolCall::OpenApp { name: app }
                 } else {
-                    ToolCall::UseApp { app, task }
+                    ToolCall::UseApp { app, task, link }
                 }
             })
         }

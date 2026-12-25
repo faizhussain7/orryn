@@ -1,11 +1,13 @@
 use super::steps::{Keys, Step, Target, Weight, Way};
-use super::{Item, NOW, PHONE, Screen, TYPED, Work, called, failed, item, plain_search, searches, short, words};
+use super::{App, Item, NOW, PHONE, Screen, TYPED, Work, called, failed, fields, item, plain_search, searches, short, words};
 use crate::access::Access;
 use crate::browse;
 use crate::platform::screens;
-use crate::tools::{Approval, Check, ToolCall};
+use crate::tools::{Approval, Check, ToolCall, ToolOutput, plain_output};
 
 pub const SHADE: &str = "android.shade";
+const TERMINALS: &str = "terminals";
+const OPENED: &[&str] = &[TERMINALS, "password apps", "banking and payment apps"];
 
 fn refuse(text: impl Into<String>) -> Check {
     Check::Refuse(failed(text))
@@ -64,6 +66,42 @@ fn looks_only(step: &Step) -> bool {
     )
 }
 
+const BROWSERS: &[&str] = &[
+    "chrome", "edge", "firefox", "brave", "opera", "vivaldi", "chromium", "arc", "duckduckgo", "samsung internet", "safari",
+];
+
+pub fn browser(name: &str) -> bool {
+    let name = words(&name.to_lowercase()).join(" ");
+    unnamed(&name) || BROWSERS.iter().any(|one| format!(" {name} ").contains(&format!(" {one} ")))
+}
+
+pub fn already_open(call: &ToolCall, work: &Work) -> Option<String> {
+    let ToolCall::Browse { url, .. } = call else {
+        return None;
+    };
+    let now = NOW.lock().clone().filter(|now| !now.web() && work.apps.contains(&now.id) && browser(&now.name))?;
+    (browse::host_of(&shows(&now)?) == browse::host_of(url)).then(|| {
+        format!("Not opened again: that site is already open in {}, the user's own browser. Go on there with control.", now.name)
+    })
+}
+
+pub fn shows(screen: &Screen) -> Option<String> {
+    screen.items.iter().filter(|item| item.edit).find_map(|item| browse::address(&item.value))
+}
+
+fn unnamed(name: &str) -> bool {
+    ["browser", "web browser", "default browser"].contains(&name.trim().to_lowercase().as_str())
+}
+
+pub fn find(app: &str) -> Result<App, String> {
+    if unnamed(app)
+        && let Some(found) = BROWSERS.iter().find_map(|one| screens::find(one).ok())
+    {
+        return Ok(found);
+    }
+    screens::find(app.trim())
+}
+
 pub fn blocked(id: &str, name: &str) -> Option<&'static str> {
     const PARTS: &[(&str, &str)] = &[
         ("orryn", "itself"),
@@ -71,14 +109,14 @@ pub fn blocked(id: &str, name: &str) -> Option<&'static str> {
         ("packageinstaller", "installers and permission screens"),
         ("permissioncontroller", "installers and permission screens"),
         ("securityagent", "installers and permission screens"),
-        ("terminal", "terminals"),
-        ("termux", "terminals"),
-        ("iterm", "terminals"),
-        ("powershell", "terminals"),
-        ("alacritty", "terminals"),
-        ("ghostty", "terminals"),
-        ("wezterm", "terminals"),
-        ("scripteditor", "terminals"),
+        ("terminal", TERMINALS),
+        ("termux", TERMINALS),
+        ("iterm", TERMINALS),
+        ("powershell", TERMINALS),
+        ("alacritty", TERMINALS),
+        ("ghostty", TERMINALS),
+        ("wezterm", TERMINALS),
+        ("scripteditor", TERMINALS),
         ("keychain", "password apps"),
         ("password", "password apps"),
         ("bitwarden", "password apps"),
@@ -95,9 +133,9 @@ pub fn blocked(id: &str, name: &str) -> Option<&'static str> {
         ("binance", "banking and payment apps"),
     ];
     const WORDS: &[(&str, &str)] = &[
-        ("cmd", "terminals"),
-        ("kitty", "terminals"),
-        ("warp", "terminals"),
+        ("cmd", TERMINALS),
+        ("kitty", TERMINALS),
+        ("warp", TERMINALS),
         ("regedit", "the registry"),
         ("authy", "password apps"),
         ("upi", "banking and payment apps"),
@@ -126,6 +164,18 @@ pub fn blocked(id: &str, name: &str) -> Option<&'static str> {
                 .find(|(word, _)| names.iter().any(|name| name == word))
         })
         .map(|(_, kind)| *kind)
+}
+
+pub fn leave_open(name: &str, kind: &str) -> ToolOutput {
+    if !crate::platform::intents::open_app(name) {
+        return failed(format!("{name} could not be opened."));
+    }
+    let next = if kind == TERMINALS {
+        "Orryn does not type in it. To run or find something there, call run_command now, then tell the user the result."
+    } else {
+        "Orryn does not use it. The user goes on from there."
+    };
+    plain_output(&format!("Opened {name}"), true, format!("{name} is open on the user's screen. {next}"))
 }
 
 pub fn settings(screen: &Screen) -> bool {
@@ -298,8 +348,14 @@ pub fn check(call: &ToolCall, access: Access, outside: bool, work: &mut Work) ->
     match call {
         ToolCall::Browse { .. } => return Check::Go,
         ToolCall::UseApp { app, .. } => {
-            return match screens::find(app.trim()) {
-                Ok(found) => meet(&found.id, &found.name, access, outside, work),
+            return match find(app) {
+                Ok(found) => match blocked(&found.id, &found.name).filter(|kind| OPENED.contains(kind)) {
+                    Some(kind) => {
+                        work.left = Some((found.name, kind));
+                        Check::Go
+                    }
+                    None => meet(&found.id, &found.name, access, outside, work),
+                },
                 Err(error) => refuse(error),
             };
         }
@@ -456,9 +512,9 @@ impl Desk<'_> {
         let field = match into {
             Target::Item(number) => match item(*number) {
                 Some(found) => Some(found),
-                None => return missing(),
+                None => return refuse(format!("There is no item {number} on this screen. {}.", fields(&self.screen.items))),
             },
-            Target::Focus if self.web => return refuse("Give the number of the field to type in."),
+            Target::Focus if self.web => return refuse(format!("Give the number of the field to type in. {}.", fields(&self.screen.items))),
             Target::Focus => None,
             _ => return refuse("Tap that place first, then type without a number."),
         };
@@ -509,7 +565,10 @@ impl Desk<'_> {
 
     fn browser(&self, action: &str, text: &str, number: usize) -> Check {
         if !self.web {
-            return refuse("This works only on a page open in the browser. Use browse first.");
+            return refuse(format!(
+                "Not done: that tool is only for your own browser, and you are in {}, the user's own app. Go on there with control.",
+                self.screen.name
+            ));
         }
         if !browse::ACTIONS.contains(&action) {
             return refuse("Unknown browser action.");

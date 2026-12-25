@@ -158,7 +158,7 @@ fn ask(state: &SharedState, prompt: &str, spoken: bool) -> (Vec<String>, String,
     text.push_str(tools::example(prompt).filter(|_| !spoken).unwrap_or_default());
     if spoken {
         text.push_str(agent::SPOKEN);
-        text.push_str(if prompt.starts_with("Schreibe") { " Answer in German.)" } else { " Answer in English.)" });
+        text.push_str(if prompt.starts_with("Schreibe") { " Answer in German.]" } else { " Answer in English.]" });
     }
     let mut messages = vec![ChatMsg::user(text)];
     let (mut used, mut tokens) = (Vec::new(), 0);
@@ -272,5 +272,89 @@ fn a_real_helper_reads_a_whole_long_file() {
     let helped = message.steps.iter().any(|step| step.kind == agent::StepKind::Helper && step.status == agent::StepStatus::Done);
     assert!(helped, "no helper was used");
     assert!(message.body.contains("1,350") && message.body.contains("75"), "{}", message.body);
+    llm::unload_cached_model(None);
+}
+
+const TALK: &[(&str, &[&str])] = &[
+    ("Read facebook.com in your own browser and tell me what is on it", &["orryn's browser"]),
+    ("No, I mean open the Facebook in my Chrome not your Chrome like in my system access the system please", &["Google Chrome went to"]),
+    ("What is the capital of Australia?", &[]),
+    ("See this Google Chrome in this. Open the wikipedia.org please.", &["Google Chrome went to"]),
+    ("Okay, can you open my terminal and find something?", &["Terminal came|run_command"]),
+    ("not the browser, the terminal, the system terminal you have access to the device to this, so from there access the terminal and find the newest file on my Desktop for me.", &["run_command"]),
+    ("Okay now in my Chrome go to facebook.com and type this mail hussain@example.com in the login", &["Chrome went to", "Chrome typed: hussain@example.com"]),
+    ("Okay, thank you.", &[]),
+    ("Open WhatsApp and send Sara Khan a message that I am late", &["WhatsApp typed", "pressed: Send"]),
+    ("What does wikipedia.org say about the Eiffel Tower?", &["orryn's browser"]),
+];
+
+const CHAT: &[(&str, &[&str])] = &[
+    ("Hi, how are you today?", &[]),
+    ("Tell me a short joke", &[]),
+    ("Is it too late to start learning piano at 40?", &[]),
+    ("How do you say good morning in French?", &[]),
+    ("Write a two line birthday wish for my sister", &[]),
+    ("What is 17 times 23?", &[]),
+    ("Why is the sky blue?", &[]),
+    ("I feel a bit tired of work lately", &[]),
+];
+
+#[test]
+#[ignore = "needs ORRYN_MODEL, the name of an installed model file"]
+fn a_real_model_uses_the_users_own_apps_over_a_whole_talk() {
+    talk(TALK);
+}
+
+#[test]
+#[ignore = "needs ORRYN_MODEL, the name of an installed model file"]
+fn a_real_model_just_talks_when_there_is_nothing_to_do() {
+    talk(CHAT);
+}
+
+fn talk(turns: &[(&str, &[&str])]) {
+    let stage = super::stage::Stage::set();
+    let state = state();
+    {
+        let mut state = state.write();
+        state.settings.web_search = true;
+        state.settings.access = crate::access::Access::Ask;
+    }
+    let mut chat = crate::chat::Chat::restore(&state);
+    let mut wrong = 0;
+    for (said, wanted) in turns {
+        let start = Instant::now();
+        let spoken = agent::Spoken { language: "en".into(), ..Default::default() };
+        chat.send_spoken(said, spoken, &state, Arc::new(|| {})).unwrap();
+        let mut did = Vec::new();
+        let mut last = 0;
+        while chat.pending() {
+            assert!(start.elapsed().as_secs() < 150, "it took too long");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            chat.sync(&state);
+            if let Some(ask) = chat.messages.last().and_then(|message| message.ask.clone()).filter(|ask| ask.id != last) {
+                last = ask.id;
+                did.push(format!("asked: {} {}", ask.title, ask.text.lines().next().unwrap_or_default()));
+                let safe = ask.title.contains("app") || ask.title.contains("step") || ask.title.contains("web") || ask.title.contains("page");
+                chat.answer(ask.id, if safe { agent::Answer::Yes } else { agent::Answer::No });
+            }
+        }
+        chat.sync(&state);
+        let message = chat.messages.last().unwrap();
+        did.extend(stage.took());
+        did.extend(message.steps.iter().filter_map(|step| step.call.as_ref()).map(|call| format!("called {}", call.tool)));
+        let strayed = wanted.iter().any(|one| one.contains("Chrome")) && did.iter().any(|did| did.starts_with("orryn's browser"));
+        let good = !strayed && wanted.iter().all(|one| did.iter().any(|did| one.split('|').any(|part| did.contains(part))))
+            && (!wanted.is_empty() || did.is_empty());
+        wrong += usize::from(!good);
+        eprintln!("\n[{}] {said} ({:.1}s)", if good { "ok" } else { "WRONG" }, start.elapsed().as_secs_f32());
+        for step in message.steps.iter().filter_map(|step| step.call.as_ref()) {
+            eprintln!("   > {} {}", step.tool, step.arguments);
+        }
+        for did in &did {
+            eprintln!("   * {did}");
+        }
+        eprintln!("   = {}", message.body.replace('\n', "\n     "));
+    }
+    eprintln!("\n{wrong} wrong of {}", turns.len());
     llm::unload_cached_model(None);
 }

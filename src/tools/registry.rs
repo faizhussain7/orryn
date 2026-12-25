@@ -21,7 +21,7 @@ const fn tool(
 }
 
 pub(super) const TOOLS: &[ToolSpec] = &[
-    tool("device_info", None, "Read live facts about this device"),
+    tool("device_info", None, "Read facts about this device"),
     tool(
         "find_contacts",
         Some(DevicePerm::Contacts),
@@ -56,17 +56,17 @@ pub(super) const TOOLS: &[ToolSpec] = &[
     tool(
         "open_file",
         Some(DevicePerm::Files),
-        "Open a file or folder on the screen for the user",
+        "Open a file or folder on the screen",
     ),
     tool(
         "write_file",
         Some(DevicePerm::Files),
-        "Create or replace a text file. To put text in an app, use use_app",
+        "Create or replace a text file. For text in an app, use use_app",
     ),
     tool(
         "use_app",
         None,
-        "Open an app. Give a task to also do it there, such as messaging someone by name or playing a song, then go on with control",
+        "Open any app of the user, such as Chrome, Terminal or WhatsApp. Give a task to also do it there, then go on with control",
     ),
     tool(
         "change_setting",
@@ -78,7 +78,7 @@ pub(super) const TOOLS: &[ToolSpec] = &[
     tool(
         "plan",
         None,
-        "Show your own progress as a live checklist, for work that takes you three or more steps",
+        "Show your progress as a checklist, for work of three or more steps",
     ),
     tool(
         "ask_helper",
@@ -87,8 +87,8 @@ pub(super) const TOOLS: &[ToolSpec] = &[
     ),
     tool("save_memory", None, "Remember a fact about the user"),
     tool("search_chats", None, "Search the user's earlier chats"),
-    tool("browse", None, "Search the web, or open a site or link, in Orryn's browser"),
-    tool("find_pictures", None, "Show pictures from the web in the chat"),
+    tool("browse", None, "Search the web, or read a site or link, in your own browser. For the user's Chrome, Safari or Edge call use_app"),
+    tool("find_pictures", None, "Show pictures from the web"),
     tool("control", Some(DevicePerm::Control), CONTROL),
     tool("browser", None, "More for the page browse opened, such as extract for its exact links or tables"),
 ];
@@ -178,10 +178,10 @@ pub fn example(prompt: &str) -> Option<&'static str> {
 pub fn guide(device: bool, web: bool, shapes: bool) -> String {
     let mut guide = format!("You run in Orryn on the user's {DEVICE}.");
     if device {
-        guide.push_str(" Your tools reach their files, apps and device. When a request needs one, call it instead of saying you cannot, even if an earlier reply said so. For a bigger task, take one step, read the result, then take the next until it is done. If a step fails, read the error and try another way. In an app, pick only a name that matches what the user said, and tell them if there is none. Orryn asks for permission by itself, so just do what was asked.");
+        guide.push_str(" Your tools reach their files, apps and device. When a request needs one, call it instead of saying you cannot, even if an earlier reply said so. Take a bigger task one step at a time, reading each result, until it is done. If a step fails, read the error and try another way. When they name an app, work in that one, not in your own browser. In an app, pick only a name that matches what the user said, and tell them if there is none. Orryn asks for permission by itself, so just do what was asked.");
     }
     if web {
-        guide.push_str(" Answer lasting facts from what you know. That ends long before today, so use browse for anything that changes, such as results, news, prices or new products, and for a site the user names. If one page does not settle it, try another. If a page shows a CAPTCHA or a block, ask the user to complete it in the browser window.");
+        guide.push_str(" Answer lasting facts from what you know. That ends long before today, so use browse for anything that changes, such as results, news, prices or new products, and to read any site they name. If one page does not settle it, try another. If a page shows a CAPTCHA or a block, ask the user to complete it in the browser.");
     } else if device {
         guide.push_str(" Web search is off and what you know is old. If the question is about news, results, prices or the newest of something, use no tool and start by saying that this may have changed and that Web search in Settings gives a current answer.");
     }
@@ -405,7 +405,7 @@ pub(super) fn tool_parameters_schema(name: &str) -> Value {
         "add_event" => (
             serde_json::json!({
                 "title": { "type": "string" },
-                "when": text("Such as tomorrow 10:00, friday 3pm or 2026-01-31 18:00"),
+                "when": text("Such as friday 3pm or 2026-01-31 18:00"),
                 "location": text("Place, if given"),
             }),
             vec!["title", "when"],
@@ -445,6 +445,7 @@ pub(super) fn tool_parameters_schema(name: &str) -> Value {
             serde_json::json!({
                 "app": { "type": "string" },
                 "task": text("What to do there, with every name and text needed"),
+                "link": text("For a web browser: the site to open"),
             }),
             vec!["app"],
         ),
@@ -475,7 +476,7 @@ pub(super) fn tool_parameters_schema(name: &str) -> Value {
         "browse" => (
             serde_json::json!({
                 "target": text("Search words without private details, or a site or link"),
-                "find": text("What you need from it, in a few words"),
+                "find": text("What you need from it"),
                 "new_tab": { "type": "boolean", "description": "Keep the open page too" },
             }),
             vec!["target"],

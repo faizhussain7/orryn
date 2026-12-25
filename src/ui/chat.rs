@@ -30,7 +30,7 @@ pub fn view(app: &App, pal: &Pal, kit: &Kit, layout: Layout) -> El {
 
     let desk = layout.wide && app.chat.messages.is_empty();
     let body = if desk {
-        super::home::desk(app, pal, width, dock(app, pal, kit, width.min(720.0), room, true))
+        super::home::desk(app, pal, width, dock(app, pal, kit, layout, width.min(720.0), room))
     } else if app.chat.messages.is_empty() {
         super::home::view(app, pal, width, layout)
     } else {
@@ -85,14 +85,15 @@ pub fn view(app: &App, pal: &Pal, kit: &Kit, layout: Layout) -> El {
         .pin(Some(0.0), None, Some(0.0), Some(layout.over_dock))
         .items_center()
         .child(
-            dock(app, pal, kit, width, room, false)
+            dock(app, pal, kit, layout, width, room)
                 .pb(8.0)
                 .on_layout(|app: &mut App, [_, _, _, height]| app.footer_height = height),
         );
     page.child(footer)
 }
 
-fn dock(app: &App, pal: &Pal, kit: &Kit, width: f32, room: f32, opens_down: bool) -> El {
+fn dock(app: &App, pal: &Pal, kit: &Kit, layout: Layout, width: f32, room: f32) -> El {
+    let opens_down = layout.wide && app.chat.messages.is_empty();
     let mut footer = col().w(width).gap(8.0).shrink();
     if let Some(strip) = download_strip(app, pal) {
         footer = footer.child(strip);
@@ -100,6 +101,7 @@ fn dock(app: &App, pal: &Pal, kit: &Kit, width: f32, room: f32, opens_down: bool
     footer = footer.children(super::photos::notice(app, pal));
     footer
         .children(easing(app, pal))
+        .children(layout.strip.then(|| super::browse::strip(pal)))
         .child(composer::view(app, pal, kit, width, room, opens_down))
         .children(super::toast_line(app, pal, width))
 }
