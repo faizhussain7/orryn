@@ -61,7 +61,7 @@ pub(super) const TOOLS: &[ToolSpec] = &[
     tool(
         "write_file",
         Some(DevicePerm::Files),
-        "Create or replace a text file. To put text in an app, use use_app",
+        "Create or replace a text file. For text in an app, use use_app",
     ),
     tool(
         "use_app",
@@ -181,7 +181,7 @@ pub fn guide(device: bool, web: bool, shapes: bool) -> String {
         guide.push_str(" Your tools reach their files, apps and device. When a request needs one, call it instead of saying you cannot, even if an earlier reply said so. Take a bigger task one step at a time, reading each result, until it is done. If a step fails, read the error and try another way. When they name an app, work in that one, not in your own browser. In an app, pick only a name that matches what the user said, and tell them if there is none. Orryn asks for permission by itself, so just do what was asked.");
     }
     if web {
-        guide.push_str(" Answer lasting facts from what you know. That ends long before today, so use browse for anything that changes, such as results, news, prices or new products, and to read a site. If one page does not settle it, try another. If a page shows a CAPTCHA or a block, ask the user to complete it in the browser window.");
+        guide.push_str(" Answer lasting facts from what you know. That ends long before today, so use browse for anything that changes, such as results, news, prices or new products, and to read any site they name. If one page does not settle it, try another. If a page shows a CAPTCHA or a block, ask the user to complete it in the browser.");
     } else if device {
         guide.push_str(" Web search is off and what you know is old. If the question is about news, results, prices or the newest of something, use no tool and start by saying that this may have changed and that Web search in Settings gives a current answer.");
     }

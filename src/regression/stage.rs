@@ -20,6 +20,7 @@ struct Desk {
     address: String,
     bar: String,
     typed: String,
+    in_page: bool,
     sent: Vec<String>,
     page: String,
     field: String,
@@ -146,7 +147,8 @@ fn enter(desk: &mut Desk, text: &str) {
 
 fn write(desk: &mut Desk, item: usize, text: &str) {
     desk.log.push(format!("{} typed: {text}", APPS[desk.front].1));
-    if desk.front == 0 && item <= 3 { desk.bar = text.into() } else { desk.typed = text.into() }
+    desk.in_page = desk.front != 0 || item > 3;
+    if desk.in_page { desk.typed = text.into() } else { desk.bar = text.into() }
 }
 
 fn front(desk: &mut Desk, named: &str) -> Option<()> {
@@ -185,7 +187,7 @@ pub fn reply(method: &str, args: &Value) -> Option<Result<Value, String>> {
             screen(desk)
         }
         "screenPress" => {
-            if text("key") == "enter" {
+            if text("key") == "enter" && !desk.in_page {
                 let address = desk.bar.clone();
                 enter(desk, &address);
             }
