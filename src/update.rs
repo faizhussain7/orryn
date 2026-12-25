@@ -459,13 +459,7 @@ fn install(file: &Path, _work: &Path) -> Result<(), String> {
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 fn run(command: &mut std::process::Command) -> Result<(), String> {
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        command.creation_flags(CREATE_NO_WINDOW);
-    }
-    match command.output() {
+    match crate::platform::without_console(command).output() {
         Ok(output) if output.status.success() => Ok(()),
         _ => Err("The update could not be unpacked".into()),
     }

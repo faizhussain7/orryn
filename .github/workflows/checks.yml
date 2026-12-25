@@ -27,3 +27,13 @@ jobs:
           rm -rf target/sherpa-onnx-prebuilt
           cargo clean -p sherpa-onnx-sys
       - run: scripts/regress.sh
+
+  windows:
+    name: Windows code
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo check --locked --lib --bins --no-default-features
+      - run: cargo check --locked --manifest-path browser/Cargo.toml --target-dir target
