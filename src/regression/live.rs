@@ -321,7 +321,8 @@ fn a_real_model_uses_the_users_own_apps_over_a_whole_talk() {
         let message = chat.messages.last().unwrap();
         did.extend(stage.took());
         did.extend(message.steps.iter().filter_map(|step| step.call.as_ref()).map(|call| format!("called {}", call.tool)));
-        let good = wanted.iter().all(|one| did.iter().any(|did| one.split('|').any(|part| did.contains(part))))
+        let strayed = wanted.iter().any(|one| one.contains("Chrome")) && did.iter().any(|did| did.starts_with("orryn's browser"));
+        let good = !strayed && wanted.iter().all(|one| did.iter().any(|did| one.split('|').any(|part| did.contains(part))))
             && (!wanted.is_empty() || did.is_empty());
         wrong += usize::from(!good);
         eprintln!("\n[{}] {said} ({:.1}s)", if good { "ok" } else { "WRONG" }, start.elapsed().as_secs_f32());

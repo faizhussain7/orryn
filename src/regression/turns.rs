@@ -328,3 +328,20 @@ fn saying_it_cannot_after_earlier_work_is_sent_back() {
     run.model.script.judge(&[true, false]);
     assert_eq!(run.ask("Open facebook.com in my Chrome"), "Facebook is open.");
 }
+
+#[test]
+fn work_in_the_users_browser_never_slips_into_orryns_own() {
+    let open = call("use_app", serde_json::json!({ "app": "Chrome", "task": "type the mail", "link": "facebook.com" }));
+    let wrong = call("browser", serde_json::json!({ "action": "extract", "item": "1" }));
+    let again = call("browse", serde_json::json!({ "target": "https://www.facebook.com" }));
+    let right = call("control", serde_json::json!({ "steps": ["type 5 'hussain@example.com'"] }));
+    let (stage, mut run) = at_the_desk(&[&open, &wrong, &again, &right, "The mail is typed."], 6);
+    run.ask("In my Chrome go to facebook.com and type hussain@example.com");
+    for turn in [2, 3] {
+        let result = run.model.script.seen(turn).results.last().unwrap().clone();
+        assert!(result.contains("Google Chrome") && result.contains("control"), "{result}");
+    }
+    let did = stage.took();
+    assert!(did.contains(&"Google Chrome typed: hussain@example.com".to_string()), "{did:?}");
+    assert!(!did.iter().any(|one| one.starts_with("orryn's browser")), "{did:?}");
+}

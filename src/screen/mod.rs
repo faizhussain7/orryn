@@ -14,7 +14,7 @@ pub mod learned;
 mod rules;
 pub mod steps;
 
-pub use rules::{browser, check};
+pub use rules::{already_open, browser, check};
 use rules::{blocked, under};
 use steps::{Place, Step, Target, Way};
 
@@ -1057,8 +1057,7 @@ fn open_app(app: &str, link: &str, work: &mut Work) -> Result<(Screen, String), 
         work.apps.insert(screen.id.clone());
     }
     if link.is_empty() && browser(&screen.name) {
-        let site = screen.items.iter().filter(|item| item.edit).find_map(|item| browse::address(&item.value));
-        let site = site.map(|site| format!("It is on {} now. ", browse::host_of(&site))).unwrap_or_default();
+        let site = rules::shows(&screen).map(|site| format!("It is on {} now. ", browse::host_of(&site))).unwrap_or_default();
         note.push_str(&format!(" {site}To go to another site in it, call use_app again with link."));
     }
     Ok((screen, note.trim().to_string()))

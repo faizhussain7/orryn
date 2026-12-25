@@ -1301,6 +1301,7 @@ impl Worker {
                 let key = format!("{call:?}");
                 let repeated = !call.on_screen() && !seen_calls.insert(key.clone());
                 fresh |= !repeated;
+                let there = screen::already_open(&call, &work);
                 let refused = if turned_down.contains(&key) {
                     Some(DECLINED)
                 } else if repeated {
@@ -1315,6 +1316,8 @@ impl Worker {
                     Some(
                         "Not done, because the screen changed. Read the new screen and use its numbers.",
                     )
+                } else if there.is_some() {
+                    there.as_deref()
                 } else if !known {
                     Some("Only a link the user gave or a search returned can be read.")
                 } else if !helpers && matches!(call, ToolCall::AskHelper { .. }) {

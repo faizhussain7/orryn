@@ -75,6 +75,20 @@ pub fn browser(name: &str) -> bool {
     unnamed(&name) || BROWSERS.iter().any(|one| format!(" {name} ").contains(&format!(" {one} ")))
 }
 
+pub fn already_open(call: &ToolCall, work: &Work) -> Option<String> {
+    let ToolCall::Browse { url, .. } = call else {
+        return None;
+    };
+    let now = NOW.lock().clone().filter(|now| !now.web() && work.apps.contains(&now.id) && browser(&now.name))?;
+    (browse::host_of(&shows(&now)?) == browse::host_of(url)).then(|| {
+        format!("Not opened again: that site is already open in {}, the user's own browser. Go on there with control.", now.name)
+    })
+}
+
+pub fn shows(screen: &Screen) -> Option<String> {
+    screen.items.iter().filter(|item| item.edit).find_map(|item| browse::address(&item.value))
+}
+
 fn unnamed(name: &str) -> bool {
     ["browser", "web browser", "default browser"].contains(&name.trim().to_lowercase().as_str())
 }
@@ -551,7 +565,10 @@ impl Desk<'_> {
 
     fn browser(&self, action: &str, text: &str, number: usize) -> Check {
         if !self.web {
-            return refuse("This works only on a page open in the browser. Use browse first.");
+            return refuse(format!(
+                "Not done: that tool is only for your own browser, and you are in {}, the user's own app. Go on there with control.",
+                self.screen.name
+            ));
         }
         if !browse::ACTIONS.contains(&action) {
             return refuse("Unknown browser action.");
