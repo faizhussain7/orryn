@@ -292,6 +292,14 @@ pub const SCENES: &[Scene] = &[
         setting(app, Page::Assistant);
         app.unfolded = Some("Helper model");
     }),
+    ("chat-page", |app| {
+        conversation(app);
+        page(None);
+    }),
+    ("chat-page-open", |app| {
+        conversation(app);
+        page(Some(true));
+    }),
     ("chat-helper", |app| {
         conversation(app);
         let step = |kind, label: &str, detail: &str| AgentStep::finished(kind, label, Some(detail.into()), true, Some(4_200));
@@ -820,6 +828,17 @@ fn sample_facts(app: &mut App) {
             ..RepoFacts::default()
         },
     );
+}
+
+fn page(shown: Option<bool>) {
+    crate::browse::change(|view| {
+        view.live = true;
+        view.shown = shown;
+        view.busy = true;
+        view.url = "https://www.lisbon-trams.example/line-28".into();
+        view.title = "Tram 28: times and stops".into();
+        view.doing = "Reading the page".into();
+    });
 }
 
 fn conversation(app: &mut App) {

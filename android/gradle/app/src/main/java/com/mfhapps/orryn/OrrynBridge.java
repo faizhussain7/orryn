@@ -150,7 +150,7 @@ public final class OrrynBridge {
                 return OrrynControls.set(app, args.getString("name"), args.getString("value"));
             case "controlPage": return OrrynControls.page(app, args.getString("name"));
             case "screenFind": return screenApp(args.getString("app"));
-            case "screenOpen": return OrrynControlService.open(args.getString("id"));
+            case "screenOpen": return OrrynControlService.open(args.getString("id"), args.optString("link"));
             case "screenLook": return OrrynControlService.look();
             case "screenTap":
                 return OrrynControlService.tap(args.getString("id"), args.getInt("item"),

@@ -242,7 +242,7 @@ pub fn call(method: &str, args: &str) -> Result<String, String> {
             json!(rune_notify::available() && system::notify(text("id"), &design))
         }
         "screenFind" => screen::find(text("app"))?,
-        "screenOpen" => screen::open(text("id"), text("name"))?,
+        "screenOpen" => screen::open(text("id"), text("name"), text("link"))?,
         "screenLook" => screen::look()?,
         "screenTap" => screen::tap(text("id"), number("item"), text("label"), text("how"))?,
         "screenType" => screen::type_text(text("id"), number("item"), text("text"))?,

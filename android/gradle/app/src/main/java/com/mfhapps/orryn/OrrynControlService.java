@@ -12,6 +12,7 @@ import android.graphics.PointF;
 import android.graphics.Rect;
 import android.graphics.RectF;
 import android.hardware.HardwareBuffer;
+import android.net.Uri;
 import android.os.Bundle;
 import android.os.Looper;
 import android.os.PowerManager;
@@ -124,9 +125,9 @@ public final class OrrynControlService extends AccessibilityService {
         return live != null && live.performGlobalAction(action);
     }
 
-    static synchronized JSONObject open(String app) throws JSONException {
+    static synchronized JSONObject open(String app, String link) throws JSONException {
         OrrynControlService service = get();
-        service.launch(app);
+        service.launch(app, link);
         return service.read();
     }
 
@@ -636,11 +637,14 @@ public final class OrrynControlService extends AccessibilityService {
         }
     }
 
-    private void launch(String app) {
+    private void launch(String app, String link) {
         unlocked();
-        Intent intent = getPackageManager().getLaunchIntentForPackage(app);
-        if (intent == null) {
-            throw new IllegalStateException("That app cannot be opened");
+        Intent intent = link.isEmpty()
+                ? getPackageManager().getLaunchIntentForPackage(app)
+                : new Intent(Intent.ACTION_VIEW, Uri.parse(link)).setPackage(app);
+        if (intent == null || intent.resolveActivity(getPackageManager()) == null) {
+            throw new IllegalStateException(link.isEmpty()
+                    ? "That app cannot be opened" : "That app does not open links");
         }
         startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
         await(app);
@@ -670,7 +674,7 @@ public final class OrrynControlService extends AccessibilityService {
         if (!now.equals(getPackageName())) {
             throw new IllegalStateException("A different app is on the screen now");
         }
-        launch(app);
+        launch(app, "");
     }
 
     private AccessibilityNodeInfo item(int number) {

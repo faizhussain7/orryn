@@ -311,11 +311,11 @@ pub struct Spoken {
     pub reply: bool,
 }
 
-pub const SPOKEN: &str = "\n\n(Spoken aloud. If this asks for something to be done, do it with your tools first, one step after another. Then answer in one to three short sentences. No lists, tables or cards.";
-const ANNOUNCED: &str = "Check only the reply above. Does it say that something is being done, will be done or was done on this device or the web, or that you cannot do it? Answer yes or no.";
-const DO_IT: &str = "Nothing has been done yet. Saying it does not do it. Call the tool that takes the first step now.";
-const GOING_ON: &str = "Check only the reply above. Does it say that another step is being done now or will be done next? Answer yes or no.";
-const NEXT_STEP: &str = "That step has not been done yet. Call the tool that does it now.";
+pub const SPOKEN: &str = "\n\n[Orryn's own note, not the user's words: the user spoke and hears the answer. If something is to be done, do it with your tools first, one step after another. If the request breaks off, ask for the rest. Then answer in one to three short sentences. No lists, tables or cards.";
+const ANNOUNCED: &str = "No tool was called for the last request, so nothing was opened, typed, sent, changed or looked up. Does the reply above say that something was done or will be done, or that you cannot do it? Answer yes or no.";
+const DO_IT: &str = "Nothing has been done yet, and your tools reach every app on this device. Call the tool that takes the first step now.";
+const GOING_ON: &str = "Compare the reply above with the tool results for the last request. Does it say that something was done which no result shows, that another step comes next, or that you cannot do what was asked? Answer yes or no.";
+const NEXT_STEP: &str = "That step has not been done yet, and your tools reach every app on this device. Call the tool that does it now.";
 const RAMBLING: &str = "Do not explain or plan. Use the first tool now, or answer me directly in one or two sentences.";
 pub const NO_MORE_STEPS: &str = "No more steps can be taken in this reply. In one to three sentences, answer from what you have, and say plainly what was done and what is still open.";
 const NOTHING_DONE: &str = "\n\n*Nothing was done on this device in this reply.*";
@@ -596,10 +596,8 @@ impl Worker {
         let mut cited = Vec::new();
         let first = if !web_tools || !browse::READY || contents || attachment.is_some() {
             None
-        } else if let Some(words) = prompt.trim_start().strip_prefix("/web ") {
-            Some(browse::search_for(words))
         } else {
-            browse::site_in(&prompt).filter(|_| browse::single_task(&prompt))
+            prompt.trim_start().strip_prefix("/web ").map(browse::search_for)
         };
         let given = links.len();
         for link in links.iter().skip(usize::from(first.is_some())) {
@@ -758,9 +756,9 @@ impl Worker {
                     text.push_str(REPLY);
                 }
                 match crate::voice::name(&spoken.language) {
-                    Some("Hindi") => text.push_str(" Answer in Hindi, in Devanagari letters.)"),
-                    Some(name) => text.push_str(&format!(" Answer in {name}.)")),
-                    None => text.push_str(" Answer in the language of this message.)"),
+                    Some("Hindi") => text.push_str(" Answer in Hindi, in Devanagari letters.]"),
+                    Some(name) => text.push_str(&format!(" Answer in {name}.]")),
+                    None => text.push_str(" Answer in the language the user spoke.]"),
                 }
             }
         }
@@ -1284,6 +1282,7 @@ impl Worker {
                     (Some(app), ToolCall::Control { .. }) if work.apps.is_empty() => ToolCall::UseApp {
                         app: app.clone(),
                         task: prompt.clone(),
+                        link: String::new(),
                     },
                     _ => call,
                 };
@@ -1372,11 +1371,10 @@ impl Worker {
                 );
                 let out = if call.on_screen() {
                     moved = true;
-                    let free = match &call {
-                        ToolCall::Browse { url, .. } => {
+                    let free = match call.link() {
+                        Some(url) => {
                             browse::searched(url).is_some()
-                                || links.contains(url)
-                                || cited.contains(url)
+                                || links.iter().chain(&cited).any(|known| known == url)
                                 || match self.access() {
                                     Access::Full => true,
                                     Access::Run => !secret,
@@ -1980,7 +1978,7 @@ impl Worker {
         work: &mut screen::Work,
         cited: &mut Vec<String>,
     ) -> ToolOutput {
-        let ToolCall::Browse { url, .. } = call else {
+        let Some(url) = call.link().map(str::to_string) else {
             return tools::skipped();
         };
         self.show_step("Waiting for your OK".into(), url.clone());
@@ -2030,7 +2028,7 @@ impl Worker {
             }
             hands.ran.push(step.clone());
             let call = match (&step, screen::fitted(&step, seen)) {
-                (Step::Open(app), _) => Ok(ToolCall::UseApp { app: app.clone(), task: work.goal().to_string() }),
+                (Step::Open(app), _) => Ok(ToolCall::UseApp { app: app.clone(), task: work.goal().to_string(), link: String::new() }),
                 (_, Ok(step)) => Ok(ToolCall::Step(step)),
                 (_, Err(problem)) => Err(problem),
             };

@@ -416,6 +416,7 @@ pub enum ToolCall {
     UseApp {
         app: String,
         task: String,
+        link: String,
     },
     Control {
         steps: Vec<Step>,
@@ -481,6 +482,14 @@ pub enum ToolCall {
 }
 
 impl ToolCall {
+    pub fn link(&self) -> Option<&str> {
+        match self {
+            Self::Browse { url, .. } => Some(url),
+            Self::UseApp { link, .. } if !link.is_empty() => Some(link),
+            _ => None,
+        }
+    }
+
     pub fn on_screen(&self) -> bool {
         matches!(
             self,

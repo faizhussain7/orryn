@@ -103,7 +103,7 @@ The part that thinks is an open model you choose and download once. It runs on y
   </tr>
 </table>
 
-Full release notes for [6.0.0](docs/releases/6.0.0.md), and [every earlier version](https://github.com/faizhussain7/orryn/releases)
+Full release notes for [6.1.0](docs/releases/6.1.0.md), and [every earlier version](https://github.com/faizhussain7/orryn/releases)
 
 ## Photos, search and chats in order
 

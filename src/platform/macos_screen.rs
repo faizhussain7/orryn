@@ -539,9 +539,10 @@ pub fn find(wanted: &str) -> Result<Value, String> {
         .ok_or_else(|| format!("No installed app is called {wanted}"))
 }
 
-fn launch(id: &str) -> Result<(), String> {
+fn launch(id: &str, link: &str) -> Result<(), String> {
     let started = std::process::Command::new("/usr/bin/open")
         .args(["-b", id])
+        .args(Some(link).filter(|link| !link.is_empty()))
         .status()
         .is_ok_and(|status| status.success());
     if !started {
@@ -566,7 +567,7 @@ fn ensure(id: &str) -> Result<Front, String> {
     if now.pid != std::process::id() as i32 {
         return Err("A different app is in front now".into());
     }
-    launch(id)?;
+    launch(id, "")?;
     Ok(front())
 }
 
@@ -926,8 +927,8 @@ fn chosen(item: usize) -> Result<Seen, String> {
         .ok_or_else(|| "There is no item with that number".into())
 }
 
-pub fn open(id: &str, _name: &str) -> Result<Value, String> {
-    launch(id)?;
+pub fn open(id: &str, _name: &str, link: &str) -> Result<Value, String> {
+    launch(id, link)?;
     read(true)?;
     after()
 }

@@ -5,6 +5,7 @@ mod prompts;
 mod reading;
 mod screens;
 mod services;
+pub mod stage;
 mod surfaces;
 mod turns;
 

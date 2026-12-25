@@ -55,7 +55,7 @@ const PAUSE: Duration = Duration::from_millis(250);
 #[derive(Debug, Clone, Default)]
 pub struct View {
     pub live: bool,
-    pub hidden: bool,
+    pub shown: Option<bool>,
     pub busy: bool,
     pub url: String,
     pub title: String,
@@ -64,7 +64,7 @@ pub struct View {
 
 static VIEW: Mutex<View> = Mutex::new(View {
     live: false,
-    hidden: false,
+    shown: None,
     busy: false,
     url: String::new(),
     title: String::new(),
@@ -248,43 +248,6 @@ pub fn named_in(prompt: &str, url: &str) -> bool {
             .any(|word| word == site)
 }
 
-pub fn site_in(prompt: &str) -> Option<String> {
-    const SITES: &[&str] = &[
-        "ae", "ai", "app", "au", "blog", "br", "ca", "ch", "cn", "co", "com", "de", "dev", "edu",
-        "es", "eu", "fr", "gov", "in", "info", "io", "it", "jp", "kr", "me", "net", "news", "nl",
-        "online", "org", "sa", "se", "sg", "shop", "site", "store", "tech", "tv", "uk", "us",
-        "wiki", "xyz",
-    ];
-    prompt.split_whitespace().find_map(|word| {
-        let url = address(word)?;
-        let host = host_of(&url);
-        let ending = host.rsplit('.').next().unwrap_or_default();
-        let whole = word.contains("://") || word.to_lowercase().contains("www.");
-        (whole || SITES.contains(&ending)).then_some(url)
-    })
-}
-
-pub fn single_task(prompt: &str) -> bool {
-    let steps = prompt
-        .lines()
-        .filter(|line| {
-            let line = line.trim_start();
-            line.split_once(|c: char| !c.is_ascii_digit())
-                .is_some_and(|(number, rest)| {
-                    !number.is_empty() && (rest.starts_with('.') || rest.starts_with(')'))
-                })
-        })
-        .count();
-    let mut sites: Vec<String> = prompt
-        .split_whitespace()
-        .filter_map(address)
-        .map(|url| host_of(&url))
-        .collect();
-    sites.sort();
-    sites.dedup();
-    steps < 2 && sites.len() < 2 && prompt.split_whitespace().count() <= 45
-}
-
 pub fn search_for(query: &str) -> String {
     format!("{SEARCH}{}", crate::web::url_encode(query.trim()))
 }
@@ -366,7 +329,7 @@ pub fn press(key: &str) -> Result<Screen, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{address, host_of, named_in, search_for, searched, single_task, site_in};
+    use super::{address, host_of, named_in, search_for, searched};
 
     #[test]
     fn addresses_are_told_from_words() {
@@ -388,25 +351,10 @@ mod tests {
     }
 
     #[test]
-    fn sites_in_a_message_and_searches_are_read() {
-        assert_eq!(
-            site_in("Open wikipedia.org and find the Eiffel Tower").as_deref(),
-            Some("https://wikipedia.org")
-        );
-        assert_eq!(site_in("open main.rs and fix node.js"), None);
-        assert_eq!(site_in("not this one.check it again"), None);
+    fn searches_are_read_back() {
         let url = search_for("running shoes & socks");
         assert_eq!(searched(&url).as_deref(), Some("running shoes & socks"));
         assert_eq!(searched("https://wikipedia.org"), None);
-    }
-
-    #[test]
-    fn a_long_list_of_tasks_does_not_open_a_site_first() {
-        assert!(single_task("Open wikipedia.org and find the Eiffel Tower"));
-        let list =
-            "Do these:\n1. Make a page.\n2. Open wikipedia.org and read it.\n3. Open bbc.com";
-        assert!(!single_task(list));
-        assert!(!single_task("compare bbc.com and wikipedia.org news"));
     }
 
     #[test]

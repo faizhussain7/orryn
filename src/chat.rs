@@ -762,7 +762,8 @@ impl Chat {
             .filter(|m| {
                 m.user
                     || m.heard.as_ref().is_none_or(|heard| !heard.is_empty())
-                        && (!reasoning::answer(&m.body).trim().is_empty() && m.body != INTERRUPTED)
+                        && !reasoning::answer(&m.body).trim().is_empty()
+                        && ![INTERRUPTED, STOPPED].contains(&m.body.as_str())
             })
             .flat_map(|m| {
                 if m.user {

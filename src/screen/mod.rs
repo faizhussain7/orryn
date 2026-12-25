@@ -14,7 +14,7 @@ pub mod learned;
 mod rules;
 pub mod steps;
 
-pub use rules::check;
+pub use rules::{browser, check};
 use rules::{blocked, under};
 use steps::{Place, Step, Target, Way};
 
@@ -84,6 +84,7 @@ pub struct Work {
     pub apps: HashSet<String>,
     alone: bool,
     offered: Option<String>,
+    left: Option<(String, &'static str)>,
     done: Vec<String>,
     fronts: HashMap<String, String>,
     tried: HashMap<String, usize>,
@@ -238,6 +239,7 @@ pub fn heading() -> String {
 
 pub fn doing(call: &ToolCall) -> String {
     match call {
+        ToolCall::UseApp { app, link, .. } if !link.is_empty() => format!("Opening {} in {app}…", browse::host_of(link)),
         ToolCall::UseApp { app, .. } => format!("Opening {app}…"),
         ToolCall::Browse { url, .. } => match browse::searched(url) {
             Some(words) => format!("Searching the web for “{}”…", short(&words, 60)),
@@ -1036,15 +1038,15 @@ impl Hand<'_> {
     }
 }
 
-fn open_app(app: &str, work: &mut Work) -> Result<(Screen, String), String> {
-    let found = screens::find(app.trim())?;
+fn open_app(app: &str, link: &str, work: &mut Work) -> Result<(Screen, String), String> {
+    let found = rules::find(app)?;
     let mut note = String::new();
-    if work.apps.contains(&found.id) {
+    if work.apps.contains(&found.id) && link.is_empty() {
         note = format!("{} was already open. Go on from this screen and do not open it again.", found.name);
     }
     let screen = match screens::look() {
-        Ok(screen) if screen.id == *work.fronts.get(&found.id).unwrap_or(&found.id) => screen,
-        _ => screens::open(&found)?,
+        Ok(screen) if link.is_empty() && screen.id == *work.fronts.get(&found.id).unwrap_or(&found.id) => screen,
+        _ => screens::open(&found, link)?,
     };
     if screen.id != found.id && !cfg!(target_os = "windows") {
         return Err(format!("{} came to the front instead of {}", screen.name, found.name));
@@ -1054,7 +1056,12 @@ fn open_app(app: &str, work: &mut Work) -> Result<(Screen, String), String> {
         work.apps.insert(found.id);
         work.apps.insert(screen.id.clone());
     }
-    Ok((screen, note))
+    if link.is_empty() && browser(&screen.name) {
+        let site = screen.items.iter().filter(|item| item.edit).find_map(|item| browse::address(&item.value));
+        let site = site.map(|site| format!("It is on {} now. ", browse::host_of(&site))).unwrap_or_default();
+        note.push_str(&format!(" {site}To go to another site in it, call use_app again with link."));
+    }
+    Ok((screen, note.trim().to_string()))
 }
 
 fn open_page(url: &str, find: &str, work: &mut Work) -> Result<(Screen, String), String> {
@@ -1110,6 +1117,9 @@ pub fn perform(call: &ToolCall, work: &mut Work) -> ToolOutput {
             "Not done again: you already did exactly that on this same screen. Take a different step, or tell the user what is in the way.",
         );
     }
+    if let Some((name, kind)) = work.left.take() {
+        return rules::leave_open(&name, kind);
+    }
     let app = NOW.lock().as_ref().map(|now| now.id.clone()).unwrap_or_default();
     let web = app == browse::ID;
     let outside = matches!(call, ToolCall::UseApp { .. }) || matches!(call, ToolCall::Step(_)) && !web;
@@ -1126,7 +1136,7 @@ pub fn perform(call: &ToolCall, work: &mut Work) -> ToolOutput {
     }
     let outcome = match call {
         ToolCall::Browse { url, find } => open_page(url, find, work),
-        ToolCall::UseApp { app, .. } => open_app(app, work),
+        ToolCall::UseApp { app, link, .. } => open_app(app, link, work),
         ToolCall::Step(step) => Hand { app: &app, web, again, work: &mut *work }.act(step),
         ToolCall::Browser { action, item, to, text, selector, seconds } if web => browse::extra(&browse::Request {
             action,

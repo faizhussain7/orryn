@@ -1,0 +1,211 @@
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use parking_lot::{Mutex, MutexGuard};
+use serde_json::{Value, json};
+
+use crate::browse::{self, host::Order};
+
+const APPS: &[(&str, &str)] = &[
+    ("com.google.Chrome", "Google Chrome"),
+    ("com.apple.Terminal", "Terminal"),
+    ("net.whatsapp.WhatsApp", "WhatsApp"),
+    ("com.apple.Notes", "Notes"),
+];
+
+#[derive(Default)]
+struct Desk {
+    front: usize,
+    address: String,
+    bar: String,
+    typed: String,
+    sent: Vec<String>,
+    page: String,
+    field: String,
+    log: Vec<String>,
+}
+
+static DESK: Mutex<Option<Desk>> = Mutex::new(None);
+static ALONE: Mutex<()> = Mutex::new(());
+
+pub struct Stage {
+    _alone: MutexGuard<'static, ()>,
+    over: Arc<AtomicBool>,
+}
+
+impl Stage {
+    pub fn set() -> Self {
+        let alone = ALONE.lock();
+        *DESK.lock() = Some(Desk::default());
+        let over = Arc::new(AtomicBool::new(false));
+        let ended = over.clone();
+        std::thread::spawn(move || {
+            while !ended.load(Ordering::Relaxed) {
+                browse::host::orders().into_iter().for_each(serve);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        });
+        Self { _alone: alone, over }
+    }
+
+    pub fn took(&self) -> Vec<String> {
+        DESK.lock().as_mut().map(|desk| std::mem::take(&mut desk.log)).unwrap_or_default()
+    }
+}
+
+impl Drop for Stage {
+    fn drop(&mut self) {
+        self.over.store(true, Ordering::Relaxed);
+        *DESK.lock() = None;
+        browse::change(|view| *view = browse::View::default());
+    }
+}
+
+fn item(kind: &str, label: &str, value: &str) -> Value {
+    let edit = kind == "field" || kind == "password";
+    json!({ "kind": kind, "label": label, "value": value, "tap": kind == "button", "edit": edit, "tag": "", "place": [100, 100, 200, 40] })
+}
+
+fn login(address: &str, typed: &str) -> Vec<Value> {
+    if address.contains("facebook") {
+        vec![
+            item("text", "Facebook helps you connect and share with the people in your life.", ""),
+            item("field", "Email address or phone number", typed),
+            item("password", "Password", ""),
+            item("button", "Log in", ""),
+        ]
+    } else if address.contains("wikipedia") {
+        vec![item("text", "The Eiffel Tower is a wrought-iron tower in Paris. It was built from 1887 to 1889 and is 330 metres tall.", "")]
+    } else {
+        vec![item("text", &format!("Welcome to {address}"), ""), item("button", "Read more", "")]
+    }
+}
+
+fn serve(order: Order) {
+    let mut desk = DESK.lock();
+    let Some(desk) = desk.as_mut() else { return };
+    match order {
+        Order::Go(url) => {
+            desk.log.push(format!("orryn's browser: {url}"));
+            desk.page = url;
+            desk.field.clear();
+        }
+        Order::Run(script, reply) => {
+            let request = script.rsplit_once(")(").map_or("", |(_, last)| last.trim_end_matches(')'));
+            let request: Value = serde_json::from_str(request).unwrap_or_default();
+            if request["op"] == "type" {
+                desk.field = request["text"].as_str().unwrap_or_default().into();
+                desk.log.push(format!("orryn's browser, typed: {}", desk.field));
+            }
+            let title = browse::host_of(&desk.page);
+            let _ = reply.send(
+                if request["op"] == "state" {
+                    json!({ "url": desk.page, "title": title, "ready": "complete", "left": false, "size": 9 })
+                } else {
+                    json!({ "id": browse::ID, "name": title, "title": title, "url": desk.page, "items": login(&desk.page, &desk.field) })
+                }
+                .to_string(),
+            );
+        }
+        _ => {}
+    }
+}
+
+fn screen(desk: &Desk) -> Value {
+    let (id, name) = APPS[desk.front];
+    let items = match desk.front {
+        0 => {
+            let mut items = vec![item("button", "Back", ""), item("field", "Address and search bar", &desk.bar), item("button", "New Tab", "")];
+            items.extend(login(&desk.address, &desk.typed));
+            items
+        }
+        1 => vec![item("field", "shell", "user@mac ~ %")],
+        _ => {
+            let mut items = vec![
+                item("button", "New", ""),
+                item("button", "Sara Khan", ""),
+                item("field", "Message", &desk.typed),
+                item("button", "Send", ""),
+            ];
+            items.extend(desk.sent.iter().map(|sent| item("text", &format!("You: {sent}"), "")));
+            items
+        }
+    };
+    json!({ "id": id, "name": name, "items": items })
+}
+
+fn enter(desk: &mut Desk, text: &str) {
+    if desk.front == 0 {
+        desk.log.push(format!("Google Chrome went to: {text}"));
+        desk.address = text.into();
+        desk.bar = text.into();
+        desk.typed.clear();
+    }
+}
+
+fn write(desk: &mut Desk, item: usize, text: &str) {
+    desk.log.push(format!("{} typed: {text}", APPS[desk.front].1));
+    if desk.front == 0 && item <= 3 { desk.bar = text.into() } else { desk.typed = text.into() }
+}
+
+fn front(desk: &mut Desk, named: &str) -> Option<()> {
+    let plain = named.to_lowercase();
+    desk.front = APPS.iter().position(|(id, name)| *id == named || name.to_lowercase().contains(&plain))?;
+    desk.log.push(format!("{} came to the front", APPS[desk.front].1));
+    Some(())
+}
+
+pub fn reply(method: &str, args: &Value) -> Option<Result<Value, String>> {
+    let mut desk = DESK.lock();
+    let desk = desk.as_mut()?;
+    let text = |key: &str| args[key].as_str().unwrap_or_default();
+    Some(Ok(match method {
+        "checkPermission" | "requestPermission" if text("key") == "control" => json!(true),
+        "screenWatch" | "screenMark" => json!(true),
+        "screenBusy" => json!(false),
+        "screenFind" => {
+            let wanted = text("app").to_lowercase();
+            match APPS.iter().find(|(_, name)| !wanted.is_empty() && name.to_lowercase().contains(&wanted)) {
+                Some((id, name)) => json!({ "id": id, "name": name }),
+                None => return Some(Err(format!("No installed app is called {}", text("app")))),
+            }
+        }
+        "openApp" => json!(front(desk, text("name")).is_some()),
+        "screenOpen" => {
+            front(desk, text("id"));
+            if !text("link").is_empty() {
+                enter(desk, text("link"));
+            }
+            screen(desk)
+        }
+        "screenLook" => screen(desk),
+        "screenType" => {
+            write(desk, args["item"].as_u64().unwrap_or(0) as usize, text("text"));
+            screen(desk)
+        }
+        "screenPress" => {
+            if text("key") == "enter" {
+                let address = desk.bar.clone();
+                enter(desk, &address);
+            }
+            screen(desk)
+        }
+        "screenTap" => {
+            desk.log.push(format!("{} pressed: {}", APPS[desk.front].1, text("label")));
+            if text("label") == "Send" && !desk.typed.is_empty() {
+                let sent = std::mem::take(&mut desk.typed);
+                desk.sent.push(sent);
+            }
+            screen(desk)
+        }
+        "screenAct" => {
+            if args["act"]["op"] == "write" {
+                write(desk, 2, args["act"]["text"].as_str().unwrap_or_default());
+            }
+            screen(desk)
+        }
+        "deviceStatus" | "battery" => return None,
+        _ => return Some(Err("Not on this device".into())),
+    }))
+}
