@@ -33,7 +33,7 @@ It thinks with an open model that you download once and that runs on your device
     </td>
   </tr>
   <tr>
-    <td align="center"><a href="docs/media/orryn-launch.mp4"><b>Full film with sound</b></a> (1 min 30 s)</td>
+    <td align="center"><a href="docs/media/orryn-launch.mp4"><b>Full film with sound</b></a> (1 min 35 s)</td>
     <td align="center"><a href="docs/media/orryn-launch-4x5.mp4"><b>Vertical cut</b></a></td>
   </tr>
 </table>
@@ -107,10 +107,15 @@ It thinks with an open model that you download once and that runs on your device
 
 ## Private by design
 
+<p align="center">
+  <img src="docs/media/kept.png" alt="Illustration: a line passes over a chat, a memory, a photo and a sign-in, and what it has passed turns into encrypted text" width="860">
+</p>
+
 | | |
 |---|---|
 | **Replies** | Made on your device, unless you choose a cloud model. The chat always shows when one is in use |
-| **Chats, their photos and memories** | Encrypted on your device. The key is kept by Android Keystore, macOS Keychain or Windows Credential Manager |
+| **What Orryn keeps** | Chats and their photos, memories, saved pages, connected services, keys and sign-ins are encrypted on your device. The key is kept by Android Keystore, macOS Keychain or Windows Credential Manager |
+| **Backups** | Encrypted, and opened only with the password you choose. Keys and sign-ins for cloud models are left out |
 | **Your voice** | Heard and spoken on your device. Recordings are not sent anywhere |
 | **Your apps** | Unless you choose otherwise, Orryn asks before it uses one. It never types passwords, and refuses terminals, password apps and the banking and payment apps it knows |
 | **What the model is told** | A short note about its tools, [public in the code](src/tools/registry.rs). No hidden prompt |
