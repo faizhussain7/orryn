@@ -520,6 +520,14 @@ pub const SCENES: &[Scene] = &[
         show::finish(&work.0, show::End::told("The invoice was sent to Omar. It went out at 10:24 with the file attached.", true));
         std::thread::sleep(std::time::Duration::from_millis(700));
     }),
+    ("work-undo", |_| {
+        let work = at_work();
+        let saved = crate::files::Saved { path: "Documents/Report.docx".into(), written: String::new(), before: None };
+        let end = show::End::told("The numbers are in your report. It is in Documents.", true);
+        show::finish(&work.0, end.with(vec![saved]));
+        std::thread::sleep(std::time::Duration::from_millis(700));
+    }),
+    ("work-small", |_| show::small("3 of 5")),
     ("panel", |app| float(app, crate::voice::Stage::Listening)),
     ("panel-think", |app| float(app, crate::voice::Stage::Thinking)),
     ("panel-answer", |app| float(app, crate::voice::Stage::Speaking)),

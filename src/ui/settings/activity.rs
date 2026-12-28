@@ -43,14 +43,14 @@ fn line(pal: &Pal, glyph: &'static rune::Icon, title: String, hint: String, act:
         .children(act.map(|act| act.shrink()))
 }
 
-fn done(app: &App, pal: &Pal, session: &ChatSession) -> Vec<El> {
+fn done(pal: &Pal, session: &ChatSession) -> Vec<El> {
     let mut lines = Vec::new();
     for message in session.messages.iter().filter(|message| !message.user).rev() {
         for (at, block) in message.blocks.iter().enumerate() {
             let UiBlock::Saved { path, written, before } = block else {
                 continue;
             };
-            let undone = app.checked.contains(&format!("undone {path} {written}"));
+            let undone = crate::files::undone(path, written);
             let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
             let title = match (undone, before) {
                 (true, _) => format!("Undone: {name}"),
@@ -125,7 +125,7 @@ pub fn page(app: &App, pal: &Pal, kit: &Kit) -> Vec<El> {
         if parts.len() > MOST {
             break;
         }
-        let lines = done(app, pal, session);
+        let lines = done(pal, session);
         if lines.is_empty() {
             continue;
         }

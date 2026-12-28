@@ -368,8 +368,10 @@ final class OrrynOverlay {
         private final TextView title = words("", 15, PAPER, false, 1);
         private final TextView sub = words("", 14, QUIET, false, 2);
         private final TextView on = small("Carry on", KEY, PAPER, () -> nativeDo("on"));
+        private final TextView undo = small("Undo", KEY, PAPER, () -> nativeDo("undo"));
         private final TextView open = small("Open", AMBER, INK, OrrynOverlay.this::open);
         private final ImageView end = new ImageView(service);
+        private final LinearLayout both = new LinearLayout(service);
         private boolean done;
 
         Bar() {
@@ -379,16 +381,18 @@ final class OrrynOverlay {
             setPadding(dp(16), 0, 0, 0);
             setBackground(shape(NIGHT, 24, LINE));
             addView(mark, new LayoutParams(dp(24), dp(24)));
-            LinearLayout both = new LinearLayout(service);
             both.setOrientation(VERTICAL);
             both.setPadding(0, dp(8), 0, dp(8));
             both.addView(title);
             both.addView(sub);
+            both.setOnClickListener(pressed -> open());
+            both.setClickable(false);
             LayoutParams middle = new LayoutParams(0, LayoutParams.WRAP_CONTENT, 1);
             middle.setMarginStart(dp(12));
             middle.setMarginEnd(dp(8));
             addView(both, middle);
             addView(on, new LayoutParams(LayoutParams.WRAP_CONTENT, dp(48)));
+            addView(undo, new LayoutParams(LayoutParams.WRAP_CONTENT, dp(48)));
             addView(open, new LayoutParams(LayoutParams.WRAP_CONTENT, dp(48)));
             end.setScaleType(ImageView.ScaleType.CENTER);
             end.setBackground(new InsetDrawable(new RippleDrawable(
@@ -420,7 +424,10 @@ final class OrrynOverlay {
             sub.setText(shown.getString("sub"));
             sub.setVisibility(sub.length() == 0 ? GONE : VISIBLE);
             on.setVisibility(mode.equals("yours") ? VISIBLE : GONE);
-            open.setVisibility(done ? VISIBLE : GONE);
+            boolean back = done && shown.getBoolean("undo");
+            undo.setVisibility(back ? VISIBLE : GONE);
+            open.setVisibility(done && !back ? VISIBLE : GONE);
+            both.setClickable(back);
             end.setImageResource(done ? R.drawable.ic_panel_small_close : R.drawable.ic_panel_stop);
             end.setImageTintList(ColorStateList.valueOf(done ? QUIET : AMBER));
             end.setContentDescription(done ? "Close" : "Stop");

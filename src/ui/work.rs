@@ -26,6 +26,8 @@ const CORNER: f32 = 3.7;
 const CARD: f32 = 300.0;
 const ASIDE: f32 = 26.0;
 const EDGE: f32 = 50.0;
+const SMALL: f32 = 184.0;
+const LOW: f32 = 36.0;
 const FADE: Duration = Duration::from_millis(160);
 const REST: Duration = Duration::from_secs(20);
 
@@ -167,8 +169,10 @@ fn meets([x, y, wide, high]: Area, [left, top, across, down]: Area) -> bool {
     x < left + across && left < x + wide && y < top + down && top < y + high
 }
 
-fn wide(mode: Mode) -> f32 {
-    match mode {
+fn wide(shown: &Shown) -> f32 {
+    match shown.mode {
+        Mode::Small => SMALL,
+        Mode::Done if shown.undo => 540.0,
         Mode::Done => 460.0,
         Mode::Lost => 500.0,
         _ => 392.0,
@@ -179,6 +183,7 @@ fn wide(mode: Mode) -> f32 {
 pub struct Bar {
     shown: Shown,
     up: bool,
+    aims: bool,
     display: i64,
     inset: f32,
     under: bool,
@@ -193,7 +198,7 @@ pub struct Sky {
 
 impl Bar {
     fn covers(&self, [x, y, across, high]: Area, [room, tall]: Spot) -> bool {
-        let long = wide(self.shown.mode);
+        let long = wide(&self.shown);
         let down = HIGH + self.inset;
         let top = if WINDOWS { tall - down - FOOT - EDGE } else { 0.0 };
         let bottom = if WINDOWS { tall } else { down };
@@ -227,13 +232,20 @@ impl Bar {
             (sky.card, sky.note) = (card, note);
             changed
         });
+        let aims = up && shown.mode != Mode::Small;
+        if aims != self.aims {
+            self.aims = aims;
+            if aims {
+                sky.show();
+            } else {
+                sky.fade_out(FADE);
+            }
+        }
         if up != self.up {
             self.up = up;
             if up {
-                sky.show();
                 bar.fade_in(FADE);
             } else {
-                sky.fade_out(FADE);
                 bar.fade_out(FADE);
             }
         }
@@ -351,7 +363,13 @@ fn open(_: &mut Bar) {
     show::close();
 }
 
-fn strip(shown: &Shown, inset: f32, pal: &Pal, still: bool) -> El {
+fn undo(_: &mut Bar) {
+    show::undo();
+    panel::tell(|_, _| {});
+}
+
+fn full(shown: &Shown, pal: &Pal, still: bool) -> El {
+
     let done = shown.mode == Mode::Done;
     let busy = shown.mode == Mode::Work && shown.card.is_none() && !still;
     let mark = if shown.away { logo::halves(pal, "work-mark", LOGO) } else { logo::mark(pal, "work-mark", LOGO, busy) };
@@ -379,7 +397,10 @@ fn strip(shown: &Shown, inset: f32, pal: &Pal, still: bool) -> El {
     if shown.mode == Mode::Yours {
         line = line.child(key(pal, "on", "Carry on", false).on_press(|_: &mut Bar| show::go_on()));
     }
-    line = if done {
+    if done {
+        if shown.undo {
+            line = line.child(key(pal, "undo", "Undo", false).on_press(undo));
+        }
         line.child(key(pal, "open", "Open", true).on_press(open)).child(
             round(pal, "close", "Close", &icons::CLOSE, 15.0, pal.secondary).on_press(|_: &mut Bar| show::close()),
         )
@@ -388,13 +409,35 @@ fn strip(shown: &Shown, inset: f32, pal: &Pal, still: bool) -> El {
             round(pal, "stop", "Stop. Pressing Esc twice does the same", &icons::STOP_FULL, 24.0, pal.accent)
                 .on_press(|_: &mut Bar| show::stop()),
         )
-    };
+    }
+}
+
+fn small(shown: &Shown, pal: &Pal, still: bool) -> El {
+    row()
+        .key("work-small")
+        .role("button")
+        .label(format!("{}. Open Orryn", shown.title))
+        .help("Open Orryn")
+        .focusable(true)
+        .hit()
+        .w_full()
+        .h(LOW)
+        .gap(8.0)
+        .center()
+        .press_scale(0.97)
+        .child(el().size(18.0, 18.0).shrink().child(logo::mark(pal, "work-small-mark", 18.0, !still)))
+        .child(label(shown.title.clone(), 14.0, pal.text).truncate())
+        .on_press(open)
+}
+
+fn strip(shown: &Shown, inset: f32, pal: &Pal, still: bool) -> El {
+    let line = if shown.mode == Mode::Small { small(shown, pal, still) } else { full(shown, pal, still) };
     let bar = col()
         .key("work-bar")
         .role("status")
         .label(shown.title.clone())
         .hit()
-        .w(wide(shown.mode))
+        .w(wide(shown))
         .shrink()
         .fill(pal.bg)
         .motion(motion::MOVE)

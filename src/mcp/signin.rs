@@ -13,6 +13,7 @@ use super::{Challenge, Fault, Server, Way, wire};
 use crate::loopback::{Gate, Shut, challenge, secret, value};
 use crate::net::Failure;
 use crate::reader::is_public;
+use crate::support::CLIENT;
 
 const LARGEST: u64 = 512 * 1024;
 const EARLY: i64 = 60;
@@ -59,6 +60,7 @@ struct Keeper {
     authorize: String,
     token: String,
     register: Option<String>,
+    reads_pages: bool,
     names_itself: bool,
     offline: bool,
     methods: Vec<String>,
@@ -151,6 +153,7 @@ fn keeper(issuer: &str, near: bool) -> Option<Keeper> {
         authorize: place("authorization_endpoint")?,
         token: place("token_endpoint")?,
         register: place("registration_endpoint"),
+        reads_pages: found["client_id_metadata_document_supported"] == true,
         names_itself: found["authorization_response_iss_parameter_supported"] == true,
         offline: has("scopes_supported", "offline_access"),
         methods: found["token_endpoint_auth_methods_supported"]
@@ -199,6 +202,10 @@ impl Door {
             known.issuer == self.keeper.issuer && (known.typed || known.port == port)
         }) {
             return Ok(Client { port, ..known.clone() });
+        }
+        if self.keeper.reads_pages && document(CLIENT, false).is_some_and(|page| page["client_id"] == CLIENT) {
+            let issuer = self.keeper.issuer.clone();
+            return Ok(Client { issuer, id: CLIENT.into(), port, ..Client::default() });
         }
         let Some(register) = &self.keeper.register else {
             return Err(Fault::Client(self.keeper.issuer.clone()));
@@ -389,6 +396,14 @@ pub fn renewed(client: &Client, old: &Pass) -> Result<Pass, Fault> {
     }
 }
 
+#[test]
+fn the_public_page_describes_this_app() {
+    let page: Value = serde_json::from_str(include_str!("../../docs/client.json")).unwrap();
+    assert_eq!(page["client_id"], CLIENT);
+    assert_eq!(page["redirect_uris"], json!([back_to(80).replace(":80/", "/")]));
+    assert_eq!((page["application_type"].as_str(), page["token_endpoint_auth_method"].as_str()), (Some("native"), Some("none")));
+}
+
 #[cfg(test)]
 pub fn sample_door(issuer: &str, names_itself: bool) -> Door {
     Door {
@@ -397,6 +412,7 @@ pub fn sample_door(issuer: &str, names_itself: bool) -> Door {
             authorize: format!("{issuer}/authorize"),
             token: format!("{issuer}/token"),
             register: None,
+            reads_pages: false,
             names_itself,
             offline: false,
             methods: Vec::new(),

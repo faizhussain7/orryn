@@ -21,6 +21,7 @@ use crate::background;
 use crate::browse;
 use crate::chat;
 use crate::cloud::Kind;
+use crate::files::Saved;
 use crate::genui::{Picture, SourceItem, UiBlock};
 use crate::llm::{self, ChatMsg, GenerationStats};
 use crate::mcp::Rule;
@@ -1636,8 +1637,13 @@ impl Worker {
                 }
             });
         });
-        let said = failure.clone().unwrap_or_else(|| reasoning::answer(&self.turn.progress.lock().text).to_string());
-        work.finish(&said);
+        let end = self.turn.snapshot();
+        let said = failure.clone().unwrap_or_else(|| reasoning::answer(&end.text).to_string());
+        let saved = end.blocks.into_iter().filter_map(|block| match block {
+            UiBlock::Saved { path, written, before } => Some(Saved { path, written, before }),
+            _ => None,
+        });
+        work.finish(&said, saved.collect());
 
         Some(match failure {
             Some(err) => Err(err),

@@ -177,6 +177,7 @@ pub extern "system" fn Java_com_mfhapps_orryn_OrrynOverlay_nativeDo(mut env: JNI
         }
         Ok("on") => show::go_on(),
         Ok("close") => show::close(),
+        Ok("undo") => show::undo(),
         _ => {}
     }
 }
