@@ -9,6 +9,10 @@ import android.os.Handler;
 import android.os.Looper;
 
 final class OrrynSize {
+    interface Fitted {
+        void fitText();
+    }
+
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static final String KEPT = "text-size";
     private static final String SIZE = "size";
@@ -21,8 +25,8 @@ final class OrrynSize {
                 .putFloat(SIZE, (float) size)
                 .putFloat(NARROWEST, (float) narrowest)
                 .apply();
-        if (activity instanceof OrrynActivity) {
-            MAIN.post(((OrrynActivity) activity)::fitText);
+        if (activity instanceof Fitted) {
+            MAIN.post(((Fitted) activity)::fitText);
         }
         return true;
     }

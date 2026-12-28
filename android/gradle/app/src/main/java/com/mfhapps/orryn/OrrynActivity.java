@@ -9,7 +9,7 @@ import android.os.Bundle;
 import dev.rune.RuneActivity;
 import dev.rune.RuneView;
 
-public final class OrrynActivity extends RuneActivity {
+public final class OrrynActivity extends RuneActivity implements OrrynSize.Fitted {
     private Resources fitted;
 
     @Override
@@ -29,7 +29,8 @@ public final class OrrynActivity extends RuneActivity {
         fitText();
     }
 
-    void fitText() {
+    @Override
+    public void fitText() {
         if (!OrrynSize.fit(getBaseContext(), fitted)) {
             return;
         }
