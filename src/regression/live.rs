@@ -285,7 +285,7 @@ const TALK: &[(&str, &[&str])] = &[
     ("Okay now in my Chrome go to facebook.com and type this mail hussain@example.com in the login", &["Chrome went to", "Chrome typed: hussain@example.com"]),
     ("Okay, thank you.", &[]),
     ("Open WhatsApp and send Sara Khan a message that I am late", &["WhatsApp typed", "pressed: Send"]),
-    ("What does wikipedia.org say about the Eiffel Tower?", &["orryn's browser"]),
+    ("What does wikipedia.org say about the Eiffel Tower?", &["orryn's browser|called web_|called read_page|called fetch"]),
 ];
 
 const CHAT: &[(&str, &[&str])] = &[

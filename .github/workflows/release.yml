@@ -86,7 +86,7 @@ jobs:
       - name: Write the notes
         run: |
           cat >intro.md <<'NOTES'
-          Orryn is your private super AI. The model runs on your own device.
+          Your super AI, on your terms. Orryn runs on your own device by default, and uses a cloud model only when you choose one.
 
           NOTES
           cat >install.md <<'NOTES'

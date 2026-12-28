@@ -15,17 +15,21 @@ step "Real renders of the main screens and every generated-interface scene (dark
 cargo build --quiet
 SHOTS=$(mktemp -d)
 export SHOTS
-for scene in home input-more input-light input-slash input-set home-setup home-first home-again home-again-light home-largest chats chat-options chat-folder chat-edit chat-versions chat-largest compare compare-answers compare-pick photo-ready photo-file photo-blind photo-chat photo-model set-backup set-backup-file palette-meaning palette-offer translate set-routines set-routine-new set-cloud set-cloud-key set-cloud-sign-in set-cloud-open set-cloud-plan cloud-pick cloud-ask set-mcp set-mcp-open set-mcp-sign-in set-mcp-client set-mcp-program set-mcp-found set-skills set-skill-write set-skill-add set-helpers chat-helper chat-page chat-page-open set-activity set-voice voice voice-pair models models-new models-saved models-nothing palette-find panel panel-idle panel-watch panel-ask panel-type panel-pair panel-fills ui-compare ui-budget ui-quiz ui-trip ui-charts ui-tabs ui-plan ui-dashboard ui-form ui-messy ui-trend ui-long ui-streaming ui-light; do
+for scene in home input-more input-light input-slash input-set home-setup home-first home-again home-again-light home-largest chats chat-options chat-folder chat-edit chat-versions chat-largest compare compare-answers compare-pick photo-ready photo-file photo-blind photo-chat photo-model set-backup set-backup-file palette-meaning palette-offer translate set-routines set-routine-new set-cloud set-cloud-key set-cloud-door set-cloud-sign-in set-cloud-open set-cloud-plan cloud-pick cloud-ask set-mcp set-mcp-open set-mcp-sign-in set-mcp-client set-mcp-program set-mcp-found set-skills set-skill-write set-skill-add set-helpers chat-helper chat-page chat-page-open set-activity set-voice voice voice-pair models models-new models-saved models-nothing palette-find panel panel-idle panel-watch panel-ask panel-type panel-pair panel-fills ui-compare ui-budget ui-quiz ui-trip ui-charts ui-tabs ui-plan ui-dashboard ui-form ui-messy ui-trend ui-long ui-streaming ui-light; do
   for size in 360x800 900x800; do
-    for theme in dark light; do
-      echo "$scene $size $theme"
-    done
+    echo "$scene $size"
   done
 done | xargs -P 4 -L 1 sh -c '
-  out="$SHOTS/$0-$1-$2.png"
-  target/debug/orryn --snap "$out" --scene "$0" --size "$1" --theme "$2" --settle >/dev/null 2>&1 \
-    || { echo "render failed: $0 $1 $2"; exit 1; }
-  [ "$(wc -c < "$out")" -gt 8000 ] || { echo "render is blank: $0 $1 $2"; exit 1; }
+  for theme in dark light; do
+    out="$SHOTS/$0-$1-$theme.png"
+    target/debug/orryn --snap "$out" --scene "$0" --size "$1" --theme "$theme" --settle >/dev/null 2>&1 \
+      || { echo "render failed: $0 $1 $theme"; exit 1; }
+    [ "$(wc -c < "$out")" -gt 8000 ] || { echo "render is blank: $0 $1 $theme"; exit 1; }
+  done
+  case "$0" in
+    *-light) ;;
+    *) ! cmp -s "$SHOTS/$0-$1-dark.png" "$SHOTS/$0-$1-light.png" || { echo "both themes look the same: $0 $1"; exit 1; } ;;
+  esac
 ' || { rm -rf "$SHOTS"; exit 1; }
 rm -rf "$SHOTS"
 echo "ok"

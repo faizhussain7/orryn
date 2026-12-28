@@ -27,7 +27,7 @@ pub const SCENES: &[Scene] = &[
         services(app);
         skills(app);
         app.extras.open = true;
-        app.state.write().settings.dark_mode = false;
+        bright(app);
     }),
     ("input-slash", |app| {
         conversation(app);
@@ -46,7 +46,7 @@ pub const SCENES: &[Scene] = &[
     }),
     ("home-light", |app| {
         home(app);
-        app.state.write().settings.dark_mode = false;
+        bright(app);
     }),
     ("home-setup", sample_model),
     ("home-first", |_| {}),
@@ -57,12 +57,12 @@ pub const SCENES: &[Scene] = &[
     ("home-again-light", |app| {
         home(app);
         shelf(app);
-        app.state.write().settings.dark_mode = false;
+        bright(app);
     }),
     ("home-ahead", ahead),
     ("home-ahead-light", |app| {
         ahead(app);
-        app.state.write().settings.dark_mode = false;
+        bright(app);
     }),
     ("home-largest", |app| {
         home(app);
@@ -130,6 +130,10 @@ pub const SCENES: &[Scene] = &[
     ("set-cloud-key", |app| {
         setting(app, Page::Cloud);
         app.clouds.open = Some(crate::cloud::door(Service::Gemini));
+    }),
+    ("set-cloud-door", |app| {
+        setting(app, Page::Cloud);
+        app.clouds.open = Some(crate::cloud::door(Service::ChatGpt));
     }),
     ("set-cloud-sign-in", |app| {
         setting(app, Page::Cloud);
@@ -265,7 +269,7 @@ pub const SCENES: &[Scene] = &[
     ("chat", conversation),
     ("light", |app| {
         conversation(app);
-        app.state.write().settings.dark_mode = false;
+        bright(app);
     }),
     ("models", |app| {
         sample_model(app);
@@ -280,7 +284,7 @@ pub const SCENES: &[Scene] = &[
         sample_model(app);
         sample_facts(app);
         app.tab = Tab::Models;
-        app.state.write().settings.dark_mode = false;
+        bright(app);
     }),
     ("models-saved", |app| {
         sample_model(app);
@@ -426,15 +430,15 @@ pub const SCENES: &[Scene] = &[
     ("set-about", |app| setting(app, Page::About)),
     ("set-about-light", |app| {
         setting(app, Page::About);
-        app.state.write().settings.dark_mode = false;
+        bright(app);
     }),
     ("set-support-light", |app| {
         setting(app, Page::Support);
-        app.state.write().settings.dark_mode = false;
+        bright(app);
     }),
     ("set-general-light", |app| {
         setting(app, Page::General);
-        app.state.write().settings.dark_mode = false;
+        bright(app);
     }),
     ("set-search", |app| {
         app.tab = Tab::Settings;
@@ -478,7 +482,7 @@ pub const SCENES: &[Scene] = &[
     ("voice-speak", |app| talk(app, crate::voice::Stage::Speaking)),
     ("voice-light", |app| {
         talk(app, crate::voice::Stage::Speaking);
-        app.state.write().settings.dark_mode = false;
+        bright(app);
     }),
     ("voice-setup", |app| app.voice.open = true),
     ("work", |_| std::mem::forget(at_work())),
@@ -531,7 +535,7 @@ pub const SCENES: &[Scene] = &[
     }),
     ("panel-light", |app| {
         float(app, crate::voice::Stage::Speaking);
-        app.state.write().settings.dark_mode = false;
+        bright(app);
     }),
     ("panel-ask", |app| {
         float(app, crate::voice::Stage::Waiting);
@@ -591,7 +595,7 @@ pub const SCENES: &[Scene] = &[
     }),
     ("ui-light", |app| {
         showcase(app, 0);
-        app.state.write().settings.dark_mode = false;
+        bright(app);
     }),
 ];
 
@@ -739,6 +743,12 @@ fn service_page(app: &mut App) {
         let desk = super::apps::Desk::sample("save_month", "Save month", sent);
         app.pages.desks.insert(super::apps::key(&session, reply.id, 0), desk);
     }
+}
+
+fn bright(app: &mut App) {
+    let mut state = app.state.write();
+    state.settings.follow_system = false;
+    state.settings.dark_mode = false;
 }
 
 fn versions(app: &mut App) {

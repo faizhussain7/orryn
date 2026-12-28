@@ -1,5 +1,6 @@
 use crate::tools::pct_encode;
 
+pub const TAGLINE: &str = "Your super AI, on your terms";
 pub const EMAIL: &str = "mfaizhussain7@gmail.com";
 pub const UPI_ID: &str = "faizhussain7@sbi";
 pub const UPI_NUMBER: &str = "8688848217";

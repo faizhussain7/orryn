@@ -2001,7 +2001,9 @@ fn load_app() -> App {
 }
 
 fn sample_app() -> App {
-    App::new(Arc::new(RwLock::new(OrrynState::ephemeral())), true)
+    let mut state = OrrynState::ephemeral();
+    state.settings.follow_system = true;
+    App::new(Arc::new(RwLock::new(state)), true)
 }
 
 fn downloaded(app: &App) -> Vec<ModelInfo> {
