@@ -2,7 +2,7 @@ use rune::{El, TextEdit, Tx, col, icon, row};
 use rune_kit::{Kit, SegmentedControl, Switch};
 
 use super::super::motion::{chevron, unfold};
-use super::super::theme::{Kind, Pal, button, chip, entry, field, find, finder, icon_button, label, pill};
+use super::super::theme::{Kind, Pal, button, chip, entry, field, find, finder, icon_button, label, marked, pill};
 use super::super::{App, icons};
 use super::mcp::RULES;
 use super::rows::{group, line, pressable, switch, waits};
@@ -180,8 +180,11 @@ fn get_key(pal: &Pal, service: Service) -> Option<El> {
 }
 
 fn sign_in(pal: &Pal, service: Service, title: &'static str) -> El {
-    button(pal, "cloud-sign-in", title, Kind::Primary)
-        .on_press(move |app: &mut App, tx: &mut Tx| app.enter_cloud(service, tx))
+    let door = match service {
+        Service::ChatGpt => marked(pal, "cloud-sign-in", &icons::CHATGPT, title, Kind::Primary),
+        _ => button(pal, "cloud-sign-in", title, Kind::Primary),
+    };
+    door.on_press(move |app: &mut App, tx: &mut Tx| app.enter_cloud(service, tx))
 }
 
 fn waiting(pal: &Pal, kit: &Kit, phase: &Phase, id: String) -> Option<El> {

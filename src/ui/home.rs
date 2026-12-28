@@ -375,8 +375,8 @@ fn promise(state: &OrrynState, ready: bool) -> String {
         return format!("{} answers from {}, {place}", model.name, account.name);
     }
     match (ready, MOBILE) {
-        (true, true) => "Everything stays on this phone",
-        (true, false) => "Everything stays on this computer",
+        (true, true) => "Answers are made on this phone",
+        (true, false) => "Answers are made on this computer",
         (false, _) => "Download a model once. After that it works offline",
     }
     .into()
@@ -628,7 +628,7 @@ mod tests {
 
     #[test]
     fn privacy_is_promised_only_when_it_is_true() {
-        assert!(promise(&OrrynState::ephemeral(), true).starts_with("Everything stays on this"));
+        assert!(promise(&OrrynState::ephemeral(), true).starts_with("Answers are made on this"));
         assert_eq!(promised(Service::Groq, ""), "Large answers from Groq, outside this device");
         assert_eq!(promised(Service::Other, "http://192.168.1.5:11434/v1"), "Large answers from 192.168.1.5, on your own network");
     }

@@ -49,12 +49,15 @@ Only the latest release on `main` receives security fixes.
   a file, attachment or web page was read always ask. The list is a safeguard,
   not a sandbox: in Auto run, a script or an unusual command can still change or
   delete your files without asking.
+- Full auto, which can be chosen only in Settings, does not ask, except before
+  wiping a disk or a main folder. A web page or a file could then trick the
+  model, so use it only for work you trust.
 - Orryn can use other apps only after you switch on Control other apps on
   Android (Accessibility) or macOS (Accessibility). Windows has no such switch,
   so there only Orryn's own questions apply. In Ask first and Auto edits, Orryn
-  asks before it uses each app in a reply. In every mode it asks before pressing
-  Enter or a button whose name looks like it sends, buys or deletes. That check
-  reads button names, so it can miss one.
+  asks before it uses each app in a reply. In every mode except Full auto it asks
+  before pressing Enter or a button whose name looks like it sends, buys or
+  deletes. That check reads button names, so it can miss one.
 - Orryn can change a few settings directly when you ask, such as the theme, volume
   or brightness, and asks before it turns Wi-Fi or Bluetooth on or off, except in
   Auto run and Full auto. In the system's Settings app it asks before each switch,

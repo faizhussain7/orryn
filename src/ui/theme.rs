@@ -92,6 +92,8 @@ impl Pal {
         });
         kit.metrics.segmented =
             Some(SegmentedMetrics { height: 34.0, padding_x: 14.0, radius: 17.0, inset: 2.0, gap: 0.0 });
+        kit.c.knob = Color::WHITE;
+        kit.c.knob_on = Color::WHITE;
         kit
     }
 
@@ -148,6 +150,20 @@ pub enum Kind {
 }
 
 pub fn button(p: &Pal, key: impl Into<String>, title: impl Into<String>, kind: Kind) -> El {
+    pressed(p, key, None, title, kind)
+}
+
+pub fn marked(p: &Pal, key: impl Into<String>, mark: &'static rune::Icon, title: impl Into<String>, kind: Kind) -> El {
+    pressed(p, key, Some(mark), title, kind)
+}
+
+fn pressed(
+    p: &Pal,
+    key: impl Into<String>,
+    mark: Option<&'static rune::Icon>,
+    title: impl Into<String>,
+    kind: Kind,
+) -> El {
     let title = title.into();
     let (bg, fg) = match kind {
         Kind::Primary => (p.accent, p.accent_fg),
@@ -166,8 +182,10 @@ pub fn button(p: &Pal, key: impl Into<String>, title: impl Into<String>, kind: K
         .fill(bg)
         .center()
         .shrink()
+        .gap(8.0)
         .hover_brightness(1.08)
         .press_scale(0.96)
+        .children(mark.map(|mark| icon(mark, 17.0).color(fg)))
         .child(text(title).font(style(13.0, 600.0)).color(fg))
 }
 
@@ -289,6 +307,15 @@ mod tests {
                 }
             }
             assert!(contrast(pal.accent_fg, pal.accent) >= 4.5, "button text dark={dark}");
+        }
+    }
+
+    #[test]
+    fn switches_have_a_bright_knob_in_both_themes() {
+        for dark in [true, false] {
+            let kit = Pal::new(dark).kit();
+            assert!(light(kit.c.knob) > 0.9 && light(kit.c.knob_on) > 0.9, "dark={dark}");
+            assert!(contrast(kit.c.knob_on, kit.c.bg_accent) >= 1.8, "knob on its track, dark={dark}");
         }
     }
 }

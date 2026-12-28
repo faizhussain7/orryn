@@ -340,5 +340,5 @@ pub(super) fn splash(pal: &Pal) -> El {
         .on_press(|app: &mut App| app.splash = None)
         .child(logo::drawn(pal, "splash-mark", 96.0))
         .child(display("Orryn", 34.0, pal.text))
-        .child(label("Your private super AI", 14.0, pal.accent))
+        .child(label(crate::support::TAGLINE, 14.0, pal.accent))
 }

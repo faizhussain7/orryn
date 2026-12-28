@@ -134,7 +134,7 @@ pub fn run() {
         MenuItem::about("About Orryn", |_: &mut App, _| {
             let _ = rune::AboutPanel::new()
                 .build("")
-                .credits("Runs AI models privately on this Mac. Made by MFH Apps.")
+                .credits("Runs AI models on this Mac, or in the cloud if you choose. Made by MFH Apps.")
                 .show();
         }),
     ];

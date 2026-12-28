@@ -893,7 +893,7 @@ pub(crate) fn permission_needed_output(perm: DevicePerm, purpose: &str) -> ToolO
             perm.label()
         ),
         fallback_reply: format!(
-            "I need **{}** permission to do that. Tap **Allow {}** below — everything stays on this device.",
+            "I need **{}** permission to do that. Tap **Allow {}** below. You can turn it off again in your device settings.",
             perm.label(),
             perm.label()
         ),
@@ -2441,7 +2441,7 @@ fn run_list_permissions() -> ToolOutput {
             title: "Enable remaining permissions".into(),
             subtitle: Some("Allow the rest so Orryn can use every tool.".into()),
             badge: Some(format!("{}/{}", granted, total)),
-            fields: vec![("Privacy".into(), "Tool data stays on this device".into())],
+            fields: vec![("Your choice".into(), "Each one can be turned off again".into())],
             primary_label: "Allow permissions".into(),
             primary_prompt: None,
             copy_payload: None,

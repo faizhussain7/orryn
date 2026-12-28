@@ -256,7 +256,7 @@ pub fn about(app: &App, pal: &Pal) -> Vec<El> {
                 .gap(4.0)
                 .items_center()
                 .child(display("Orryn", 38.0, pal.text))
-                .child(label("Your private super AI", 14.0, pal.secondary)),
+                .child(label(support::TAGLINE, 14.0, pal.secondary)),
         );
     let info = format!("Orryn {VERSION}, {}, {}", support::platform(), device.short_summary());
     vec![
