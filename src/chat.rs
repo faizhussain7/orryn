@@ -125,6 +125,7 @@ pub struct Chat {
     lent: bool,
     screen: Option<(String, String)>,
     create: bool,
+    pub project: Option<String>,
     backup: Option<(u64, String)>,
     next_id: u64,
     turn: Option<(u64, Turn)>,
@@ -244,6 +245,7 @@ impl Chat {
 
     fn clear(&mut self) {
         self.attachment = None;
+        self.project = None;
         self.photos.clear();
         self.session_id = uuid::Uuid::new_v4().to_string();
         self.messages.clear();
@@ -254,6 +256,7 @@ impl Chat {
     fn load(&mut self, session: ChatSession) {
         let newest = session.newest();
         self.attachment = None;
+        self.project = None;
         self.photos.clear();
         self.session_id = session.id;
         self.aside = session.aside;
@@ -442,8 +445,14 @@ impl Chat {
             updated_at: chrono::Utc::now().timestamp(),
             messages: self.messages.iter().map(Message::saved).collect(),
             aside: self.aside.clone(),
+            folder: self.project.clone(),
             ..ChatSession::default()
         });
+    }
+
+    pub fn place(&self, state: &OrrynState) -> Option<String> {
+        let saved = state.sessions.iter().find(|session| session.id == self.session_id);
+        saved.map_or_else(|| self.project.clone(), |session| session.folder.clone())
     }
 
     pub fn errand(prompt: &str, state: &SharedState, wake: Wake) -> bool {
@@ -619,6 +628,7 @@ impl Chat {
             request.web_tools = false;
             request.added = false;
             request.skill = None;
+            request.project = None;
             request.page = false;
         }
         request.spoken = spoken;
@@ -709,6 +719,11 @@ impl Chat {
         let base = (page && !self.create && !page::wanted(&prompt))
             .then(|| self.page_shown())
             .flatten();
+        let project = {
+            let state = state.read();
+            let place = self.place(&state).filter(|_| !self.guest);
+            place.and_then(|place| state.project(&place).cloned()).filter(|project| !project.plain())
+        };
         Request {
             prompt,
             history,
@@ -734,6 +749,7 @@ impl Chat {
             added: !self.guest && !page && !ran,
             lent: self.lent,
             skill,
+            project,
         }
     }
 

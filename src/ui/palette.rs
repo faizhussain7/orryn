@@ -19,6 +19,8 @@ enum Command {
     Setting(Page),
     History,
     SavedPages,
+    NewProject,
+    Project(String),
     ToggleTheme,
     ToggleWeb,
     CopyChat,
@@ -48,6 +50,7 @@ fn entries(app: &App) -> Vec<Entry> {
         entry("Chat history", "Action", Command::History),
         entry("Compare two models", "Action", Command::Compare),
         entry("Saved pages", "Action", Command::SavedPages),
+        entry("New project", "Action", Command::NewProject),
         entry("Copy this chat as Markdown", "Action", Command::CopyChat),
         entry(
             "Switch between light and dark",
@@ -80,6 +83,9 @@ fn entries(app: &App) -> Vec<Entry> {
             .into_iter()
             .chain(picks)
             .map(|m| entry(&m.name, "Use model", Command::UseModel(m.id))),
+    );
+    all.extend(
+        app.state.read().folders().into_iter().map(|name| entry(&name, "Project", Command::Project(name.clone()))),
     );
     all.extend(
         app.state
@@ -172,6 +178,8 @@ fn run(app: &mut App, command: Command, tx: &mut Tx) {
         Command::Setting(page) => app.open_setting(page, tx),
         Command::History => app.sheet = Some(Sheet::History),
         Command::SavedPages => app.sheet = Some(Sheet::Pages),
+        Command::NewProject => app.new_project(tx),
+        Command::Project(name) => app.open_project(&name),
         Command::CopyChat => {
             tx.copy(app.chat.to_markdown());
             app.say("Chat copied", tx);

@@ -11,6 +11,7 @@ use zip::write::SimpleFileOptions;
 use crate::crypto::VaultKey;
 use crate::mcp::Server;
 use crate::pagelib::{self, Saved};
+use crate::projects::Project;
 use crate::skills::{self, Draft, Origin};
 use crate::state::{AppSettings, ChatSession, MemoryItem, SharedState};
 
@@ -33,6 +34,7 @@ const MEMORIES_PART: &str = "memories.json";
 const PAGES_PART: &str = "pages.json";
 const SETTINGS_PART: &str = "settings.json";
 const SERVICES_PART: &str = "services.json";
+const PROJECTS_PART: &str = "projects.json";
 const SKILLS_PART: &str = "skills.json";
 
 #[derive(Default, Serialize, Deserialize)]
@@ -42,6 +44,8 @@ pub struct Contents {
     pub pages: Vec<Saved>,
     pub settings: Option<AppSettings>,
     pub services: Vec<Server>,
+    #[serde(default)]
+    pub projects: Vec<Project>,
     #[serde(skip)]
     pub skills: Vec<Draft>,
     #[serde(skip)]
@@ -60,6 +64,7 @@ struct Listed {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Added {
     pub chats: usize,
+    pub projects: usize,
     pub memories: usize,
     pub pages: usize,
     pub services: usize,
@@ -75,6 +80,7 @@ impl Added {
         };
         let parts: Vec<String> = [
             count(self.chats, "chat", "chats"),
+            count(self.projects, "project", "projects"),
             count(self.memories, "memory", "memories"),
             count(self.pages, "saved page", "saved pages"),
             count(self.services, "service", "services"),
@@ -144,6 +150,7 @@ fn pack(contents: &Contents) -> Result<Vec<u8>, String> {
     put(PAGES_PART, &json(serde_json::to_vec(&contents.pages))?)?;
     put(SETTINGS_PART, &json(serde_json::to_vec(&contents.settings))?)?;
     put(SERVICES_PART, &json(serde_json::to_vec(&contents.services))?)?;
+    put(PROJECTS_PART, &json(serde_json::to_vec(&contents.projects))?)?;
     let listed: Vec<Listed> = contents
         .skills
         .iter()
@@ -184,6 +191,7 @@ fn unpack(plain: &[u8]) -> Result<Contents, String> {
         pages: part(&read(PAGES_PART)?)?,
         settings: part(&read(SETTINGS_PART)?)?,
         services: read(SERVICES_PART).map_or_else(|_| Ok(Vec::new()), |bytes| part(&bytes))?,
+        projects: read(PROJECTS_PART).map_or_else(|_| Ok(Vec::new()), |bytes| part(&bytes))?,
         ..Contents::default()
     };
     let listed: Vec<Listed> = read(SKILLS_PART).map_or_else(|_| Ok(Vec::new()), |bytes| part(&bytes))?;
@@ -213,10 +221,10 @@ fn unpack(plain: &[u8]) -> Result<Contents, String> {
 }
 
 pub fn gather(state: &SharedState) -> Contents {
-    let (memories, chats, settings, services, skills) = {
+    let (memories, chats, projects, settings, services, skills) = {
         let state = state.read();
         let services = state.servers.iter().map(Server::without_secrets).collect();
-        (state.memories.clone(), state.sessions.clone(), state.settings.clone(), services, state.skills.clone())
+        (state.memories.clone(), state.sessions.clone(), state.projects.clone(), state.settings.clone(), services, state.skills.clone())
     };
     let skills =
         skills.iter().filter(|skill| skill.origin != Origin::Other).filter_map(|skill| skill.draft().ok()).collect();
@@ -226,7 +234,7 @@ pub fn gather(state: &SharedState) -> Contents {
         .into_iter()
         .filter_map(|id| crate::state::read_picture(&id).map(|bytes| (id, bytes.to_vec())))
         .collect();
-    Contents { memories, chats, pages: pagelib::list(), settings: Some(settings), services, skills, pictures }
+    Contents { memories, chats, pages: pagelib::list(), settings: Some(settings), services, projects, skills, pictures }
 }
 
 pub fn restore(contents: Contents, state: &SharedState) -> Result<Added, String> {
@@ -236,11 +244,12 @@ pub fn restore(contents: Contents, state: &SharedState) -> Result<Added, String>
 }
 
 fn restore_in(contents: Contents, state: &SharedState, home: &Path) -> Result<Added, String> {
-    let Contents { memories, chats, pages, settings, services, skills, pictures } = contents;
+    let Contents { memories, chats, pages, settings, services, projects, skills, pictures } = contents;
     let pages = pagelib::add(pages);
     let mut state = state.write();
     let memories = state.add_memories(memories)?;
     let chats = state.add_sessions(chats, &pictures)?;
+    let projects = state.add_projects(projects);
     let mut fresh = 0;
     for skill in skills.iter().filter(|skill| !skill.name.is_empty() && !home.join(&skill.name).exists()) {
         skill.install_in(home)?;
@@ -259,7 +268,7 @@ fn restore_in(contents: Contents, state: &SharedState, home: &Path) -> Result<Ad
         state.settings.take_from(settings);
         state.save_settings();
     }
-    Ok(Added { chats, memories, pages, services: joined, skills: fresh })
+    Ok(Added { chats, projects, memories, pages, services: joined, skills: fresh })
 }
 
 #[cfg(test)]
@@ -291,6 +300,10 @@ mod tests {
             from.add_memory("Likes tea").unwrap();
             from.sessions = vec![chat("a", "Trip", 20), chat("b", "Budget", 10)];
             from.settings.size = 125;
+            from.change_project("Work", |work| {
+                work.instruct("Be brief");
+                work.add(crate::projects::File::new("plan.txt", "Two weeks")).unwrap();
+            });
             from.settings.active_model = Some("theirs".into());
             from.settings.web_search = true;
         }
@@ -304,10 +317,12 @@ mod tests {
         let to = state();
         to.write().settings.active_model = Some("mine".into());
         let added = restore(open(&file, "correct horse").unwrap(), &to).unwrap();
-        assert_eq!((added.chats, added.memories), (2, 1));
+        assert_eq!((added.chats, added.memories, added.projects), (2, 1, 1));
         let to = to.read();
         assert_eq!(to.memories[0].text, "Likes tea");
         assert_eq!(to.sessions[0].title, "Trip");
+        let work = to.project("Work").unwrap();
+        assert_eq!((work.instructions.as_str(), &*work.files[0].text), ("Be brief", "Two weeks"));
         assert!(to.sessions[0].pinned && to.sessions[0].folder.as_deref() == Some("Work"));
         assert_eq!(to.sessions[0].messages[0].body, "नमस्ते, hello");
         assert_eq!((to.settings.size, to.settings.web_search), (125, true));
@@ -387,7 +402,7 @@ mod tests {
             zip.write_all(text.as_bytes()).unwrap();
         }
         let contents = unpack(&zip.finish().unwrap().into_inner()).unwrap();
-        assert!(contents.services.is_empty() && contents.skills.is_empty());
+        assert!(contents.services.is_empty() && contents.skills.is_empty() && contents.projects.is_empty());
     }
 
     #[test]

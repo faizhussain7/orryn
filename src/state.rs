@@ -15,6 +15,7 @@ use crate::models::{
 };
 use crate::mcp::Server;
 use crate::paths;
+use crate::projects::Project;
 use crate::screen::{learned::Task, steps::Step};
 use crate::skills::{Origin, Skill, served};
 use crate::storage;
@@ -332,6 +333,7 @@ pub struct OrrynState {
     pub servers: Vec<Server>,
     pub clouds: Vec<Account>,
     pub devices: Vec<Device>,
+    pub projects: Vec<Project>,
     pub skills: Vec<Skill>,
     pub model_status: HashMap<ModelId, ModelStatus>,
     pub downloads: HashMap<ModelId, DownloadProgress>,
@@ -346,6 +348,7 @@ pub struct OrrynState {
     servers_locked: bool,
     clouds_locked: bool,
     devices_locked: bool,
+    projects_locked: bool,
     pub storage_warning: Option<String>,
     pub graphics_failed: bool,
     ephemeral: bool,
@@ -398,6 +401,7 @@ impl OrrynState {
         let servers = storage::load_vault::<Server>(&dir, storage::SERVERS_ENC, storage::SERVERS_PLAIN, &key);
         let clouds = storage::load_vault::<Account>(&dir, storage::CLOUDS_ENC, storage::CLOUDS_PLAIN, &key);
         let devices = storage::load_vault::<Device>(&dir, storage::DEVICES_ENC, storage::DEVICES_PLAIN, &key);
+        let projects = storage::load_vault::<Project>(&dir, storage::PROJECTS_ENC, storage::PROJECTS_PLAIN, &key);
 
         let mut state = Self {
             starters: starters.items,
@@ -409,9 +413,11 @@ impl OrrynState {
             clouds: clouds.items,
             devices_locked: devices.locked,
             devices: devices.items,
+            projects_locked: projects.locked,
+            projects: projects.items,
             skills: crate::skills::all(),
             settings,
-            storage_warning: memories.warning.or(sessions.warning),
+            storage_warning: memories.warning.or(sessions.warning).or(projects.warning),
             graphics_failed,
             memories_locked: memories.locked,
             sessions_locked: sessions.locked,
@@ -449,6 +455,7 @@ impl OrrynState {
             servers: Vec::new(),
             clouds: Vec::new(),
             devices: Vec::new(),
+            projects: Vec::new(),
             skills: Vec::new(),
             model_status: HashMap::new(),
             downloads: HashMap::new(),
@@ -463,6 +470,7 @@ impl OrrynState {
             servers_locked: false,
             clouds_locked: false,
             devices_locked: false,
+            projects_locked: false,
             storage_warning: None,
             graphics_failed: false,
             ephemeral: true,
@@ -944,28 +952,101 @@ impl OrrynState {
 
     pub fn file_session(&mut self, id: &str, folder: Option<&str>) {
         let folder = folder.and_then(name);
-        let folder = folder.map(|wanted| {
-            let known = self.folders().into_iter().find(|known| known.to_lowercase() == wanted.to_lowercase());
-            known.unwrap_or(wanted)
-        });
+        let folder = folder.map(|wanted| self.known_folder(wanted, None));
         self.change_session(id, |session| session.folder = folder);
     }
 
     pub fn folders(&self) -> Vec<String> {
-        let mut found: Vec<String> = self.sessions.iter().filter_map(|session| session.folder.clone()).collect();
+        let filed = self.sessions.iter().filter_map(|session| session.folder.clone());
+        let mut found: Vec<String> = filed.chain(self.projects.iter().map(|project| project.name.clone())).collect();
         found.sort_by_key(|folder| folder.to_lowercase());
         found.dedup();
         found
     }
 
-    pub fn change_folder(&mut self, from: &str, to: Option<&str>) {
-        let to = to.and_then(name);
+    fn known_folder(&self, wanted: String, except: Option<&str>) -> String {
+        let known = self.folders().into_iter().filter(|known| Some(known.as_str()) != except);
+        known.into_iter().find(|known| known.to_lowercase() == wanted.to_lowercase()).unwrap_or(wanted)
+    }
+
+    pub fn project(&self, name: &str) -> Option<&Project> {
+        self.projects.iter().find(|project| project.name == name)
+    }
+
+    pub fn add_project(&mut self, wanted: &str) -> Option<String> {
+        let name = self.known_folder(name(wanted)?, None);
+        if self.project(&name).is_none() {
+            self.change_project(&name, |_| ());
+        }
+        Some(name)
+    }
+
+    pub fn change_project<T>(&mut self, name: &str, change: impl FnOnce(&mut Project) -> T) -> T {
+        let known = self.projects.iter().position(|project| project.name == name);
+        let at = known.unwrap_or_else(|| {
+            self.projects.push(Project::new(name));
+            self.projects.len() - 1
+        });
+        let before = known.map(|at| self.projects[at].clone());
+        let outcome = change(&mut self.projects[at]);
+        if before.as_ref() != Some(&self.projects[at]) {
+            self.projects[at].updated_at = chrono::Utc::now().timestamp();
+            self.write_projects();
+        }
+        outcome
+    }
+
+    pub fn add_projects(&mut self, found: Vec<Project>) -> usize {
+        let mut added = 0;
+        for one in found {
+            let same = |known: &Project| known.id == one.id || known.name.to_lowercase() == one.name.to_lowercase();
+            match self.projects.iter_mut().find(|known| same(known)) {
+                Some(known) => {
+                    let before = known.clone();
+                    known.absorb(one);
+                    added += usize::from(*known != before);
+                }
+                None => {
+                    self.projects.push(one);
+                    added += 1;
+                }
+            }
+        }
+        if added > 0 {
+            self.write_projects();
+        }
+        added
+    }
+
+    fn write_projects(&mut self) {
+        if !self.ephemeral {
+            let result = write_vault(self.projects_locked, storage::PROJECTS_ENC, &self.projects);
+            self.note_save(&result);
+        }
+    }
+
+    pub fn change_folder(&mut self, from: &str, to: Option<&str>) -> Option<String> {
+        let to = to.and_then(name).map(|wanted| self.known_folder(wanted, Some(from)));
+        if to.as_deref() == Some(from) {
+            return to;
+        }
+        if let Some(at) = self.projects.iter().position(|project| project.name == from) {
+            let moved = self.projects.remove(at);
+            if let Some(to) = &to {
+                match self.projects.iter_mut().find(|project| project.name == *to) {
+                    Some(known) => known.absorb(moved),
+                    None => self.projects.push(Project { name: to.clone(), updated_at: chrono::Utc::now().timestamp(), ..moved }),
+                }
+            }
+            self.write_projects();
+        }
         for session in &mut self.sessions {
             if session.folder.as_deref() == Some(from) {
                 session.folder.clone_from(&to);
             }
         }
         self.save_sessions();
+        to
     }
 
     pub fn amend_reply(&mut self, session: &str, id: u64, amend: impl FnOnce(&mut SavedMessage)) {

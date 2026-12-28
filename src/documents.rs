@@ -7,6 +7,7 @@ use parking_lot::Mutex;
 use roxmltree::{Document as Xml, Node};
 
 use crate::legacy;
+use crate::projects::Paper;
 
 const FILE_BYTES: u64 = 60 * 1024 * 1024;
 const PART_BYTES: u64 = 32 * 1024 * 1024;
@@ -17,7 +18,7 @@ const ARCHIVE_FILES: usize = 400;
 const ENTRY_BYTES: u64 = 2 * 1024 * 1024;
 const PASSAGE: usize = 700;
 const RANK_EASE: f32 = 60.0;
-const SHARE: usize = if cfg!(target_os = "android") {
+pub const SHARE: usize = if cfg!(target_os = "android") {
     8_000
 } else {
     24_000
@@ -145,19 +146,79 @@ pub fn relevant_within(
         return (text.to_string(), false);
     }
     let passages = passages(text);
-    let close = closeness(&passages);
+    let titles: Vec<String> = passages.iter().map(|passage| headings(&passage.to_lowercase())).collect();
+    let ranked = ranked(&passages, &titles, question, closeness);
     let room = share / PASSAGE;
+    let mut chosen = BTreeSet::from([0]);
+    chosen.extend(ranked.into_iter().take(room * 2 / 3));
+    let left = room.saturating_sub(chosen.len()).max(1);
+    chosen.extend((1..=left).map(|step| step * (passages.len() - 1) / left));
+    (picked(&passages, chosen), true)
+}
+
+pub struct Gathered {
+    pub text: String,
+    pub used: Vec<String>,
+    pub unused: Vec<String>,
+    pub part: bool,
+}
+
+pub fn among(
+    files: &[Paper],
+    question: &str,
+    share: usize,
+    closeness: impl FnOnce(&[String]) -> Option<Vec<f32>>,
+) -> Gathered {
+    let whole = files.iter().map(|(_, text)| text.chars().count()).sum::<usize>() <= share;
+    let mut all = Vec::new();
+    let mut titles = Vec::new();
+    let mut spans = Vec::new();
+    for (name, text) in files {
+        let from = all.len();
+        let pieces = if whole { vec![text.to_string()] } else { passages(text) };
+        let name = name.to_lowercase();
+        titles.extend(pieces.iter().map(|piece| format!("{name} {}", headings(&piece.to_lowercase()))));
+        all.extend(pieces);
+        spans.push(from..all.len());
+    }
+    let chosen: BTreeSet<usize> = if whole {
+        (0..all.len()).collect()
+    } else {
+        let room = (share / PASSAGE).max(1);
+        let ranked: Vec<usize> = ranked(&all, &titles, question, closeness).into_iter().take(room).collect();
+        if ranked.is_empty() { spans.iter().filter(|span| !span.is_empty()).map(|span| span.start).take(room).collect() } else { ranked.into_iter().collect() }
+    };
+    let mut found = Gathered { text: String::new(), used: Vec::new(), unused: Vec::new(), part: !whole };
+    for ((name, _), span) in files.iter().zip(spans) {
+        let mine: BTreeSet<usize> = chosen.range(span.clone()).map(|at| at - span.start).collect();
+        if mine.is_empty() {
+            found.unused.push(name.clone());
+            continue;
+        }
+        let gap = if found.text.is_empty() { "" } else { "\n\n" };
+        found.text.push_str(&format!("{gap}File \"{name}\":\n{}", picked(&all[span], mine)));
+        found.used.push(name.clone());
+    }
+    found
+}
+
+fn ranked(
+    passages: &[String],
+    titles: &[String],
+    question: &str,
+    closeness: impl FnOnce(&[String]) -> Option<Vec<f32>>,
+) -> Vec<usize> {
+    let close = closeness(passages);
     let question = question.to_lowercase();
     let words: HashSet<&str> = question
         .split(|c: char| !c.is_alphanumeric())
         .filter(|word| word.chars().count() > 2 && !COMMON.contains(word))
         .collect();
     let lowered: Vec<String> = passages.iter().map(|p| p.to_lowercase()).collect();
-    let titles: Vec<String> = lowered.iter().map(|p| headings(p)).collect();
     let mut scores = vec![0.0f32; passages.len()];
     for word in words {
         let holding: Vec<usize> = (0..lowered.len())
-            .filter(|&at| lowered[at].contains(word))
+            .filter(|&at| lowered[at].contains(word) || titles[at].contains(word))
             .collect();
         let weight = (1.0 + passages.len() as f32 / (1 + holding.len()) as f32).ln();
         for at in holding {
@@ -167,11 +228,10 @@ pub fn relevant_within(
             }
         }
     }
-    let ranked = merged(&[&scores, close.as_deref().unwrap_or_default()]);
-    let mut chosen = BTreeSet::from([0]);
-    chosen.extend(ranked.into_iter().take(room * 2 / 3));
-    let left = room.saturating_sub(chosen.len()).max(1);
-    chosen.extend((1..=left).map(|step| step * (passages.len() - 1) / left));
+    merged(&[&scores, close.as_deref().unwrap_or_default()])
+}
+
+fn picked(passages: &[String], chosen: BTreeSet<usize>) -> String {
     let mut picked = String::new();
     let mut last = None;
     for at in chosen {
@@ -181,7 +241,7 @@ pub fn relevant_within(
         picked.push_str(&passages[at]);
         last = Some(at);
     }
-    (picked, true)
+    picked
 }
 
 fn merged(lists: &[&[f32]]) -> Vec<usize> {
@@ -486,7 +546,7 @@ fn paragraphs(xml: &Xml, text: &mut String) {
 
 #[cfg(test)]
 mod tests {
-    use super::relevant;
+    use super::{SHARE, among, relevant};
 
     #[test]
     fn a_matching_heading_beats_a_passing_mention() {
@@ -501,5 +561,25 @@ mod tests {
         }
         let (picked, part) = relevant(&text, "refund policy");
         assert!(part && picked.contains("Refunds take five days"));
+    }
+
+    #[test]
+    fn the_files_of_a_project_give_the_parts_that_fit_the_question() {
+        let paper = |name: &str, text: String| (name.to_string(), text.into());
+        let filler = "plain words about other things.\n".repeat(900);
+        let files = [
+            paper("lease.pdf", format!("{filler}The deposit is two months of rent.\n{filler}")),
+            paper("menu.txt", filler.clone()),
+            paper("Rahmen Vertrag.docx", format!("Erste Seite.\n{filler}")),
+        ];
+        let found = among(&files, "How much is the deposit?", 8_000, |_| None);
+        assert!(found.part && found.text.contains("two months of rent") && found.text.chars().count() < 9_000);
+        assert_eq!((found.used, found.unused.len()), (vec!["lease.pdf".to_string()], 2));
+        let named = among(&files, "Was steht im Vertrag?", 8_000, |_| None);
+        assert!(named.used.contains(&"Rahmen Vertrag.docx".to_string()));
+        let vague = among(&files, "ok", 8_000, |_| None);
+        assert_eq!(vague.used.len(), 3);
+        let small = among(&[paper("a.txt", "One.".into()), paper("b.txt", "Two.".into())], "ok", SHARE, |_| None);
+        assert!(!small.part && small.text == "File \"a.txt\":\nOne.\n\nFile \"b.txt\":\nTwo.");
     }
 }

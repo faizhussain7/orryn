@@ -16,6 +16,7 @@ mod offers;
 mod pages;
 mod palette;
 mod photos;
+mod projects;
 mod recall;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod float;
@@ -85,7 +86,12 @@ const FONTS: &[&[u8]] = &[
     include_bytes!("../../assets/fonts/Marcellus-Regular.ttf"),
 ];
 type Ran = Arc<Mutex<Option<(String, String)>>>;
-type Picked = Arc<Mutex<Vec<(String, Result<Attached, String>)>>>;
+struct Picked {
+    project: Option<String>,
+    name: String,
+    found: Result<Attached, String>,
+}
+
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
@@ -135,7 +141,7 @@ pub enum Sheet {
     Pages,
     Translate,
     Chat(String),
-    Folder(String),
+    Project(String),
     Model(Box<ModelInfo>),
     DeleteModel(Box<ModelInfo>),
     Rival(usize),
@@ -174,6 +180,7 @@ pub struct App {
     pub history_swipe: SwipeState<String>,
     pub history_search: rune::TextEdit,
     pub naming: chats::Naming,
+    pub project: projects::Page,
     pub folded: HashSet<String>,
     pub rewriting: TextEdit,
     pub editing: Option<u64>,
@@ -236,7 +243,7 @@ pub struct App {
     splash: Option<Instant>,
     side: f32,
     placed: Option<(desktop::Frame, Instant)>,
-    picked: Picked,
+    picked: Arc<Mutex<Vec<Picked>>>,
     ran: Ran,
     running: Arc<AtomicBool>,
 }
@@ -265,6 +272,7 @@ impl App {
             history_swipe: SwipeState::new(),
             history_search: rune::TextEdit::default(),
             naming: Default::default(),
+            project: Default::default(),
             folded: HashSet::new(),
             rewriting: TextEdit::new(""),
             editing: None,
@@ -327,7 +335,7 @@ impl App {
             side: 1.0,
             splash: (!MOBILE && !frozen).then(|| Instant::now() + SPLASH),
             placed: None,
-            picked: Picked::default(),
+            picked: Arc::default(),
             ran: Ran::default(),
             running: Arc::default(),
         };
@@ -562,6 +570,9 @@ impl App {
 
     pub fn attach_files(&mut self, paths: &[PathBuf], tx: &mut Tx) {
         self.dropping = false;
+        if let Some(project) = self.open_page() {
+            return self.add_papers(&project, paths.to_vec(), tx);
+        }
         let photos: Vec<&PathBuf> = paths.iter().filter(|path| crate::photo::is_photo_file(path)).collect();
         if !photos.is_empty() {
             for path in photos.into_iter().take(crate::photo::MOST) {
@@ -599,11 +610,31 @@ impl App {
         tx: &mut Tx,
         read: impl FnOnce() -> Result<Attached, String> + Send + 'static,
     ) {
+        self.read_file(None, name, tx, read);
+    }
+
+    fn read_paper(
+        &mut self,
+        project: &str,
+        name: String,
+        tx: &mut Tx,
+        read: impl FnOnce() -> Result<Attached, String> + Send + 'static,
+    ) {
+        self.read_file(Some(project.to_string()), name, tx, read);
+    }
+
+    fn read_file(
+        &mut self,
+        project: Option<String>,
+        name: String,
+        tx: &mut Tx,
+        read: impl FnOnce() -> Result<Attached, String> + Send + 'static,
+    ) {
         self.say(format!("Reading {name}…"), tx);
         let (picked, wake) = (self.picked.clone(), self.wake());
         std::thread::spawn(move || {
             let found = read();
-            picked.lock().push((name, found));
+            picked.lock().push(Picked { project, name, found });
             wake();
         });
     }
@@ -1083,6 +1114,7 @@ impl App {
                 self.refresh_disk();
             }
         }
+        changed |= self.keep_notes(false);
         changed |= self.watch_clouds();
         changed |= self.watch_devices(tx);
         changed |= crate::mcp::changed() | self.services.found.changed() | self.shelf.changed();
@@ -1099,11 +1131,12 @@ impl App {
         }
 
         let picked = std::mem::take(&mut *self.picked.lock());
-        for (name, found) in picked {
-            match found {
-                Ok(Attached::Text(text)) => self.attach_text(name, text, tx),
-                Ok(Attached::Photo(bytes)) => self.attach_photo(name, bytes, tx),
-                Err(error) => self.say(error, tx),
+        for Picked { project, name, found } in picked {
+            match (found, project) {
+                (Ok(found), Some(project)) => self.keep_paper(&project, &name, found, tx),
+                (Ok(Attached::Text(text)), None) => self.attach_text(name, text, tx),
+                (Ok(Attached::Photo(bytes)), None) => self.attach_photo(name, bytes, tx),
+                (Err(error), _) => self.say(error, tx),
             }
             changed = true;
         }
@@ -1781,6 +1814,12 @@ fn sidebar(app: &App, pal: &Pal) -> El {
             .pl(14.0)
             .center_y()
             .child(display("Chats", 15.0, pal.muted).grow(1.0))
+            .child(
+                theme::icon_button(pal, "new-project", &icons::FOLDER_ADD, "New project")
+                    .size(28.0, 28.0)
+                    .radius(10.0)
+                    .on_press(|app: &mut App, tx: &mut Tx| app.new_project(tx)),
+            )
             .child(history.size(28.0, 28.0).radius(10.0)),
     )
     .child(recent.grow(1.0).min_h(0.0).transition(fade()))
@@ -1960,7 +1999,10 @@ fn sheets(
         ),
         Sheet::History => ("history", "Chats".into(), chats::history(app, pal, kit)),
         Sheet::Chat(id) => ("chat-options", "Chat options".into(), chats::options(app, pal, kit, id)),
-        Sheet::Folder(name) => ("folder-options", "Folder".into(), chats::folder(app, pal, kit, name)),
+        Sheet::Project(name) => {
+            let title = if name.is_empty() { "New project" } else { "Project" };
+            ("project", title.into(), projects::view(app, pal, kit, name))
+        }
         Sheet::Pages => ("pages", "Saved pages".into(), pages::library(app, pal)),
         Sheet::Translate => ("translate", "Live translation".into(), home::translate(app, pal)),
         Sheet::Switcher => (

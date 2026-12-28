@@ -391,6 +391,7 @@ fn hello(app: &App, pal: &Pal, ready: bool, size: f32) -> El {
         .enter_delay(0.04)
         .child(display(greeting(app.hour()), size, pal.text))
         .child(label(promise(&app.state.read(), ready), 13.5, pal.secondary).wrap())
+        .children(super::projects::chip(app, pal).map(|chip| row().w_full().pt(6.0).child(chip)))
 }
 
 fn browse(pal: &Pal) -> El {

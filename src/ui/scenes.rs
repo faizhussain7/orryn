@@ -80,10 +80,27 @@ pub const SCENES: &[Scene] = &[
         shelf(app);
         app.open_options("2");
     }),
-    ("chat-folder", |app| {
+    ("project", |app| {
         conversation(app);
         shelf(app);
-        app.open_folder("Work");
+        work(app);
+        app.open_project("Work");
+    }),
+    ("project-empty", |app| {
+        conversation(app);
+        shelf(app);
+        app.open_project("Travel");
+    }),
+    ("project-new", |app| {
+        conversation(app);
+        shelf(app);
+        app.open_project("");
+    }),
+    ("project-home", |app| {
+        home(app);
+        shelf(app);
+        work(app);
+        app.chat.project = Some("Work".into());
     }),
     ("chat-edit", |app| {
         versions(app);
@@ -757,6 +774,15 @@ fn shelf(app: &mut App) {
         one("5", "Spanish phrases for the trip", 4, false, Some("Travel")),
         one("6", "Why is the sky blue?", 20, false, None),
     ];
+}
+
+fn work(app: &mut App) {
+    app.state.write().change_project("Work", |project| {
+        project.instruct("Answer in short points. The spring update ships on 12 March and prices are in euros.");
+        for (name, words) in [("Spring plan.docx", 1_840), ("Price list.xlsx", 420), ("Interview notes.md", 2_310)] {
+            let _ = project.add(crate::projects::File::new(name, &"word ".repeat(words)));
+        }
+    });
 }
 
 fn ahead(app: &mut App) {

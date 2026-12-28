@@ -8,6 +8,7 @@ use crate::models::ModelId;
 
 pub(super) const NOT_SENT: &str = "NOT DONE. The user did not allow this to be sent to you. Do not ask for it again. Go on without it if you can, and tell them what you could not see.";
 const NO_FILE: &str = "The user attached a file, but did not allow it to be sent to you. Say so if the question is about it.";
+const NO_PROJECT: &str = "This project has files, but the user did not allow them to be sent to you. Say so if the question is about them.";
 const NO_PHOTO: &str = "\n\n(A photo is attached here, but the user did not allow it to be sent to you.)";
 const FIRST_ASK: u64 = 1 << 32;
 
@@ -203,6 +204,14 @@ impl Worker {
         }
         append(material, NO_FILE);
         None
+    }
+
+    pub(super) fn open_project(&self, project: &mut Project, material: &mut String) {
+        let about = format!("The files of the project {}", project.name);
+        if !project.files.is_empty() && !self.may_still_send(Kind::Files, &about) {
+            project.files.clear();
+            append(material, NO_PROJECT);
+        }
     }
 
     pub(super) fn open_history(&self, history: &mut Vec<Past>) {

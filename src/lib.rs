@@ -37,6 +37,7 @@ pub mod paths;
 pub mod photo;
 pub mod picture;
 pub mod platform;
+pub mod projects;
 pub mod qr;
 pub mod reader;
 pub mod reasoning;

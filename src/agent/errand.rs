@@ -22,16 +22,15 @@ pub(super) struct Errand<'a> {
     pub job: &'a str,
     pub prompt: &'a str,
     pub links: &'a [String],
-    pub attached: Option<&'a (String, String)>,
+    pub attached: &'a [Paper],
     pub device: bool,
     pub web: bool,
     pub think: Option<usize>,
 }
 
 impl Errand<'_> {
-    fn attached(&self, path: &str) -> Option<&(String, String)> {
-        let asked = path.rsplit(['/', '\\']).next().unwrap_or(path).trim();
-        self.attached.filter(|(name, _)| name.trim().eq_ignore_ascii_case(asked))
+    fn attached(&self, path: &str) -> Option<&Paper> {
+        paper(self.attached, path)
     }
 
     fn may(&self, call: &ToolCall, on_web: bool) -> bool {
@@ -42,6 +41,11 @@ impl Errand<'_> {
             _ => self.device,
         }
     }
+}
+
+pub(super) fn paper<'a>(papers: &'a [Paper], path: &str) -> Option<&'a Paper> {
+    let asked = path.rsplit(['/', '\\']).next().unwrap_or(path).trim();
+    papers.iter().find(|(name, _)| name.trim().eq_ignore_ascii_case(asked))
 }
 
 struct Desk<'a> {
@@ -239,12 +243,13 @@ impl Worker {
         asked: &mut u64,
     ) -> Result<String, String> {
         let errand = desk.errand;
-        let schemas = tools::helper_schemas(errand.device, errand.web, errand.attached.is_some());
+        let schemas = tools::helper_schemas(errand.device, errand.web, !errand.attached.is_empty());
         let mut context = ROLE.to_string();
         append(&mut context, &chrono::Local::now().format("Today is %A %-d %B %Y.").to_string());
         let mut first = format!("The job: {}", errand.job.trim());
-        if let Some((name, _)) = errand.attached {
-            append(&mut first, &format!("The user attached \"{name}\". If the job is about it, call read_file with that name."));
+        if !errand.attached.is_empty() {
+            let names = names(errand.attached.iter().map(|(name, _)| name));
+            append(&mut first, &format!("The user gave these files: {names}. If the job is about one of them, call read_file with its name."));
         }
         let mut messages = vec![ChatMsg::user(first)];
         let mut work = screen::Work::toward(errand.job, self.turn.stop.clone());
@@ -380,7 +385,7 @@ impl Worker {
         let title = format!("Reading \"{path}\"…");
         self.show_step(title.clone(), String::new());
         let (name, text) = match desk.errand.attached(path) {
-            Some((name, text)) => (name.clone(), text.clone()),
+            Some((name, text)) => (name.clone(), text.to_string()),
             None => match tools::whole_file(path) {
                 Ok(found) => found,
                 Err(mut out) => {
