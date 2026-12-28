@@ -30,6 +30,7 @@ pub struct Local {
     dead: Arc<AtomicBool>,
     last: Arc<Mutex<String>>,
     modern: bool,
+    skills: bool,
     next: AtomicU64,
 }
 
@@ -153,11 +154,12 @@ impl Local {
             dead: Arc::default(),
             last: Arc::default(),
             modern: true,
+            skills: false,
             next: AtomicU64::new(1),
         };
         link.listen(output);
         link.overhear(errors);
-        link.modern = link.greet(stop)?;
+        (link.modern, link.skills) = link.greet(stop)?;
         Ok(link)
     }
 
@@ -227,7 +229,7 @@ impl Local {
         Ok(read)
     }
 
-    fn greet(&self, stop: &AtomicBool) -> Result<bool, Fault> {
+    fn greet(&self, stop: &AtomicBool) -> Result<(bool, bool), Fault> {
         let id = self.id();
         let asked = self.start(&wire::request(id, "server/discover", json!({}), MODERN), id).map_err(|_| self.died())?;
         let begun = Instant::now();
@@ -239,10 +241,14 @@ impl Local {
             }
             if !silent {
                 match asked.recv_timeout(BEAT) {
-                    Ok(message) => match wire::era(wire::result(&message))? {
-                        Era::Modern => return Ok(true),
-                        Era::Older => silent = true,
-                    },
+                    Ok(message) => {
+                        let discovered = wire::result(&message);
+                        let skills = discovered.as_ref().is_ok_and(wire::has_skills);
+                        match wire::era(discovered)? {
+                            Era::Modern => return Ok((true, skills)),
+                            Era::Older => silent = true,
+                        }
+                    }
                     Err(RecvTimeoutError::Disconnected) => return Err(self.died()),
                     Err(RecvTimeoutError::Timeout) => {}
                 }
@@ -256,7 +262,7 @@ impl Local {
                     Ok(welcome) => {
                         wire::agreed(&welcome)?;
                         write(&self.input, &wire::notice("notifications/initialized", json!({}))).map_err(|_| self.died())?;
-                        return Ok(false);
+                        return Ok((false, false));
                     }
                     Err(fault) if silent => return Err(fault),
                     Err(_) => {}
@@ -307,6 +313,10 @@ impl Link for Local {
                 return Err(if stopped { Fault::Stopped } else { Fault::Said("The program took too long to answer".into()) });
             }
         }
+    }
+
+    fn skills(&self) -> bool {
+        self.skills
     }
 
     fn mirrors(&self) -> bool {

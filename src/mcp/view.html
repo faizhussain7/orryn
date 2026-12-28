@@ -1,0 +1,33 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<style>
+html, body { margin: 0; height: 100%; overflow: hidden; background: __PAPER__; color: __INK__; color-scheme: __SCHEME__; }
+body { box-sizing: border-box; display: flex; flex-direction: column; }
+header { display: flex; align-items: center; gap: 8px; height: 52px; padding: 0 6px 0 16px; font: 600 15px/1.2 system-ui, sans-serif; }
+header[hidden] { display: none; }
+header span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+header button { width: 44px; height: 44px; border: 0; border-radius: 22px; background: none; color: inherit; font-size: 20px; }
+iframe { flex: 1; width: 100%; min-height: 0; border: 0; color-scheme: __SCHEME__; }
+</style></head><body>
+<header __BAR__><span>__TITLE__</span><button aria-label="Close">&#10005;</button></header>
+<iframe title="__TITLE__" sandbox="allow-scripts allow-forms" referrerpolicy="no-referrer" srcdoc="__INSIDE__"></iframe>
+<script>
+(() => {
+  const host = window.ipc ? m => window.ipc.postMessage(m)
+    : window.OrrynHost ? m => window.OrrynHost.post(m) : () => {};
+  const post = (t, v) => host(JSON.stringify({ t, v }));
+  const frame = document.querySelector('iframe');
+  addEventListener('message', event => {
+    const said = event.data;
+    if (event.source !== frame.contentWindow || !said || typeof said !== 'object') return;
+    if (said.orrynWheel) post('wheel', said.orrynWheel);
+    else if (said.jsonrpc === '2.0') post('app', JSON.stringify(said));
+  });
+  window.__orrynApp = message => frame.contentWindow.postMessage(message, '*');
+  window.__orrynMode = (_, [top, right, bottom, left]) => {
+    document.body.style.padding = `${top}px ${right}px ${bottom}px ${left}px`;
+  };
+  document.querySelector('button').onclick = () => post('close', 1);
+  post('ready', 1);
+})();
+</script></body></html>

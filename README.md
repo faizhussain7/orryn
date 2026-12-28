@@ -20,7 +20,7 @@
 <p align="center">
   <a href="https://github.com/faizhussain7/orryn/releases/latest"><b>Download</b></a> &nbsp;|&nbsp;
   <a href="#what-orryn-is">What it is</a> &nbsp;|&nbsp;
-  <a href="#new-in-70">What's new</a> &nbsp;|&nbsp;
+  <a href="#whats-new">What's new</a> &nbsp;|&nbsp;
   <a href="#private-by-design">Privacy</a> &nbsp;|&nbsp;
   <a href="#how-it-compares">Compare</a> &nbsp;|&nbsp;
   <a href="#what-it-is-built-with">Built with</a> &nbsp;|&nbsp;
@@ -52,7 +52,7 @@ The part that thinks is an open model you choose and download once. It runs on y
 | "What does this sign say?" | With a photo attached, a model that can see reads it on your device |
 | "What did we decide about the trip?" | It looks through your earlier chats and answers from the right one |
 | "Make me a tip calculator" | A working calculator appears in the chat |
-| "Send Sara the address in Messages" | It opens the app, finds the chat, types the message, and asks before it presses Send |
+| "Tell Sara I'm in, then add dinner to my calendar" | It opens Mail, writes the answer and asks before it presses Send. Then it does the same in your calendar |
 | "Set a timer for ten minutes" | It starts at once, without waiting for the model |
 
 **It suits you if** you want an AI for things you would rather not upload, you are often without a good connection, or you like choosing the model yourself.
@@ -62,25 +62,49 @@ The part that thinks is an open model you choose and download once. It runs on y
 <table>
   <tr>
     <td width="68%" align="center" valign="middle">
-      <a href="docs/media/orryn-launch.mp4"><img src="docs/media/preview.webp" alt="Widescreen preview of the Orryn film: one amber line starts as a voice and links every feature, from changing settings by asking and using two apps, to languages, photos, search by meaning, folders and the encrypted vault."></a>
+      <a href="docs/media/orryn-launch.mp4"><img src="docs/media/preview.webp" alt="Widescreen preview of the Orryn film: Orryn's own pointer comes out of its logo, answers a mail, asks before it sends and adds a dinner to the calendar. Then the film shows every main feature."></a>
     </td>
     <td width="32%" align="center" valign="middle">
       <a href="docs/media/orryn-launch-4x5.mp4"><img src="docs/media/preview-4x5.webp" alt="Vertical preview of the same film"></a>
     </td>
   </tr>
   <tr>
-    <td align="center"><a href="docs/media/orryn-launch.mp4"><b>Full film with sound</b></a> (1 min 58 s, 16:9)</td>
+    <td align="center"><a href="docs/media/orryn-launch.mp4"><b>Full film with sound</b></a> (1 min 26 s, 16:9)</td>
     <td align="center"><a href="docs/media/orryn-launch-4x5.mp4"><b>Vertical cut</b></a> (4:5)</td>
   </tr>
 </table>
 
+## What's new
+
+### It works in your apps, with a pointer of its own
+
+**Your mouse stays yours. Orryn has a second pointer, so you see every step while it happens and can take over at any time.**
+
 <p align="center">
-  Same film, other soundtracks: <a href="docs/media/orryn-launch-close-up.mp4">Close Up</a> or <a href="docs/media/orryn-launch-skyline.mp4">Skyline</a>
+  <img src="docs/media/work.png" alt="Illustration: Orryn has written a reply in a mail app. Its amber pointer rests on the Send button inside a corner frame, a card beside the button asks whether to press Send, and the bar at the top says it is waiting for your OK" width="860">
 </p>
 
-## New in 7.0
+- **You see where it is going.** The pointer leaves the Orryn logo, and two amber corners frame the button or box before it is used. A small bar says what the step is.
+- **It asks beside the button.** Before it sends, buys or deletes something, a card next to that button names it and waits for your tap.
+- **You are always in charge.** On a computer, use your mouse or keyboard and Orryn waits until you press **Carry on**. On a phone, touch the screen. **Stop** is on the bar, and pressing <kbd>Esc</kbd> twice does the same on computers.
+- **At your speed.** Choose how fast the pointer moves in **Settings > Assistant**. If your system is set to less motion, it fades instead of travelling.
 
-**Use a bigger model from the cloud when you want one, with your own account, and decide what it may see.**
+<table>
+  <tr>
+    <td width="33%" valign="top"><img src="docs/media/work-yours.png" alt="Illustration: the bar says You have the mouse and shows a Carry on button, and Orryn's pointer turns white while it waits"></td>
+    <td width="33%" valign="top"><img src="docs/media/work-windows.png" alt="Illustration: on Windows, Orryn drags three photos to a folder and the bar above the taskbar says Moving the photos"></td>
+    <td width="33%" valign="top"><img src="docs/media/work-phone.png" alt="Illustration: on an Android phone, a card above the message box asks whether to press Send in Messages"></td>
+  </tr>
+  <tr>
+    <td valign="top"><b>You take over.</b> The pointer turns white and waits where it was.</td>
+    <td valign="top"><b>It can carry things.</b> The place they will land is framed before it lets go.</td>
+    <td valign="top"><b>The same on Android.</b> The bar sits at the top of the screen, and the notification shows the same step.</td>
+  </tr>
+</table>
+
+### A bigger model when you want one
+
+**Connect one in the cloud with your own account, and decide what it may see.**
 
 <p align="center">
   <img src="docs/media/cloud.png" alt="The Cloud models page in Settings, with OpenRouter connected, free models marked and the number of free messages left" width="860">
@@ -92,7 +116,25 @@ The part that thinks is an open model you choose and download once. It runs on y
 - **It carries on without the cloud.** When a free limit is reached or the connection drops, a model on your device answers instead and the reply says so.
 - **No fixed number of steps.** A long task goes on for as long as it gets somewhere. Orryn stops it when it goes in circles, keeps failing, or you press Stop.
 
-Full release notes for [7.0.0](docs/releases/7.0.0.md), and [every earlier version](https://github.com/faizhussain7/orryn/releases)
+### It learns your way of working
+
+<table>
+  <tr>
+    <td width="33%" valign="top"><img src="docs/media/service-page.png" alt="A reply with a page from a budget service, which asks whether it may use its tool Save month"></td>
+    <td width="33%" valign="top"><img src="docs/media/learned.png" alt="Under a finished reply, Orryn offers to keep the steps as a skill"></td>
+    <td width="33%" valign="top"><img src="docs/media/ahead.png" alt="The home page with two offers: get ready for the design review, and go on with an unfinished task"></td>
+  </tr>
+  <tr>
+    <td valign="top"><b>Services bring their own pages.</b> A budget, a chart or a form opens in the chat, or full screen on Android. It asks before it uses a tool, and reaches only the addresses its service names.</td>
+    <td valign="top"><b>Do it once, keep it as a skill.</b> When a task with several steps went well, Orryn offers to write down how it was done. You read it before it is saved.</td>
+    <td valign="top"><b>It looks ahead.</b> Small offers on the home page: get ready for a meeting, finish something, or turn a habit into a routine. It only reads, and you can turn it off.</td>
+  </tr>
+</table>
+
+- **Add any service yourself.** Paste a link, a program or the setup text from the service's own guide. Keys and extra headers have their own fields.
+- **Skills from your services.** A service can offer skills too. They stay off until you turn them on, and Orryn stops using one if the service changes it.
+
+Release notes: [7.1.0](docs/releases/7.1.0.md), [7.0.0](docs/releases/7.0.0.md) and [every earlier version](https://github.com/faizhussain7/orryn/releases)
 
 ## Whole tasks, services and skills
 
@@ -175,7 +217,7 @@ Ask for the result, and Orryn works through the steps in front of you.
 
 <table>
   <tr>
-    <td width="50%" valign="top"><img src="docs/media/apps.png" alt="Illustration: Orryn asks before it presses Send in a messages app"></td>
+    <td width="50%" valign="top"><img src="docs/media/apps.png" alt="Illustration: Orryn's pointer has just opened the calendar from the dock, and a week full of appointments is on the screen"></td>
     <td width="50%" valign="top"><img src="docs/media/notifications.png" alt="Illustration: three notifications with a countdown, a picture with buttons, and live progress"></td>
   </tr>
   <tr>
@@ -360,7 +402,7 @@ One interface adapts to portrait, landscape and desktop windows, in dark or ligh
 - **Live links**: a map, video or page opens inside the chat on macOS and Windows, ready to use. On Android it opens in the built-in browser.
 </details>
 
-<sub>The phone and desktop screenshots show the real interface filled with sample data. The film mixes the same kind of screenshots with illustrations based on the interface, also with sample data. The comparison picture and the four pictures under It gets things done come from it. The product names in the comparison belong to their owners, and none of them is connected with Orryn. Replies are examples, not captured model output. Film music is from Mixkit under the <a href="https://mixkit.co/license/">Mixkit Stock Music Free License</a> and is not covered by this repository's MIT license.</sub>
+<sub>The phone and desktop screenshots show the real interface filled with sample data. The film mixes the same kind of screenshots with illustrations based on the interface, also with sample data. The pictures marked as illustrations and the comparison picture come from it or from an earlier version. The product names in the comparison belong to their owners, and none of them is connected with Orryn. Replies are examples, not captured model output. Film music: "Convergence" by <a href="https://www.scottbuckley.com.au/library/convergence/">Scott Buckley</a>, released under <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>, shortened and mixed with sound effects. It is not covered by this repository's MIT license.</sub>
 
 ## Get started
 
@@ -444,6 +486,7 @@ cargo test --no-default-features
 - Orryn works only while your device is on.
 - Android needs version 12 or later, and running a model needs a processor with dot-product instructions.
 - Photos need a model that can see, and small ones get details wrong.
+- Orryn's pointer and its bar are new in 7.1. They are left out of screenshots and screen recordings on computers, and have not been tried on many different devices yet.
 - Some services accept only apps they already know, so they cannot be connected yet.
 - On Android, models run on the processor. The Windows graphics card support has been tried with a software card on a build server, not with a real one yet. If Orryn closes while using the card, it goes back to the processor by itself, and you can switch the card off in **Settings > General**.
 - In the macOS browser, pages cannot show their own pop-up messages.

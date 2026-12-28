@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use super::Run;
 use crate::llm::Shape;
+use crate::screen::show;
 
 #[test]
 fn a_plain_question_gets_the_models_words() {
@@ -346,6 +347,29 @@ fn work_in_the_users_browser_never_slips_into_orryns_own() {
     assert!(!did.iter().any(|one| one.starts_with("orryn's browser")), "{did:?}");
 }
 
+static SIGHTS: parking_lot::Mutex<Vec<show::Shown>> = parking_lot::Mutex::new(Vec::new());
+
+#[test]
+fn the_user_sees_each_step_in_another_app_and_answers_beside_the_button() {
+    let open = call("use_app", serde_json::json!({ "app": "WhatsApp", "task": "send Sara Khan: I am late" }));
+    let send = call("control", serde_json::json!({ "steps": ["type 3 'I am late'", "tap 4"] }));
+    let (_stage, mut run) = at_the_desk(&[&open, &send, "It was sent to Sara. She has it now."], 6);
+    show::painted_by(|| SIGHTS.lock().push(show::view().0));
+    SIGHTS.lock().clear();
+    run.ask("Open WhatsApp and send Sara Khan that I am late");
+    let sights = std::mem::take(&mut *SIGHTS.lock());
+    let from = sights.iter().position(|one| one.title.starts_with("Opening")).unwrap_or_default();
+    let sights = &sights[from..];
+    let at = |what: &dyn Fn(&show::Shown) -> bool| sights.iter().position(what).unwrap_or_else(|| panic!("{sights:#?}"));
+    let typing = at(&|one| one.title.starts_with("Typing") && one.away);
+    let asks = at(&|one| one.card.as_ref().is_some_and(|card| card.title == "Press “Send” in WhatsApp?" && card.text.contains("Typed: I am late") && card.beside == Some([144.0, 90.0, 288.0, 36.0])));
+    let pressing = at(&|one| one.card.is_none() && one.title.contains("“Send”"));
+    let done = at(&|one| one.mode == show::Mode::Done);
+    assert!(typing < asks && asks < done && pressing < done, "{typing} {asks} {pressing} {done}");
+    assert_eq!((sights[done].title.as_str(), sights[done].sub.as_str()), ("It was sent to Sara", "She has it now."));
+    assert!(!sights.iter().any(|one| one.mode == show::Mode::Yours));
+}
+
 #[test]
 fn an_answer_from_memory_is_sent_back_when_the_request_needs_a_tool() {
     let open = call("use_app", serde_json::json!({ "app": "Chrome", "task": "open the site", "link": "facebook.com" }));
@@ -364,6 +388,45 @@ fn a_wrong_field_number_is_answered_with_the_right_ones() {
     let result = run.model.script.seen(2).results.last().unwrap().clone();
     assert!(result.contains("no item 9") && result.contains("3 “Message”"), "{result}");
     assert!(stage.took().contains(&"WhatsApp typed: I am late".to_string()));
+}
+
+fn notes_open() -> String {
+    call("use_app", serde_json::json!({ "app": "Notes", "task": "put the note in WhatsApp" }))
+}
+
+fn dragged(step: &str) -> String {
+    call("control", serde_json::json!({ "steps": [step] }))
+}
+
+#[test]
+fn something_is_dragged_into_another_app_after_a_yes() {
+    let lost = dragged("drag 1 to 'Archive' in WhatsApp");
+    let right = dragged("drag 1 to 'Message' in WhatsApp");
+    let (stage, mut run) = at_the_desk(&[&notes_open(), &lost, &right, "The note is in WhatsApp."], 6);
+    run.ask("Open Notes and drag the note into my WhatsApp message");
+    let result = |turn: usize| run.model.script.seen(turn).results.last().unwrap().clone();
+    assert!(result(2).contains("Archive") && result(2).contains("WhatsApp"), "{}", result(2));
+    assert!(result(3).contains("dropped in WhatsApp") && result(3).contains("WhatsApp shows this now"), "{}", result(3));
+    let did = stage.took();
+    assert_eq!(did.iter().filter(|one| one.contains("dragged")).count(), 1, "{did:?}");
+    assert!(run.asked.iter().any(|ask| ask.text.contains("“New” from Notes to “Message” in WhatsApp")), "{:?}", run.asked);
+}
+
+#[test]
+fn nothing_is_dragged_into_another_app_after_a_no() {
+    let right = dragged("drag 1 to 'Message' in WhatsApp");
+    let (stage, mut run) = at_the_desk(&[&notes_open(), &right, "I did not do it."], 1);
+    run.answers.push(crate::agent::Answer::No);
+    run.ask("Open Notes and drag the note into my WhatsApp message");
+    assert!(!stage.took().iter().any(|one| one.contains("dragged")));
+}
+
+#[test]
+fn nothing_is_ever_dragged_into_an_app_orryn_leaves_alone() {
+    let refused = dragged("drag 1 to window in Terminal");
+    let (stage, mut run) = at_the_desk(&[&notes_open(), &refused, "I cannot do that."], 6);
+    run.ask("Open Notes and drag the note into the terminal");
+    assert!(!stage.took().iter().any(|one| one.contains("dragged")));
 }
 
 #[test]

@@ -6,8 +6,10 @@ use rune_kit::{Kit, Spinner, Switch, TextArea};
 use super::super::motion::{LOOP, chevron, unfold};
 use super::super::theme::{Kind, Pal, button, entry, field, label, strong};
 use super::super::{App, MOBILE, Tab};
+use super::Page;
 use super::fetch::{Fetch, Got};
-use super::rows::{card, fold, group, line};
+use super::rows::{card, fold, group, line, named};
+use crate::skills::lesson::{self, Lesson};
 use crate::skills::{Draft, Origin, Skill, get};
 use crate::state::refresh_skills;
 
@@ -20,6 +22,8 @@ pub struct Shelf {
     pub open: Option<String>,
     pub reading: Option<String>,
     pub found: Fetch<Vec<Draft>>,
+    pub learning: Fetch<lesson::Page>,
+    paper: Fetch<String>,
 }
 
 #[derive(Default)]
@@ -30,9 +34,28 @@ pub struct Writing {
     body: TextEdit,
 }
 
+impl From<lesson::Page> for Writing {
+    fn from(page: lesson::Page) -> Self {
+        Self {
+            before: page.before,
+            name: TextEdit::new(page.name),
+            about: TextEdit::new(page.about),
+            body: TextEdit::new(page.body),
+        }
+    }
+}
+
 impl Shelf {
     pub fn leave(&mut self) {
         *self = Self::default();
+    }
+
+    pub fn changed(&mut self) -> bool {
+        let learned = self.learning.changed();
+        if learned && let Got::Here(page) = std::mem::take(&mut *self.learning.now()) {
+            self.writing = Some(page.into());
+        }
+        learned | self.found.changed() | self.paper.changed()
     }
 
     pub fn sample(found: Vec<Draft>) -> Self {
@@ -45,6 +68,46 @@ fn writing(app: &mut App) -> &mut Writing {
 }
 
 impl App {
+    pub fn lesson(&self) -> Option<Lesson> {
+        let state = self.state.read();
+        if !(state.settings.learn_tasks && state.settings.use_tools) {
+            return None;
+        }
+        let [.., asked, reply] = &self.chat.messages[..] else {
+            return None;
+        };
+        let whole = asked.user && !reply.user && !reply.learned && !reply.streaming && reply.answered();
+        whole.then(|| lesson::found(&asked.body, &reply.body, &reply.steps, &state.skills)).flatten()
+    }
+
+    pub fn settle_lesson(&mut self) {
+        if let Some(reply) = self.chat.messages.last_mut() {
+            reply.learned = true;
+        }
+        self.chat.persist(&self.state);
+    }
+
+    pub fn keep_lesson(&mut self, tx: &mut Tx) {
+        let Some(lesson) = self.lesson() else {
+            return;
+        };
+        let outside = self.chat.messages.last().and_then(|reply| reply.model_tag.as_deref()).is_some_and(crate::cloud::was_cloud);
+        self.settle_lesson();
+        self.go(Tab::Settings, tx);
+        self.open_setting(Page::Skills, tx);
+        let (state, wake) = (self.state.clone(), self.wake());
+        self.shelf.learning.start(wake, move || {
+            let (skill, cloud) = {
+                let state = state.read();
+                let skill = lesson.better.as_ref().and_then(|name| state.skills.iter().find(|skill| skill.name == *name).cloned());
+                (skill, state.settings.active_model.clone().filter(|_| outside && state.in_cloud().is_some()))
+            };
+            let engine = crate::llm::build_shaped_engine(&state, cloud.as_ref(), crate::llm::Shape::Words);
+            Ok(lesson.write(skill.as_ref(), &state, engine.as_ref(), &Default::default()))
+        });
+        self.tap(tx);
+    }
+
     fn fetch_skills(&mut self, tx: &mut Tx, work: impl FnOnce() -> Result<Vec<Draft>, String> + Send + 'static) {
         let wake = self.wake();
         self.shelf.reading = None;
@@ -190,21 +253,24 @@ impl App {
 fn from_words(skill: &Skill) -> String {
     match skill.origin {
         Origin::Own => "Written by you".into(),
+        Origin::Service => match skill.files().len() {
+            0 => format!("From the service {}. Orryn reads it from there when it is needed", skill.source),
+            1 => format!("From the service {}, with 1 more file. Orryn reads it from there when it is needed", skill.source),
+            many => format!("From the service {}, with {many} more files. Orryn reads them from there when they are needed", skill.source),
+        },
         _ if skill.source.is_empty() => "Added by you".into(),
         _ => format!("From {}", skill.source),
     }
 }
 
 fn form(pal: &Pal, kit: &Kit, form: &Writing) -> El {
-    let named = |title: &'static str, input: El| {
-        col().w_full().gap(6.0).child(label(title, 12.5, pal.muted).w_full().wrap()).child(input)
-    };
     col()
         .key("skill-form")
         .w_full()
         .padding(16.0)
         .gap(14.0)
         .child(named(
+            pal,
             "Name",
             field(
                 pal,
@@ -217,6 +283,7 @@ fn form(pal: &Pal, kit: &Kit, form: &Writing) -> El {
             .w_full(),
         ))
         .child(named(
+            pal,
             "When Orryn should use it",
             field(
                 pal,
@@ -229,6 +296,7 @@ fn form(pal: &Pal, kit: &Kit, form: &Writing) -> El {
             .w_full(),
         ))
         .child(named(
+            pal,
             "What Orryn should do, step by step",
             field(
                 pal,
@@ -271,11 +339,16 @@ fn text_of(pal: &Pal, key: &str, text: &str) -> El {
         .child(label(shown, 12.5, pal.secondary).w_full().wrap().selectable(true))
 }
 
-fn read_button(app: &App, pal: &Pal, key: String) -> El {
+fn read_button(app: &App, pal: &Pal, key: String, skill: Option<&Skill>) -> El {
     let open = app.shelf.reading.as_ref() == Some(&key);
+    let from = skill.and_then(|skill| skill.from.clone());
     button(pal, format!("skill-read-{key}"), if open { "Hide text" } else { "Read it" }, Kind::Ghost).on_press(
         move |app: &mut App, tx: &mut Tx| {
             app.shelf.reading = (app.shelf.reading.as_ref() != Some(&key)).then(|| key.clone());
+            if let Some(from) = from.clone().filter(|_| app.shelf.reading.is_some()) {
+                let (state, wake) = (app.state.clone(), app.wake());
+                app.shelf.paper.start(wake, move || from.page(&state));
+            }
             app.tap(tx);
         },
     )
@@ -314,7 +387,7 @@ fn preview(app: &App, pal: &Pal, draft: &Draft, at: usize) -> El {
                 button(pal, format!("skill-take-{at}"), if known { "Replace mine" } else { "Add" }, Kind::Primary)
                     .on_press(move |app: &mut App, tx: &mut Tx| app.take_skill(Some(at), tx)),
             )
-            .child(read_button(app, pal, key))
+            .child(read_button(app, pal, key, None))
             .child(
                 button(pal, format!("skill-skip-{at}"), "Not now", Kind::Ghost)
                     .on_press(move |app: &mut App, tx: &mut Tx| app.skip_skill(at, tx)),
@@ -322,19 +395,23 @@ fn preview(app: &App, pal: &Pal, draft: &Draft, at: usize) -> El {
     )
 }
 
+fn busy(pal: &Pal, kit: &Kit, words: &'static str) -> El {
+    card(
+        pal,
+        [row()
+            .w_full()
+            .padding(16.0)
+            .gap(10.0)
+            .center_y()
+            .child(Spinner::new().fps(LOOP).build(kit).size(14.0, 14.0).shrink())
+            .child(label(words, 13.5, pal.secondary))],
+    )
+}
+
 fn found(app: &App, pal: &Pal, kit: &Kit) -> Option<El> {
     Some(match &*app.shelf.found.now() {
         Got::Nothing => return None,
-        Got::Busy => card(
-            pal,
-            [row()
-                .w_full()
-                .padding(16.0)
-                .gap(10.0)
-                .center_y()
-                .child(Spinner::new().fps(LOOP).build(kit).size(14.0, 14.0).shrink())
-                .child(label("Getting the skill…", 13.5, pal.secondary))],
-        ),
+        Got::Busy => busy(pal, kit, "Getting the skill…"),
         Got::Problem(problem) => card(pal, [label(problem.clone(), 13.5, pal.danger).w_full().wrap().padding(16.0)]),
         Got::Here(drafts) => {
             let mut all = col().w_full().shrink().gap(8.0);
@@ -358,12 +435,12 @@ fn found(app: &App, pal: &Pal, kit: &Kit) -> Option<El> {
 }
 
 fn switch(kit: &Kit, skill: &Skill, on: bool) -> El {
-    let name = skill.name.clone();
+    let switched = skill.clone();
     Switch::new(on)
         .label(skill.name.clone())
         .hide_label()
         .on_toggle_tx(move |app: &mut App, tx: &mut Tx| {
-            app.state.write().turn_skill(&name, !on);
+            app.state.write().switch_skill(&switched, !on);
             app.tap(tx);
         })
         .build(kit)
@@ -382,22 +459,18 @@ fn acts(app: &App, pal: &Pal, skill: &Skill, on: bool) -> El {
     if skill.origin == Origin::Own {
         let edited = skill.clone();
         acts = acts.child(button(pal, "skill-edit", "Edit", Kind::Ghost).on_press(move |app: &mut App, tx: &mut Tx| {
-            match edited.body() {
+            match edited.body(&app.state) {
                 Ok(body) => {
-                    app.shelf.writing = Some(Writing {
-                        before: edited.name.clone(),
-                        name: TextEdit::new(edited.name.clone()),
-                        about: TextEdit::new(edited.about.clone()),
-                        body: TextEdit::new(body),
-                    });
+                    let (name, about) = (edited.name.clone(), edited.about.clone());
+                    app.shelf.writing = Some(lesson::Page { before: name.clone(), name, about, body }.into());
                     tx.focus("skill-body", false);
                 }
                 Err(problem) => app.say(problem, tx),
             }
         }));
     }
-    acts = acts.child(read_button(app, pal, skill.name.clone()));
-    if skill.origin != Origin::Other {
+    acts = acts.child(read_button(app, pal, skill.name.clone(), Some(skill)));
+    if matches!(skill.origin, Origin::Own | Origin::Added) {
         let gone = skill.clone();
         acts = acts.child(
             button(pal, "skill-remove", "Remove", Kind::Danger)
@@ -461,8 +534,11 @@ fn one(app: &App, pal: &Pal, kit: &Kit, skill: &Skill, side: f32) -> El {
             .transition(unfold())
             .child(label(from_words(skill), 12.5, pal.muted).w_full().wrap());
         if app.shelf.reading.as_ref() == Some(&skill.name) {
-            let text = skill.body().unwrap_or_else(|problem| problem);
-            body = body.child(text_of(pal, &skill.name, &text));
+            body = body.child(match &*app.shelf.paper.now() {
+                _ if skill.from.is_none() => text_of(pal, &skill.name, &skill.body(&app.state).unwrap_or_else(|problem| problem)),
+                Got::Here(text) | Got::Problem(text) => text_of(pal, &skill.name, text),
+                _ => label("Getting the text…", 12.5, pal.muted),
+            });
         }
         all = all.child(body.child(acts(app, pal, skill, on)));
     }
@@ -528,6 +604,7 @@ fn terminal(pal: &Pal) -> Option<El> {
 
 pub fn page(app: &App, pal: &Pal, kit: &Kit) -> Vec<El> {
     let skills = app.state.read().skills.clone();
+    let (served, skills): (Vec<Skill>, Vec<Skill>) = skills.into_iter().partition(|skill| skill.origin == Origin::Service);
     let (others, mine): (Vec<Skill>, Vec<Skill>) = skills.into_iter().partition(|skill| skill.origin == Origin::Other);
     let mut parts = vec![
         label(
@@ -540,6 +617,9 @@ pub fn page(app: &App, pal: &Pal, kit: &Kit) -> Vec<El> {
     ];
     match &app.shelf.writing {
         Some(writing) => parts.push(card(pal, [form(pal, kit, writing)])),
+        None if matches!(&*app.shelf.learning.now(), Got::Busy) => {
+            parts.push(busy(pal, kit, "Writing down what worked, for you to check…"));
+        }
         None => {
             parts.push(intake(app, pal, kit));
             parts.extend(found(app, pal, kit));
@@ -547,6 +627,10 @@ pub fn page(app: &App, pal: &Pal, kit: &Kit) -> Vec<El> {
     }
     if !mine.is_empty() {
         parts.push(group(pal, "Your skills", "", mine.iter().map(|skill| one(app, pal, kit, skill, 16.0))));
+    }
+    if !served.is_empty() {
+        let about = "Your services wrote these. Turn on the ones Orryn may follow. If a service changes one, it turns off until you look at it again.";
+        parts.push(group(pal, "From your services", about, served.iter().map(|skill| one(app, pal, kit, skill, 16.0))));
     }
     if !others.is_empty() {
         let on = others.iter().filter(|skill| app.state.read().skill_on(skill)).count();

@@ -25,6 +25,7 @@ pub struct Http {
     pass: Option<String>,
     version: &'static str,
     session: Option<String>,
+    skills: bool,
     next: AtomicU64,
 }
 
@@ -46,9 +47,13 @@ impl Http {
             pass,
             version: MODERN,
             session: None,
+            skills: false,
             next: AtomicU64::new(1),
         };
-        if let Era::Modern = wire::era(link.ask("server/discover", json!({}), &[], stop))? {
+        let discovered = link.ask("server/discover", json!({}), &[], stop);
+        let skills = discovered.as_ref().is_ok_and(wire::has_skills);
+        if let Era::Modern = wire::era(discovered)? {
+            link.skills = skills;
             return Ok(link);
         }
         link.version = OLDER[0];
@@ -120,7 +125,8 @@ impl Http {
         }
         if self.version == MODERN {
             call = call.set("Mcp-Method", body["method"].as_str().unwrap_or_default());
-            if let Some(name) = body["params"]["name"].as_str() {
+            let about = if body["method"] == "resources/read" { "uri" } else { "name" };
+            if let Some(name) = body["params"][about].as_str() {
                 call = call.set("Mcp-Name", &wire::header_value(name));
             }
             for (name, value) in extra {
@@ -210,5 +216,9 @@ impl Link for Http {
 
     fn mirrors(&self) -> bool {
         self.version == MODERN
+    }
+
+    fn skills(&self) -> bool {
+        self.skills
     }
 }

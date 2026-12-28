@@ -4,6 +4,7 @@ mod backup;
 mod cloud;
 mod fetch;
 mod mcp;
+mod own;
 mod pages;
 mod routines;
 pub(super) mod rows;
@@ -22,6 +23,7 @@ use crate::voice::Setup;
 pub use backup::Safe;
 pub use cloud::Clouds;
 pub use mcp::Services;
+pub use own::{Own, Sort};
 pub use routines::Draft;
 use rows::card;
 pub use skills::Shelf;
@@ -149,7 +151,7 @@ impl Page {
                 let allowed = app.permissions.iter().filter(|(_, ok)| *ok).count();
                 format!("{allowed} of {}", app.permissions.len())
             }
-            Page::Storage => human_bytes(app.disk.0),
+            Page::Storage => human_bytes(app.disk.models),
             Page::Updates => pages::update_word(app),
             _ => String::new(),
         }
@@ -165,6 +167,7 @@ const FIND: &[(&str, Page, &str)] = &[
     ("Search by meaning", Page::Assistant, "find chats files similar semantic history"),
     ("Device tools", Page::Assistant, "apps files phone computer"),
     ("When Orryn acts", Page::Assistant, "ask first auto run edits full approve"),
+    ("Offer help by itself", Page::Assistant, "suggest ideas proactive ahead calendar routine cards home"),
     ("Thinking", Page::Assistant, "reasoning time limit"),
     ("Helpers", Page::Assistant, "second model agent subagent delegate separate job"),
     ("Voice", Page::Voice, "talk speak sound preview listen microphone"),

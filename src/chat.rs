@@ -34,6 +34,7 @@ pub struct Message {
     pub resumes: u8,
     pub heard: Option<String>,
     pub screen: Option<(String, String)>,
+    pub learned: bool,
 }
 
 impl Message {
@@ -41,7 +42,7 @@ impl Message {
         self.steps.iter().any(AgentStep::work)
     }
 
-    fn answered(&self) -> bool {
+    pub fn answered(&self) -> bool {
         let empty = self.body.trim().is_empty() && self.blocks.is_empty();
         !(self.interrupted || empty || self.body == STOPPED || failed(&self.body))
     }
@@ -59,6 +60,7 @@ impl Message {
             context: self.context,
             guarded: self.guarded,
             heard: self.heard.clone(),
+            learned: self.learned,
             unfinished: (self.streaming || self.interrupted).then_some(self.resumes),
         }
     }
@@ -79,6 +81,7 @@ impl Message {
             context: saved.context,
             guarded: saved.guarded,
             heard: saved.heard,
+            learned: saved.learned,
             ..Self::default()
         }
     }
@@ -602,7 +605,9 @@ impl Chat {
         let local = tools::about_device(&prompt);
         let skill = {
             let state = state.read();
-            crate::skills::called(&state.skills, &prompt).filter(|_| !self.guest).map(|(skill, _)| skill.name.clone())
+            crate::skills::called(&state.skills, &prompt)
+                .filter(|(skill, _)| !self.guest && (skill.from.is_none() || state.skill_on(skill)))
+                .map(|(skill, _)| skill.name.clone())
         };
         let slash_tool = tools::parse_slash_tool(&prompt).filter(|_| !self.guest && skill.is_none());
         let wants_image = web_on && slash_tool.is_none() && !local && web::wants_image(&prompt);

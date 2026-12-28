@@ -10,7 +10,6 @@ import android.graphics.Bitmap;
 import android.graphics.Path;
 import android.graphics.PointF;
 import android.graphics.Rect;
-import android.graphics.RectF;
 import android.hardware.HardwareBuffer;
 import android.net.Uri;
 import android.os.Bundle;
@@ -42,7 +41,7 @@ public final class OrrynControlService extends AccessibilityService {
     private static final int MOST_ITEMS = 70;
     private static final int DEEPEST = 60;
     private static final int LONGEST_LABEL = 140;
-    private static final long QUIET_MS = 450;
+    private static final long QUIET_MS = 300;
     private static final long SETTLE_MS = 3_000;
     private static final long OPEN_MS = 10_000;
     private static final long UNLOCK_MS = 60_000;
@@ -61,7 +60,6 @@ public final class OrrynControlService extends AccessibilityService {
     private final List<AccessibilityNodeInfo> seen = new ArrayList<>();
     private OrrynOverlay overlay;
     private boolean shade;
-    private int watching;
 
     static boolean allowed(Context context) {
         if (live != null) {
@@ -240,40 +238,38 @@ public final class OrrynControlService extends AccessibilityService {
     static synchronized boolean picture(String app, String path) throws IOException {
         OrrynControlService service = get();
         service.ensure(app);
-        service.overlay.aside(true);
+        service.overlay.hidden(true);
         try {
             SystemClock.sleep(80);
             service.capture(path);
         } finally {
-            service.overlay.aside(false);
+            service.overlay.hidden(false);
         }
         return true;
     }
 
-    static synchronized boolean mark(String app, JSONArray place, String say) throws JSONException {
+    static JSONObject aim(JSONArray place) throws JSONException {
         OrrynControlService service = get();
-        if (place == null) {
-            service.overlay.mark(null, "");
-            return true;
-        }
-        service.ensure(app);
-        PointF start = service.point(place.getDouble(0), place.getDouble(1));
-        PointF end = service.point(place.getDouble(0) + place.getDouble(2),
-                place.getDouble(1) + place.getDouble(3));
-        service.overlay.mark(new RectF(start.x, start.y, end.x, end.y), say);
-        return true;
+        float dot = service.getResources().getDisplayMetrics().density;
+        Rect room = service.room();
+        PointF from = service.point(place.getDouble(0), place.getDouble(1));
+        PointF size = service.point(place.getDouble(2), place.getDouble(3));
+        return new JSONObject().put("display", 0)
+                .put("area", new JSONArray().put(from.x / dot).put(from.y / dot).put(size.x / dot).put(size.y / dot))
+                .put("room", new JSONArray().put(room.width() / dot).put(room.height() / dot));
     }
 
-    static synchronized boolean watch(boolean on) {
+    static boolean show() {
         OrrynControlService service = live;
-        if (service == null) {
-            return false;
+        if (service != null) {
+            service.overlay.refresh();
         }
-        service.watching = Math.max(0, service.watching + (on ? 1 : -1));
-        if (on ? service.watching == 1 : service.watching == 0) {
-            service.overlay.working(on, OrrynReplyService::nativeStop);
-        }
-        return true;
+        return service != null;
+    }
+
+    static boolean busy() {
+        OrrynControlService service = live;
+        return service != null && service.overlay.busy();
     }
 
     private Rect room() {
@@ -545,7 +541,7 @@ public final class OrrynControlService extends AccessibilityService {
         }
         CountDownLatch over = new CountDownLatch(1);
         AtomicBoolean done = new AtomicBoolean();
-        overlay.aside(true);
+        overlay.playing(true);
         try {
             boolean sent = dispatchGesture(gesture.build(), new GestureResultCallback() {
                 @Override
@@ -565,7 +561,7 @@ public final class OrrynControlService extends AccessibilityService {
         } catch (InterruptedException stopped) {
             Thread.currentThread().interrupt();
         } finally {
-            overlay.aside(false);
+            overlay.playing(false);
         }
     }
 
@@ -693,7 +689,7 @@ public final class OrrynControlService extends AccessibilityService {
         long end = SystemClock.uptimeMillis() + SETTLE_MS;
         while (SystemClock.uptimeMillis() < end
                 && SystemClock.uptimeMillis() - changed < QUIET_MS) {
-            SystemClock.sleep(80);
+            SystemClock.sleep(40);
         }
     }
 

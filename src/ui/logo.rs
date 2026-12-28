@@ -22,6 +22,26 @@ static MARK_FLOW: Icon = Icon {
 </g>"#,
 };
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+static UPPER: Icon = Icon {
+    name: "o-mark-upper",
+    view: 24.0,
+    body: r#"<g fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+<path d="M3.7,15.21 L3.7,5.4 Q3.7,3.7 5.4,3.7 L18.8,3.7 Q20.3,3.7 19.35,4.65 L12,12" />
+<path d="M7.3,11.61 L7.3,8.4 Q7.3,7.3 8.4,7.3 L11.61,7.3" />
+</g>"#,
+};
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+static LOWER: Icon = Icon {
+    name: "o-mark-lower",
+    view: 24.0,
+    body: r#"<g fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+<path d="M12,12 L4.65,19.35 Q3.7,20.3 5.2,20.3 L18.6,20.3 Q20.3,20.3 20.3,18.6 L20.3,8.79" />
+<path d="M16.7,12.39 L16.7,15.6 Q16.7,16.7 15.6,16.7 L12.39,16.7" />
+</g>"#,
+};
+
 static FULL: Icon = Icon {
     name: "o-logo",
     view: 24.0,
@@ -80,6 +100,15 @@ fn framed(
             .transition(Transition::opacity())
             .child(glyph.color(pal.accent)),
     )
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub fn halves(pal: &Pal, key: &str, size: f32) -> El {
+    el().key(key)
+        .size(size, size)
+        .shrink()
+        .child(icon(&UPPER, size).absolute(0.0, 0.0).color(pal.accent.alpha(0.16)))
+        .child(icon(&LOWER, size).absolute(0.0, 0.0).color(pal.accent))
 }
 
 pub fn mark(pal: &Pal, key: &str, size: f32, busy: bool) -> El {

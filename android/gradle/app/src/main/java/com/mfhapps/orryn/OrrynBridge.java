@@ -63,6 +63,8 @@ public final class OrrynBridge {
 
     static native void nativePage(String message);
 
+    static native void nativePageAnswer(long number, int reply);
+
     static native void nativePreviewSaid(String key, String message);
 
     static native void nativePreviewDone(String key, byte[] picture);
@@ -124,8 +126,12 @@ public final class OrrynBridge {
             case "openOutside": return openOutside(args.getString("url"));
             case "openPage":
                 PageActivity.prepare(args.getString("title"), args.getString("html"),
-                        args.getString("policy"), args.getBoolean("dark"));
+                        args.getString("policy"), args.getBoolean("online"), args.getBoolean("dark"));
                 return start(new Intent(app, PageActivity.class));
+            case "askPage":
+                return PageActivity.ask(args.getLong("number"), args.getString("title"), args.getString("text"),
+                        args.getString("accept"), args.getBoolean("lasting"));
+            case "closePage": return PageActivity.close();
             case "replyPage": return PageActivity.reply(args.getString("script"));
             case "swapPage": return PageActivity.swap(args.getString("title"), args.getString("html"));
             case "previewPage":
@@ -164,10 +170,9 @@ public final class OrrynBridge {
                 return OrrynControlService.act(args.getString("id"), args.getJSONObject("act"));
             case "screenPicture":
                 return OrrynControlService.picture(args.getString("id"), args.getString("path"));
-            case "screenMark":
-                return OrrynControlService.mark(args.getString("id"), args.optJSONArray("place"),
-                        args.getString("say"));
-            case "screenWatch": return OrrynControlService.watch(args.getBoolean("on"));
+            case "screenAim": return OrrynControlService.aim(args.getJSONArray("place"));
+            case "screenShow": return OrrynControlService.show();
+            case "screenBusy": return OrrynControlService.busy();
             case "webGo": return OrrynWeb.go(activity.get(), args.getString("url"), args.getString("guard"), args.optBoolean("keep"));
             case "webShot": return OrrynWeb.shot();
             case "webDownload": return OrrynWeb.download(args.getString("op"));
@@ -189,6 +194,8 @@ public final class OrrynBridge {
             case "updateWatch": return OrrynUpdateCheck.watch(app, args.getBoolean("on"));
             case "updateShow": return OrrynUpdateService.show(app, args);
             case "updateHide": return OrrynUpdateService.hide(app);
+            case "textSize":
+                return OrrynSize.set(app, activity.get(), args.getDouble("size"), args.getDouble("narrowest"));
             case "systemBars": return OrrynBars.set(activity.get(), args.getBoolean("dark"));
             case "openFile": return openFile(args.getString("path"));
             case "appNames": return OrrynVoice.appNames(app);

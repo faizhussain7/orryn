@@ -7,6 +7,8 @@ use url::Url;
 use super::{LOCAL, Server, Way, plain};
 use crate::reader::{is_public, urls_in};
 
+pub const KEY: &str = "Authorization";
+
 const REGISTRY: &str = "https://registry.modelcontextprotocol.io/v0.1/servers";
 const RUNNERS: &[&str] = &["npx", "uvx", "docker", "node", "python", "python3", "bunx", "deno", "pipx"];
 const HELPERS: &[&str] = &["claude", "codex", "gemini", "code"];
@@ -41,8 +43,7 @@ pub fn read(text: &str) -> Given {
         let command = words.remove(0);
         program(&program_name(&words), command, words, BTreeMap::new()).map(|one| vec![one])
     } else if looks_like_link(text) {
-        let whole = if text.contains("://") { text.to_string() } else { format!("https://{text}") };
-        linked("", &whole, BTreeMap::new()).map(|one| vec![one])
+        linked("", &whole(text), BTreeMap::new()).map(|one| vec![one])
     } else {
         return Given::Words(plain(text, 80));
     };
@@ -50,6 +51,74 @@ pub fn read(text: &str) -> Given {
         Ok(servers) => Given::Servers(servers),
         Err(problem) => Given::Problem(problem),
     }
+}
+
+pub fn by_link(name: &str, link: &str, key: &str, headers: Vec<(String, String)>) -> Result<Server, String> {
+    let link = link.trim();
+    if link.is_empty() {
+        return Err("Type the link of the service".into());
+    }
+    let mut headers = paired(headers, |name| name.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c)))?;
+    if !key.trim().is_empty() {
+        headers.insert(KEY.into(), bearer(key));
+    }
+    if headers.values().any(|value| value.chars().any(char::is_control)) {
+        return Err("A key or header has a line break in it. Copy it again".into());
+    }
+    linked(name.trim(), &whole(link), headers)
+}
+
+pub fn by_command(name: &str, line: &str, env: Vec<(String, String)>) -> Result<Server, String> {
+    let mut words = words_of(line);
+    if words.is_empty() {
+        return Err("Type the command that starts the program".into());
+    }
+    let env = paired(env, |name| !name.contains(['=', '\0']) && !name.contains(char::is_whitespace))?;
+    let command = words.remove(0);
+    let name = if !name.trim().is_empty() {
+        name.trim().to_string()
+    } else if words.is_empty() {
+        program_name(std::slice::from_ref(&command))
+    } else {
+        program_name(&words)
+    };
+    program(&name, command, words, env)
+}
+
+pub fn bearer(key: &str) -> String {
+    let key = key.trim();
+    if key.contains(' ') { key.to_string() } else { format!("Bearer {key}") }
+}
+
+pub fn line_of(command: &str, args: &[String]) -> String {
+    let quoted = |word: &str| match word {
+        word if !word.is_empty() && !word.contains(|c: char| c.is_whitespace() || c == '"' || c == '\'') => word.to_string(),
+        word if word.contains('"') => format!("'{word}'"),
+        word => format!("\"{word}\""),
+    };
+    std::iter::once(command).chain(args.iter().map(String::as_str)).map(quoted).collect::<Vec<_>>().join(" ")
+}
+
+fn paired(pairs: Vec<(String, String)>, allowed: fn(&str) -> bool) -> Result<BTreeMap<String, String>, String> {
+    let mut kept = BTreeMap::new();
+    for (name, value) in pairs {
+        let (name, value) = (name.trim(), value.trim());
+        if name.is_empty() && value.is_empty() {
+            continue;
+        }
+        if name.is_empty() {
+            return Err("One value has no name".into());
+        }
+        if !allowed(name) {
+            return Err(format!("{name} cannot be a name. Use letters, numbers and dashes"));
+        }
+        kept.insert(name.to_string(), value.to_string());
+    }
+    Ok(kept)
+}
+
+fn whole(link: &str) -> String {
+    if link.contains("://") { link.to_string() } else { format!("https://{link}") }
 }
 
 fn looks_like_link(text: &str) -> bool {

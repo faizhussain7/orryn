@@ -5,7 +5,8 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use serde_json::{Value, json};
 
-use super::{Answer, Challenge, Fault, Tool};
+use super::{Answer, Challenge, Fault, Tool, view};
+use crate::skills::served;
 
 pub const MODERN: &str = "2026-07-28";
 pub const OLDER: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
@@ -27,7 +28,7 @@ pub fn request(id: u64, method: &str, mut params: Value, version: &str) -> Value
         params["_meta"] = json!({
             "io.modelcontextprotocol/protocolVersion": version,
             "io.modelcontextprotocol/clientInfo": client(),
-            "io.modelcontextprotocol/clientCapabilities": {},
+            "io.modelcontextprotocol/clientCapabilities": view::declared(),
         });
     }
     json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params })
@@ -38,7 +39,7 @@ pub fn notice(method: &str, params: Value) -> Value {
 }
 
 pub fn hello(id: u64) -> Value {
-    let params = json!({ "protocolVersion": OLDER[0], "capabilities": {}, "clientInfo": client() });
+    let params = json!({ "protocolVersion": OLDER[0], "capabilities": view::declared(), "clientInfo": client() });
     request(id, "initialize", params, OLDER[0])
 }
 
@@ -67,6 +68,11 @@ pub fn result(message: &Value) -> Result<Value, Fault> {
 
 pub fn answers(message: &Value, id: u64) -> bool {
     message.get("method").is_none() && (message["id"] == id || message["id"].as_str().is_some_and(|given| given.parse() == Ok(id)))
+}
+
+pub fn has_skills(discovered: &Value) -> bool {
+    let can = &discovered["capabilities"];
+    can["resources"].is_object() && can["extensions"][served::EXTENSION].is_object()
 }
 
 pub enum Era {
@@ -233,6 +239,9 @@ pub fn tools(result: &Value, mirrors_headers: bool) -> Vec<Tool> {
                 about: plain(tool["description"].as_str().unwrap_or_default(), LONGEST_ABOUT),
                 input: input.clone(),
                 reads: tool["annotations"]["readOnlyHint"] == true,
+                view: view::link(tool),
+                not_for_model: !view::seen_by(tool, "model"),
+                not_for_pages: !view::seen_by(tool, "app"),
             })
         })
         .collect()

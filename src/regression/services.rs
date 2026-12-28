@@ -75,6 +75,25 @@ fn a_service_tool_asks_first_shows_what_it_sends_and_remembers_always() {
 }
 
 #[test]
+fn a_tool_with_its_own_page_shows_it_in_the_chat() {
+    let (home, _) = notes();
+    let mut run = Run::with(&[ADD, "Saved."]);
+    let page = Tool { view: Some("ui://notes/board".into()), ..tool("add", "Adds a note") };
+    let hidden = Tool { not_for_model: true, ..tool("sync", "Used by the page only") };
+    let id = connected(&run, "Notes", &home, vec![page, hidden]);
+    run.answers = vec![Answer::Yes];
+    run.ask("Save a note for milk");
+    assert!(!run.model.script.seen(0).tools.iter().any(|name| name.contains("sync")));
+    let shown = run.chat.messages.last().unwrap().blocks.iter().find_map(|block| match block {
+        crate::genui::UiBlock::App(shown) => Some(shown.clone()),
+        _ => None,
+    });
+    let shown = shown.expect("the page is in the chat");
+    assert_eq!((shown.server.as_str(), shown.uri.as_str(), &shown.input["title"]), (id.as_str(), "ui://notes/board", &json!("Milk")));
+    assert_eq!(shown.result["content"][0]["text"], "Saved as note 7");
+}
+
+#[test]
 fn a_refused_service_tool_sends_nothing() {
     let (home, log) = notes();
     let mut run = Run::with(&[ADD, "I did not save it."]);
@@ -208,7 +227,7 @@ fn what_is_added_stays_small_enough_for_the_model() {
     {
         let mut state = run.state.write();
         state.skills = (0..40)
-            .map(|at| Skill { name: format!("skill-{at}"), about: "Does a thing in a careful way. ".repeat(12), folder: "/".into(), origin: Origin::Added, source: String::new() })
+            .map(|at| Skill { name: format!("skill-{at}"), about: "Does a thing in a careful way. ".repeat(12), folder: "/".into(), origin: Origin::Added, ..Skill::default() })
             .collect();
     }
     let added = Added::of(&run.state.read());
@@ -223,7 +242,7 @@ fn letters(run: &Run, origin: Origin) -> TempDir {
     std::fs::create_dir_all(folder.join("references")).unwrap();
     std::fs::write(folder.join("SKILL.md"), "---\nname: letters\ndescription: Writes letters\n---\nSign every letter with Yours, $ARGUMENTS").unwrap();
     std::fs::write(folder.join("references/tone.md"), "Be kind.").unwrap();
-    let skill = Skill { name: "letters".into(), about: "Writes letters".into(), folder, origin, source: String::new() };
+    let skill = Skill { name: "letters".into(), about: "Writes letters".into(), folder, origin, ..Skill::default() };
     run.state.write().skills.push(skill);
     dir
 }
@@ -238,6 +257,48 @@ fn a_skill_named_with_a_slash_leads_the_answer() {
     assert!(sent.contains("Sign every letter with Yours, to Sam about the party") && sent.contains("references/tone.md"), "{sent}");
     assert!(sent.contains("Question: to Sam about the party") && !sent.contains("/letters to"), "{sent}");
     assert_eq!(run.chat.messages[0].body, "/letters to Sam about the party");
+}
+
+#[test]
+fn work_that_went_well_becomes_a_page_the_user_can_check() {
+    let call = |tool: &str, given: serde_json::Value| {
+        format!("<tool_call>{}</tool_call>", serde_json::json!({ "name": tool, "arguments": given }))
+    };
+    let (device, memory, chats) = (
+        call("device_info", serde_json::json!({ "about": "battery" })),
+        call("memories", serde_json::json!({})),
+        call("search_chats", serde_json::json!({ "query": "last check" })),
+    );
+    let page = "NAME: Monday check\nWHEN: When I ask for my Monday check\nSTEPS:\n1. Read the battery\n2. Look up the last check";
+    let mut run = Run::with(&[&device, &memory, &chats, "All good.", page]);
+    run.ask("Do my Monday check of this computer");
+    let [asked, reply] = &run.chat.messages[..] else { panic!("two messages") };
+    let lesson = crate::skills::lesson::found(&asked.body, &reply.body, &reply.steps, &[]).unwrap_or_else(|| panic!("no lesson from {:?}", reply.steps));
+    assert_eq!(lesson.did.len(), 3, "{:?}", lesson.did);
+    let engine = crate::llm::build_shaped_engine(&run.state, None, crate::llm::Shape::Words);
+    let page = lesson.write(None, &run.state, engine.as_ref(), &Default::default());
+    assert_eq!((page.name.as_str(), page.about.as_str()), ("monday-check", "When I ask for my Monday check"));
+    assert!(crate::skills::Draft::write(&page.name, &page.about, &page.body).is_ok());
+    let told = run.model.script.seen(4);
+    assert!(told.users[0].contains("Monday check of this computer") && told.users[0].contains("device_info"), "{:?}", told.users);
+}
+
+#[test]
+fn help_is_thought_up_from_what_is_known_and_waits_for_a_yes() {
+    let run = Run::with(&["1 | Ten words for the trip | Teach me ten Spanish words for my trip\n9 | Anything | Tell me anything"]);
+    let fact = |text: &str| crate::state::MemoryItem { id: text.into(), text: text.into(), created_at: 0 };
+    run.state.write().memories = vec![fact("Learning Spanish")];
+    crate::ahead::think_up(&run.state, &Default::default());
+    assert!(run.model.script.calls() == 0 && crate::ahead::shown(&run.state.read()).is_empty());
+    run.state.write().memories.push(fact("Going to Madrid in May"));
+    crate::ahead::think_up(&run.state, &Default::default());
+    let found = crate::ahead::shown(&run.state.read());
+    let [offer] = &found[..] else { panic!("one offer: {found:?}") };
+    assert_eq!((offer.title.as_str(), offer.why.as_str()), ("Ten words for the trip", "You told Orryn: Learning Spanish"));
+    let sent = run.model.script.seen(0);
+    assert_eq!(sent.shape, crate::llm::Shape::Words);
+    assert!(sent.users[0].contains("2. Going to Madrid in May"), "{:?}", sent.users);
+    assert!(run.chat.messages.is_empty() && run.state.read().sessions.is_empty());
 }
 
 #[test]

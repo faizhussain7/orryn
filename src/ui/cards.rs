@@ -665,6 +665,7 @@ pub fn block(app: &App, pal: &Pal, kit: &Kit, block: &UiBlock, key: &str, width:
             }
             card
         }
+        UiBlock::App(_) => rune::el(),
         UiBlock::Suggestions { items } => {
             let mut list = col().key(key).w_full().gap(6.0);
             for (index, item) in items.iter().enumerate() {

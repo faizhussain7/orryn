@@ -62,6 +62,10 @@ pub fn line(pal: &Pal, title: impl Into<String>, hint: impl Into<String>, contro
         .child(control.shrink())
 }
 
+pub fn named(pal: &Pal, title: &'static str, input: El) -> El {
+    col().w_full().gap(6.0).child(label(title, 12.5, pal.muted).w_full().wrap()).child(input)
+}
+
 pub fn pressable(pal: &Pal, row: El, name: &str) -> El {
     row.key(format!("row-{name}"))
         .role("button")

@@ -1,15 +1,21 @@
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub mod command;
 pub mod get;
+pub mod lesson;
 mod page;
+pub mod served;
 #[cfg(test)]
 mod tests;
 
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
 pub use page::{Head, name_of, read, written};
+use served::Source;
+
+use crate::state::SharedState;
 
 pub const PAGE: &str = "SKILL.md";
 
@@ -18,20 +24,23 @@ const FILES: usize = 200;
 const DEPTH: usize = 6;
 const LARGEST_PAGE: u64 = 1024 * 1024;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Origin {
+    #[default]
     Own,
     Added,
     Other,
+    Service,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Skill {
     pub name: String,
     pub about: String,
     pub folder: PathBuf,
     pub origin: Origin,
     pub source: String,
+    pub from: Option<Arc<Source>>,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -128,11 +137,18 @@ impl Skill {
         !TAKEN.contains(&self.name.as_str())
     }
 
-    pub fn body(&self) -> Result<String, String> {
-        page_in(&self.folder).and_then(|text| read(&text)).map(|head| head.body)
+    pub fn body(&self, state: &SharedState) -> Result<String, String> {
+        let text = match &self.from {
+            Some(from) => from.page(state),
+            None => page_in(&self.folder),
+        };
+        text.and_then(|text| read(&text)).map(|head| head.body)
     }
 
     pub fn files(&self) -> Vec<String> {
+        if let Some(from) = &self.from {
+            return from.skill.files();
+        }
         let mut found = Vec::new();
         gather(&self.folder, &self.folder, FILES, &mut found);
         found.retain(|path| !path.eq_ignore_ascii_case(PAGE));
@@ -140,7 +156,7 @@ impl Skill {
         found
     }
 
-    pub fn file(&self, path: &str) -> Result<String, String> {
+    pub fn file(&self, path: &str, state: &SharedState) -> Result<String, String> {
         let path = path.trim().trim_start_matches("./");
         let known = self.files();
         let found = known.iter().find(|known| *known == path).or_else(|| {
@@ -151,6 +167,9 @@ impl Skill {
             let list = if known.is_empty() { "no other files".into() } else { known.join(", ") };
             return Err(format!("The skill has no file \"{path}\". It has: {list}"));
         };
+        if let Some(from) = &self.from {
+            return from.file(found, state).map(|text| text.to_string());
+        }
         let place = self.folder.join(found);
         if std::fs::metadata(&place).is_ok_and(|about| about.len() > LARGEST_PAGE) {
             return Err("This file is too big to read".into());
@@ -160,6 +179,9 @@ impl Skill {
     }
 
     pub fn draft(&self) -> Result<Draft, String> {
+        if self.from.is_some() {
+            return Err("This skill belongs to a service".into());
+        }
         let mut files = vec![(PAGE.to_string(), page_in(&self.folder)?.into_bytes())];
         for path in self.files() {
             let bytes = std::fs::read(self.folder.join(&path)).map_err(|error| error.to_string())?;
@@ -176,7 +198,7 @@ impl Skill {
     }
 
     pub fn remove(&self) -> Result<(), String> {
-        if self.origin == Origin::Other || self.folder.parent() != Some(&home()) {
+        if !matches!(self.origin, Origin::Own | Origin::Added) || self.folder.parent() != Some(&home()) {
             return Err("This skill belongs to another app".into());
         }
         std::fs::remove_dir_all(&self.folder).map_err(|error| format!("The skill could not be removed: {error}"))
@@ -265,7 +287,7 @@ fn in_folder(folder: &Path, other: bool) -> Vec<Skill> {
             let named = name_of(&entry.file_name().to_string_lossy());
             let name = if head.name.is_empty() || !other { named } else { head.name };
             let source = if other { folder.parent()?.display().to_string() } else { mark.source };
-            (!name.is_empty()).then_some(Skill { name, about: head.about, folder, origin, source })
+            (!name.is_empty()).then_some(Skill { name, about: head.about, folder, origin, source, from: None })
         })
         .collect();
     found.sort_by(|a, b| a.name.cmp(&b.name));

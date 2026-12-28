@@ -195,6 +195,7 @@ pub enum UiBlock {
     Suggestions {
         items: Vec<SuggestionChip>,
     },
+    App(Box<crate::mcp::view::Shown>),
     Contact {
         name: String,
         role: Option<String>,

@@ -342,6 +342,8 @@ fn scene(screen: &Screen, work: &Work) -> String {
     lines.join("\n")
 }
 
+pub const STEP: &str = "Go ahead with this step?";
+
 pub fn check(call: &ToolCall, access: Access, outside: bool, work: &mut Work) -> Check {
     work.alone = access.works_alone();
     let web_now = super::on_web();
@@ -387,11 +389,37 @@ pub fn check(call: &ToolCall, access: Access, outside: bool, work: &mut Work) ->
             "Orryn reads but does not press or type in {kind}. The user has to do that."
         ));
     }
+    if let ToolCall::Step(Step::Drag { from, to, app }) = call
+        && !app.is_empty()
+    {
+        if PHONE || web {
+            return refuse("Dragging works inside one app here. Use the app's share button, or copy and paste.");
+        }
+        let found = match find(app) {
+            Ok(found) => found,
+            Err(error) => return refuse(error),
+        };
+        if let Some(kind) = blocked(&found.id, &found.name) {
+            return refuse(format!("Orryn does not use {kind}. The user has to do that."));
+        }
+        let what = format!("Drag {} from {} to {} in {}", described(from), screen.name, described(to), found.name);
+        work.toward = Some(found);
+        return Desk { screen: &screen, work, access, outside, web, settings: false }.ask(what);
+    }
     let desk = Desk { screen: &screen, work, access, outside, web, settings: !web && settings(&screen) };
     match call {
         ToolCall::Step(step) => desk.step(step),
         ToolCall::Browser { action, text, item: number, .. } => desk.browser(action, text, *number),
         _ => refuse("Nothing was done."),
+    }
+}
+
+fn described(on: &Target) -> String {
+    match on {
+        Target::Item(number) => item(*number).map_or_else(String::new, |found| called(&found)),
+        Target::Named(name) => format!("“{}”", short(name, 60)),
+        Target::Focus => "the window".into(),
+        Target::At(..) => "a place on the screen".into(),
     }
 }
 
@@ -413,7 +441,7 @@ impl Desk<'_> {
         let scene = scene(self.screen, self.work);
         Check::Ask(Approval {
             id: 0,
-            title: "Go ahead with this step?",
+            title: STEP,
             text: if scene.is_empty() { what } else { format!("{what}\n{scene}") },
             note: Some(note.into()),
             accept: "Allow",
@@ -442,15 +470,11 @@ impl Desk<'_> {
                 Some(row) => self.ask(format!("Swipe {} in {name}", called(&row))),
                 None => missing(),
             },
-            Step::Drag { from, to } => {
+            Step::Drag { from, to, .. } => {
                 let bin = |label: &str| {
                     words(label).iter().any(|word| ["trash", "bin", "delete", "remove"].contains(&word.as_str()))
                 };
-                let label = |on: &Target| match on {
-                    Target::Item(number) => item(*number).map_or_else(String::new, |found| called(&found)),
-                    _ => "a place on the screen".into(),
-                };
-                let (from, to) = (label(from), label(to));
+                let (from, to) = (described(from), described(to));
                 if self.access.works_alone() && !bin(&to) {
                     return Check::Go;
                 }

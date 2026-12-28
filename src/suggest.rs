@@ -154,7 +154,7 @@ impl Suggestions {
             });
     }
 
-    fn running(&self) -> bool {
+    pub fn running(&self) -> bool {
         self.job
             .as_ref()
             .is_some_and(|job| !job.done.load(Ordering::Acquire))

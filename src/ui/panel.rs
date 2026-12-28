@@ -92,7 +92,7 @@ pub struct Shown {
     timers: Vec<Timer>,
 }
 
-fn tell(act: impl FnOnce(&mut App, &mut Tx) + Send + 'static) {
+pub(super) fn tell(act: impl FnOnce(&mut App, &mut Tx) + Send + 'static) {
     if let Some(app) = APP.get() {
         app.update(act);
     }
@@ -232,7 +232,9 @@ pub fn show(app: &App) {
     let Some(panel) = PANEL.get() else {
         return;
     };
-    let next = app.voice.floating.then(|| Shown {
+    crate::screen::show::spoken(app.voice.floating);
+    let hands = matches!(app.sight().look().stage, Stage::Thinking | Stage::Waiting) && crate::screen::show::working();
+    let next = (app.voice.floating && !hands).then(|| Shown {
         look: app.sight().look(),
         dark: app.dark(),
         timers: app.spoken_timers(),

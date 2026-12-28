@@ -243,7 +243,12 @@ pub enum Step {
     Go(Place),
     Scroll { way: Way, on: Target, times: u8 },
     Swipe { way: Way, on: Target },
-    Drag { from: Target, to: Target },
+    Drag {
+        from: Target,
+        to: Target,
+        #[serde(default)]
+        app: String,
+    },
     Zoom { closer: bool, on: Target },
     Find(String),
     Wait { seconds: u8, until: String },
@@ -259,7 +264,10 @@ impl Step {
             | Self::Swipe { on, .. }
             | Self::Zoom { on, .. }
             | Self::Point { on, .. } => vec![on],
-            Self::Drag { from, to } => vec![from, to],
+            Self::Drag { from, to, app } => {
+                let here = app.is_empty().then_some(to);
+                std::iter::once(from).chain(here).collect()
+            }
             _ => Vec::new(),
         }
     }
@@ -272,7 +280,10 @@ impl Step {
             | Self::Swipe { on, .. }
             | Self::Zoom { on, .. }
             | Self::Point { on, .. } => vec![on],
-            Self::Drag { from, to } => vec![from, to],
+            Self::Drag { from, to, app } => {
+                let here = app.is_empty().then_some(to);
+                std::iter::once(from).chain(here).collect()
+            }
             _ => Vec::new(),
         }
     }
@@ -318,7 +329,9 @@ impl fmt::Display for Step {
                 if *times > 1 { write!(out, " {times} times") } else { Ok(()) }
             }
             Self::Swipe { way, on } => write!(out, "swipe {}{}", way.name(), place(on)),
-            Self::Drag { from, to } => write!(out, "drag {from} to {to}"),
+            Self::Drag { from, to, app } if app.is_empty() => write!(out, "drag {from} to {to}"),
+            Self::Drag { from, to: Target::Focus, app } => write!(out, "drag {from} to window in {app}"),
+            Self::Drag { from, to, app } => write!(out, "drag {from} to {to} in {app}"),
             Self::Zoom { closer, on } => {
                 write!(out, "zoom {}{}", if *closer { "in" } else { "out" }, place(on))
             }
@@ -446,6 +459,29 @@ fn target(line: &str, parts: &[Part]) -> Option<Target> {
             let name = line[rest[0].from..end].trim();
             (!name.is_empty()).then(|| Target::Named(name.to_string()))
         }
+    }
+}
+
+fn dropped(line: &str, parts: &[Part]) -> Option<(Target, String)> {
+    let plain = |parts: &[Part]| target(line, parts).map(|to| (to, String::new()));
+    let named = parts.iter().rposition(|part| is(part, &["in", "inside", "app"])).and_then(|at| {
+        let name = &parts[at + 1..];
+        let first = name.iter().find(|part| !is(part, FILLER))?;
+        Some((at, name, first))
+    });
+    let Some((at, name, first)) = named else {
+        return plain(parts);
+    };
+    let app = match &first.token {
+        Token::Number(_) => return plain(parts),
+        Token::Quoted(name) => name.trim().to_string(),
+        Token::Word(_) => line[name[0].from..name.last()?.to].trim().to_string(),
+    };
+    let place = parts[..at].iter().rposition(|part| !is(part, FILLER)).map(|end| &parts[..=end]);
+    let whole = |place: &[Part]| place.iter().all(|part| is(part, &["window", "middle", "center", "app"]) || is(part, FILLER));
+    match place {
+        Some(place) if !whole(place) => target(line, place).map(|to| (to, app)),
+        _ => Some((Target::Focus, app)),
     }
 }
 
@@ -632,9 +668,9 @@ pub fn read(line: &str) -> Option<Step> {
             Some(Step::Swipe { way, on })
         }
         "drag" | "move" => {
-            if let Some(at) = rest.iter().position(|part| is(part, &["to", "onto", "->", "→"])) {
-                let (from, to) = (target(line, &rest[..at])?, target(line, &rest[at + 1..])?);
-                return Some(Step::Drag { from, to });
+            if let Some(at) = rest.iter().position(|part| is(part, &["to", "onto", "into", "->", "→"])) {
+                let (from, (to, app)) = (target(line, &rest[..at])?, dropped(line, &rest[at + 1..])?);
+                return Some(Step::Drag { from, to, app });
             }
             let numbers: Vec<usize> = rest
                 .iter()
@@ -644,8 +680,8 @@ pub fn read(line: &str) -> Option<Step> {
                 })
                 .collect();
             match numbers[..] {
-                [from, to] => Some(Step::Drag { from: Target::Item(from), to: Target::Item(to) }),
-                [x, y, to_x, to_y] => Some(Step::Drag { from: spot(x, y), to: spot(to_x, to_y) }),
+                [from, to] => Some(Step::Drag { from: Target::Item(from), to: Target::Item(to), app: String::new() }),
+                [x, y, to_x, to_y] => Some(Step::Drag { from: spot(x, y), to: spot(to_x, to_y), app: String::new() }),
                 _ => None,
             }
         }
@@ -724,6 +760,12 @@ fn from_object(value: &Value) -> Option<Step> {
             *enter = value["enter"] == true;
         }
         return Some(step);
+    }
+    if ["drag", "move"].contains(&verb.as_str())
+        && let Some(app) = text(&["app"])
+    {
+        let to = text(&["to"]).unwrap_or_else(|| "window".into());
+        return read(&format!("drag {on} to {to} in {app}"));
     }
     let more = [text(&["way", "direction", "key", "keys", "app"]), Some(on), text(&["to"]).map(|to| format!("to {to}")), words.map(|words| format!("'{words}'"))];
     let more: Vec<String> = more.into_iter().flatten().filter(|part| !part.is_empty()).collect();
@@ -819,7 +861,7 @@ pub fn help(sees: bool) -> String {
     let own = if PHONE {
         "tap N, hold N, type N 'words' enter, scroll down, swipe left, drag N to N, zoom in, back, home, recent apps, notifications, quick settings, open Maps"
     } else {
-        "tap N, double N, hold N for its menu, type N 'words' enter, key cmd+l, scroll down, drag N to N, zoom in, open Notes"
+        "tap N, double N, hold N for its menu, type N 'words' enter, key cmd+l, scroll down, drag N to N, drag N to 'Drafts' in Mail (drops it in another app), zoom in, open Notes"
     };
     let picture = if sees {
         " picture shows you the screen itself, then tap at 500 300 presses a place in it, counted 0 to 1000 across and down."
@@ -872,6 +914,12 @@ mod tests {
             ("scroll to the bottom", "scroll down 10 times"),
             ("swipe left on 2", "swipe left in 2"),
             ("drag 3 to 9", "drag 3 to 9"),
+            ("drag 3 to the item in 9", "drag 3 to 9"),
+            ("drag 3 to 'Drafts' in Mail", "drag 3 to 'Drafts' in Mail"),
+            ("drag 'plan.pdf' onto Sara Khan in the 'WhatsApp'", "drag 'plan.pdf' to 'Sara Khan' in WhatsApp"),
+            ("move item 3 into the app Google Chrome", "drag 3 to window in Google Chrome"),
+            ("drag 3 to window in Mail", "drag 3 to window in Mail"),
+            ("drag 3 to at 200 700 in Finder", "drag 3 to at 200 700 in Finder"),
             ("drag at 100 200 to at 300 400", "drag at 100 200 to at 300 400"),
             ("zoom in", "zoom in"),
             ("pinch out", "zoom out"),
@@ -905,6 +953,8 @@ mod tests {
             (json!([{ "action": "press_key", "key": "enter" }]), "key enter"),
             (json!([{ "action": "tap", "item": 3, "how": "double" }]), "double 3"),
             (json!({ "action": "drag", "item": 3, "to": 9 }), "drag 3 to 9"),
+            (json!({ "action": "drag", "item": 3, "to": "Drafts", "app": "Mail" }), "drag 3 to 'Drafts' in Mail"),
+            (json!({ "action": "drag", "item": 3, "app": "Mail" }), "drag 3 to window in Mail"),
         ] {
             let (steps, problem) = read_all(&written);
             let shown: Vec<String> = steps.iter().map(Step::to_string).collect();

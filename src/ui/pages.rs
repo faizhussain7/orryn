@@ -12,23 +12,27 @@ use rune_kit::{Kit, Markdown};
 use super::theme::{Kind, Pal, button, label, pill, strong};
 use super::{App, Tab, icons};
 use crate::chat::{Chat, Message};
+use crate::genui::UiBlock;
+use crate::mcp::view::{self as view, View};
 use crate::page;
 use crate::reasoning;
 use crate::surface::{LiveLink, Part, live_links, split};
 
 pub const INLINE: bool = cfg!(any(target_os = "macos", target_os = "windows"));
 
-const START_HEIGHT: f32 = 420.0;
-const HEIGHT: f32 = 720.0;
+pub(super) const START_HEIGHT: f32 = 420.0;
+pub(super) const HEIGHT: f32 = 720.0;
 const LIVE: usize = 3;
 const OPENED: usize = 3;
 const DRAW_EVERY: Duration = Duration::from_millis(600);
 const LOOK_AGAIN: Duration = Duration::from_millis(120);
 const LOOKS: u32 = 25;
 const REPAIRS: u8 = if super::MOBILE { 1 } else { 2 };
+const GOODBYE: Duration = Duration::from_millis(400);
 const STAGES: [&str; 4] = ["Style", "Layout", "Actions", "Check"];
 
 enum Event {
+    App(String),
     Height(f32),
     Wheel(f32),
     Error(String),
@@ -75,6 +79,7 @@ fn event(message: &str) -> Option<Event> {
             .as_str()
             .filter(|data| data.len() <= 1024)
             .map(|data| Event::Tweak(data.to_string())),
+        "app" => value.as_str().map(|data| Event::App(data.to_string())),
         "keep" => Some(Event::Keep),
         "undo" => Some(Event::Undo),
         "close" => Some(Event::Close),
@@ -82,21 +87,54 @@ fn event(message: &str) -> Option<Event> {
     }
 }
 
-struct Page {
+#[derive(Clone, Default)]
+enum Source {
+    #[default]
+    Made,
+    Link,
+    App(Arc<View>, String),
+}
+
+impl Source {
+    fn made(&self) -> bool {
+        matches!(self, Self::Made)
+    }
+
+    fn app(&self) -> bool {
+        matches!(self, Self::App(..))
+    }
+}
+
+#[derive(Default)]
+#[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
+struct Paper {
+    html: String,
+    policy: String,
+    app: Option<Arc<View>>,
+}
+
+#[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
+impl Paper {
+    fn lets(&self, url: &str) -> bool {
+        self.app.as_ref().is_some_and(|view| url == "about:srcdoc" || view.reach.frames_from(url))
+    }
+}
+
+pub(super) struct Page {
     web: Option<host::Web>,
     slot: NativeView,
     key: String,
     message: u64,
     html: String,
-    document: Arc<Mutex<String>>,
-    link: bool,
+    paper: Arc<Mutex<Paper>>,
+    source: Source,
     draft: bool,
     fresh: bool,
     failed: bool,
     dark: bool,
     drawn: Instant,
-    height: f32,
-    size: [f32; 2],
+    pub(super) height: f32,
+    pub(super) size: [f32; 2],
 }
 
 struct Wanted {
@@ -104,7 +142,7 @@ struct Wanted {
     message: u64,
     html: String,
     streaming: bool,
-    link: bool,
+    source: Source,
     auto: bool,
 }
 
@@ -119,21 +157,24 @@ pub struct Pages {
     queue: Vec<(String, u64, String)>,
     drafted: HashSet<String>,
     live: Vec<Page>,
+    leaving: Vec<(Page, Instant)>,
+    pub(super) desks: HashMap<String, super::apps::Desk>,
     context: host::Context,
     events: Arc<Mutex<Vec<(String, String)>>>,
-    replies: Arc<Mutex<Vec<(String, String)>>>,
+    pub(super) replies: Arc<Mutex<Vec<(String, String)>>>,
     asked: HashMap<String, u32>,
     errors: HashMap<String, String>,
     checked: HashSet<String>,
     repairs: HashMap<String, u8>,
     opened: Vec<String>,
     code: HashSet<String>,
-    full: Option<String>,
+    pub(super) full: Option<String>,
     trail: Vec<String>,
     follow: Option<String>,
     insets: Rc<Cell<[f32; 4]>>,
     moded: Option<String>,
-    showing: Option<String>,
+    pub(super) showing: Option<String>,
+    pub(super) awaiting: Option<String>,
     noted: bool,
     tweaks: HashMap<String, Vec<(String, String)>>,
     seen: u64,
@@ -156,15 +197,27 @@ impl Pages {
         move |at| scroll.set(at.offset[1])
     }
 
-    fn find(&self, key: &str) -> Option<&Page> {
+    pub(super) fn find(&self, key: &str) -> Option<&Page> {
         self.live.iter().find(|page| page.key == key)
+    }
+
+    pub(super) fn grow(&mut self, key: &str, height: f32) -> bool {
+        let page = self.live.iter_mut().find(|page| page.key == key);
+        let Some(page) = page.filter(|page| (page.height - height).abs() > 1.0 && !(page.draft && height < page.height)) else {
+            return false;
+        };
+        page.height = height.clamp(60.0, HEIGHT);
+        true
     }
 
     fn unchanged(&mut self, chat: &Chat, dark: bool, web: bool) -> bool {
         let mut hasher = DefaultHasher::new();
         (&chat.session_id, dark, web, &self.opened).hash(&mut hasher);
         for message in &chat.messages {
-            (message.id, message.body.len(), message.streaming).hash(&mut hasher);
+            (message.id, message.body.len(), message.streaming, message.blocks.len()).hash(&mut hasher);
+            for shown in super::apps::shown(message) {
+                crate::mcp::view::ready(&shown.server, &shown.uri).is_some().hash(&mut hasher);
+            }
         }
         let seen = hasher.finish();
         std::mem::replace(&mut self.seen, seen) == seen
@@ -174,7 +227,7 @@ impl Pages {
         if !self.unchanged(chat, dark, false) {
             let all: Vec<Wanted> = wanted(chat, false)
                 .into_iter()
-                .filter(|page| !page.link)
+                .filter(|page| page.source.made())
                 .collect();
             self.queue.clear();
             for page in all.into_iter().rev().take(LIVE) {
@@ -227,7 +280,7 @@ impl Pages {
             let newest = all
                 .iter()
                 .rev()
-                .find(|page| !page.link && !page.streaming)
+                .find(|page| page.source.made() && !page.streaming)
                 .map(|page| (page.key.clone(), page.html.clone()));
             match newest {
                 Some((key, html)) if key != from && !chat.pending() => {
@@ -267,8 +320,15 @@ impl Pages {
             })
             .map(|(_, page)| page)
             .collect();
-        self.live
-            .retain(|page| shown.iter().any(|want| want.key == page.key));
+        let (live, gone) = std::mem::take(&mut self.live).into_iter().partition(|page| shown.iter().any(|want| want.key == page.key));
+        self.live = live;
+        for page in gone {
+            self.desks.remove(&page.key);
+            if let Some(web) = page.web.as_ref().filter(|_| page.source.app()) {
+                web.run(&view::script(&view::goodbye()));
+                self.leaving.push((page, Instant::now()));
+            }
+        }
         for want in shown {
             let at = match self.live.iter().position(|page| page.key == want.key) {
                 Some(at) => at,
@@ -280,8 +340,8 @@ impl Pages {
                         key: want.key.clone(),
                         message: want.message,
                         html: String::new(),
-                        link: want.link,
-                        document: Arc::default(),
+                        source: want.source.clone(),
+                        paper: Arc::default(),
                         draft: false,
                         fresh: false,
                         failed: false,
@@ -294,14 +354,28 @@ impl Pages {
                 }
             };
             let page = &mut self.live[at];
-            if want.link {
+            if let Source::App(view, title) = &want.source {
+                if page.paper.lock().app.as_ref().is_none_or(|known| !Arc::ptr_eq(known, view)) {
+                    page.dark = dark;
+                    page.load(Paper {
+                        html: view.document(title, dark, false),
+                        policy: view.reach.policy(),
+                        app: Some(view.clone()),
+                    });
+                } else if page.dark != dark {
+                    page.dark = dark;
+                    if let Some(web) = &page.web {
+                        web.run(&view::script(&page.look(self.full.as_deref() == Some(&page.key)).changed()));
+                    }
+                }
+            } else if matches!(want.source, Source::Link) {
                 page.html = want.html;
             } else if want.streaming {
                 if !page.draft {
                     page.draft = true;
                     page.fresh = true;
                     self.errors.remove(&page.key);
-                    page.load(page::document("", dark, true, "{}"));
+                    page.load(Paper::made(page::document("", dark, true, "{}")));
                 }
                 page.html = want.html;
             } else if page.draft || page.html != want.html || page.dark != dark {
@@ -310,12 +384,12 @@ impl Pages {
                 page.html = want.html;
                 self.errors.remove(&page.key);
                 self.checked.remove(&page.key);
-                page.load(page::document(
+                page.load(Paper::made(page::document(
                     &page.html,
                     dark,
                     false,
                     &crate::pagedata::get(&page.key),
-                ));
+                )));
             }
         }
         true
@@ -324,6 +398,10 @@ impl Pages {
     fn open(&mut self, wake: &crate::agent::Wake, tx: &mut Tx) -> bool {
         let mut changed = false;
         let mut waiting = false;
+        self.leaving.retain(|(_, since)| since.elapsed() < GOODBYE);
+        if !self.leaving.is_empty() {
+            tx.wake_after(GOODBYE);
+        }
         for page in &mut self.live {
             if page.web.is_some() {
                 if page.draft && page.drawn.elapsed() >= DRAW_EVERY {
@@ -345,8 +423,8 @@ impl Pages {
             page.web = host::Web::open(
                 &page.slot,
                 &mut self.context,
-                page.document.clone(),
-                page.link.then(|| page.html.clone()),
+                page.paper.clone(),
+                matches!(page.source, Source::Link).then(|| page.html.clone()),
                 page.size,
                 move |message| {
                     events.lock().push((key.clone(), message));
@@ -364,9 +442,30 @@ impl Pages {
     }
 }
 
+impl Paper {
+    fn made(html: String) -> Self {
+        Self { html, policy: page::POLICY.into(), app: None }
+    }
+}
+
 impl Page {
-    fn load(&self, document: String) {
-        *self.document.lock() = document;
+    pub(super) fn look(&self, full: bool) -> view::Look {
+        let [width, height] = self.size;
+        view::Look { dark: self.dark, full, width, tallest: if full { height } else { HEIGHT }, phone: false }
+    }
+
+    pub(super) fn run(&self, script: &str) {
+        if let Some(web) = &self.web {
+            web.run(script);
+        }
+    }
+
+    pub(super) fn failed(&self) -> bool {
+        self.failed
+    }
+
+    fn load(&self, paper: Paper) {
+        *self.paper.lock() = paper;
         if let Some(web) = &self.web {
             web.reload();
         }
@@ -384,6 +483,20 @@ fn link_key(session: &str, message: u64, index: usize) -> String {
 fn wanted(chat: &Chat, web: bool) -> Vec<Wanted> {
     let mut all = Vec::new();
     for message in chat.messages.iter().filter(|m| !m.user) {
+        for (index, block) in message.blocks.iter().enumerate() {
+            if let UiBlock::App(shown) = block
+                && let Some(view) = view::ready(&shown.server, &shown.uri)
+            {
+                all.push(Wanted {
+                    key: super::apps::key(&chat.session_id, message.id, index),
+                    message: message.id,
+                    html: String::new(),
+                    streaming: false,
+                    source: Source::App(view, shown.title.clone()),
+                    auto: !message.guarded,
+                });
+            }
+        }
         let answer = reasoning::answer(&message.body);
         if !message.streaming {
             for (index, link) in live_links(answer).into_iter().enumerate() {
@@ -392,7 +505,7 @@ fn wanted(chat: &Chat, web: bool) -> Vec<Wanted> {
                     message: message.id,
                     html: link.url,
                     streaming: false,
-                    link: true,
+                    source: Source::Link,
                     auto: web && !message.guarded,
                 });
             }
@@ -407,7 +520,7 @@ fn wanted(chat: &Chat, web: bool) -> Vec<Wanted> {
                     message: message.id,
                     html,
                     streaming: message.streaming,
-                    link: false,
+                    source: Source::Made,
                     auto: true,
                 });
             }
@@ -453,6 +566,7 @@ impl App {
             changed |= pages.picture(&self.chat, dark, &wake);
             self.pages = pages;
         }
+        self.app_arrived(tx);
         let replies = std::mem::take(&mut *self.pages.replies.lock());
         for (key, script) in replies {
             match self.pages.find(&key).and_then(|page| page.web.as_ref()) {
@@ -461,19 +575,17 @@ impl App {
             }
         }
         for (key, message) in incoming {
-            match event(&message) {
+            let heard = event(&message);
+            if super::apps::is(&key) && !matches!(heard, Some(Event::App(_) | Event::Height(_) | Event::Wheel(_) | Event::Ready | Event::Close)) {
+                continue;
+            }
+            match heard {
+                Some(Event::App(said)) => changed |= super::apps::is(&key) && self.app_said(&key, &said, tx),
+                Some(Event::Ready) if super::apps::is(&key) => {}
                 Some(Event::Tool(request)) => {
                     self.page_tool(key, &request);
                 }
-                Some(Event::Height(height)) => {
-                    if let Some(page) = self.pages.live.iter_mut().find(|p| p.key == key)
-                        && (page.height - height).abs() > 1.0
-                        && !(page.draft && height < page.height)
-                    {
-                        page.height = height.clamp(60.0, HEIGHT);
-                        changed = true;
-                    }
-                }
+                Some(Event::Height(height)) => changed |= self.pages.grow(&key, height),
                 Some(Event::Wheel(by)) => {
                     let to = (self.pages.scroll.get() + by).max(0.0);
                     self.pages.scroll.set(to);
@@ -555,7 +667,9 @@ impl App {
                 }
                 Some(Event::Close) => {
                     self.pages.full = None;
-                    self.pages.showing = None;
+                    if let Some(shown) = self.pages.showing.take() {
+                        self.pages.desks.remove(&shown);
+                    }
                     self.pages.trail.clear();
                     self.pages.follow = None;
                     changed = true;
@@ -593,6 +707,7 @@ impl App {
                 None => {}
             }
         }
+        changed |= self.app_questions(tx);
         if self.pages.moded != self.pages.full {
             if let Some(web) = self
                 .pages
@@ -602,6 +717,11 @@ impl App {
                 .and_then(|page| page.web.as_ref())
             {
                 web.run(&mode_script(false, [0.0; 4]));
+            }
+            for (key, full) in [(&self.pages.moded, false), (&self.pages.full, true)] {
+                if let Some(page) = key.as_deref().and_then(|key| self.pages.find(key)).filter(|page| page.source.app()) {
+                    page.run(&view::script(&page.look(full).changed()));
+                }
             }
             self.pages.moded = self.pages.full.clone();
             changed = true;
@@ -686,7 +806,7 @@ impl App {
         self.pages.follow = wanted(&self.chat, false)
             .into_iter()
             .rev()
-            .find(|page| !page.link && !page.streaming)
+            .find(|page| page.source.made() && !page.streaming)
             .map(|page| page.key)
             .or(Some(key.clone()));
         let shown = if text.is_empty() {
@@ -755,7 +875,7 @@ impl App {
         }
     }
 
-    fn keep_open(&mut self, key: &str, tx: &mut Tx) {
+    pub(super) fn keep_open(&mut self, key: &str, tx: &mut Tx) {
         self.pages.opened.retain(|opened| opened != key);
         self.pages.opened.push(key.to_string());
         if self.pages.opened.len() > OPENED {
@@ -773,7 +893,7 @@ impl App {
         let dark = self.dark();
         let title = page::title(html).unwrap_or_else(|| "Page".into());
         let document = page::document(html, dark, false, &crate::pagedata::get(key));
-        if crate::platform::pages::open(key, &title, &document, page::POLICY, dark, self.wake()) {
+        if crate::platform::pages::open(key, &title, &document, page::POLICY, false, dark, self.wake()) {
             self.pages.trail.clear();
             self.pages.follow = None;
             self.pages.showing = Some(key.to_string());
@@ -904,6 +1024,10 @@ pub fn fullscreen(
     let width = window[0];
     let height = (window[1] - top).max(1.0);
     let at = key.clone();
+    let (bar, height) = match super::apps::bar(app, pal, key) {
+        Some((bar, tall)) => (Some(bar), (height - tall).max(1.0)),
+        None => (None, height),
+    };
     let inner = frame(app, page, "Page", width + 2.0, height, true);
     Some(
         col()
@@ -924,11 +1048,12 @@ pub fn fullscreen(
                 }
                 false
             })
+            .children(bar)
             .child(inner),
     )
 }
 
-fn frame(app: &App, page: &Page, title: &str, width: f32, height: f32, full: bool) -> El {
+pub(super) fn frame(app: &App, page: &Page, title: &str, width: f32, height: f32, full: bool) -> El {
     let covered = if full {
         super::browse::blocked(app)
     } else {
@@ -960,9 +1085,12 @@ fn frame(app: &App, page: &Page, title: &str, width: f32, height: f32, full: boo
                     web.resize(page.size);
                 }
                 web.run(&mode_script(true, insets));
+                if page.source.app() {
+                    web.run(&view::script(&page.look(true).changed()));
+                }
             }
         });
-    } else if cfg!(target_os = "windows") {
+    } else if cfg!(target_os = "windows") || page.source.app() {
         let at = page.key.clone();
         frame = frame.on_layout_tx(move |app: &mut App, [_, _, width, height], tx| {
             let Some(page) = app.pages.live.iter_mut().find(|page| page.key == at) else {
@@ -972,9 +1100,15 @@ fn frame(app: &App, page: &Page, title: &str, width: f32, height: f32, full: boo
                 tx.live_only();
                 return;
             }
+            let wider = page.size[0] != width;
             page.size = [width, height];
             if let Some(web) = &page.web {
-                web.resize(page.size);
+                if cfg!(target_os = "windows") {
+                    web.resize(page.size);
+                }
+                if page.source.app() && wider {
+                    web.run(&view::script(&page.look(false).changed()));
+                }
             }
         });
     }
@@ -1368,6 +1502,8 @@ mod host {
     use wry::http::{Response, StatusCode};
     use wry::{NewWindowResponse, Rect, WebContext, WebView, WebViewBuilder};
 
+    use super::Paper;
+
     const SCHEME: &str = "orryn-page";
 
     #[derive(Default)]
@@ -1393,7 +1529,7 @@ mod host {
         pub fn open(
             slot: &NativeView,
             context: &mut Context,
-            document: Arc<Mutex<String>>,
+            paper: Arc<Mutex<Paper>>,
             link: Option<String>,
             size: [f32; 2],
             heard: impl Fn(String) + 'static,
@@ -1418,10 +1554,12 @@ mod host {
                     .ok()
                     .map(Self);
             }
+            let lets = paper.clone();
             view.with_custom_protocol(SCHEME.into(), move |_, request| {
+                let paper = paper.lock();
                 let found = matches!(request.uri().path(), "/" | "");
                 let body = if found {
-                    document.lock().clone().into_bytes()
+                    paper.html.clone().into_bytes()
                 } else {
                     Vec::new()
                 };
@@ -1432,12 +1570,12 @@ mod host {
                         StatusCode::NOT_FOUND
                     })
                     .header("Content-Type", "text/html; charset=utf-8")
-                    .header("Content-Security-Policy", crate::page::POLICY)
+                    .header("Content-Security-Policy", &paper.policy)
                     .header("Cache-Control", "no-store")
                     .body(Cow::Owned(body))
                     .unwrap_or_default()
             })
-            .with_navigation_handler(|url| ours(&url))
+            .with_navigation_handler(move |url| ours(&url) || lets.lock().lets(&url))
             .with_ipc_handler(move |request| heard(request.into_body()))
             .with_url(format!("{SCHEME}://localhost/"))
             .build_as_child(slot)
@@ -1483,7 +1621,7 @@ mod host {
         pub fn open(
             _: &NativeView,
             _: &mut Context,
-            _: Arc<Mutex<String>>,
+            _: Arc<Mutex<super::Paper>>,
             _: Option<String>,
             _: [f32; 2],
             _: impl Fn(String) + 'static,
@@ -1520,6 +1658,7 @@ mod tests {
             Some(Event::Close) => "close",
             Some(Event::Tweak(_)) => "tweak",
             Some(Event::Keep) => "keep",
+            Some(Event::App(_)) => "app",
         }
     }
 
@@ -1538,6 +1677,7 @@ mod tests {
             (r#"{"t":"undo","v":1}"#, "undo"),
             (r#"{"t":"keep","v":1}"#, "keep"),
             (r#"{"t":"close","v":1}"#, "close"),
+            (r#"{"t":"app","v":"{}"}"#, "app"),
         ] {
             assert_eq!(kind(message), expected, "{message}");
         }

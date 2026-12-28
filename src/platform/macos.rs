@@ -9,7 +9,7 @@ use objc2::runtime::{AnyObject, Bool, ProtocolObject};
 use objc2::{
     AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, class, define_class, msg_send, sel,
 };
-use objc2_app_kit::NSRunningApplication;
+use objc2_app_kit::{NSRunningApplication, NSScreen};
 use objc2_av_foundation::{AVAuthorizationStatus, AVCaptureDevice, AVMediaTypeAudio};
 use objc2_contacts::{
     CNAuthorizationStatus, CNContact, CNContactEmailAddressesKey, CNContactFamilyNameKey,
@@ -716,4 +716,15 @@ pub fn notify(id: &str, design: &Design) -> bool {
 
 pub fn to_front() {
     on_main(|_| rune_notify::bring_to_front());
+}
+
+pub fn notch(wide: f32, high: f32) -> f32 {
+    let Some(main) = objc2::MainThreadMarker::new() else {
+        return 0.0;
+    };
+    let same = |screen: &NSScreen| {
+        let size = screen.frame().size;
+        (size.width as f32 - wide).abs() < 1.0 && (size.height as f32 - high).abs() < 1.0
+    };
+    NSScreen::screens(main).iter().filter(|screen| same(screen)).map(|screen| screen.safeAreaInsets().top as f32).fold(0.0, f32::max)
 }

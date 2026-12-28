@@ -34,7 +34,7 @@ impl Draft {
         })
     }
 
-    fn new(routine: &Routine) -> Self {
+    pub fn new(routine: &Routine) -> Self {
         Self {
             id: routine.id.clone(),
             name: TextEdit::new(routine.name.clone()),

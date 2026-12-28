@@ -4,7 +4,7 @@ use rune::{El, Tx, col, el, icon, row};
 use rune_kit::{Kit, Switch};
 
 use super::super::theme::{Kind, Pal, button, display, label, pill, strong};
-use super::super::{App, MOBILE, Sheet, icons, logo};
+use super::super::{App, Disk, MOBILE, Sheet, icons, logo};
 use super::rows::{choice, fact, fold, group, leads, line, pressable, switch, system};
 use super::{Page, about, activity, backup, cloud, mcp, mobile, routines, skills};
 use crate::access::Access;
@@ -12,6 +12,7 @@ use crate::device::human_bytes;
 use crate::chat::short_model_name;
 use crate::llm::graphics;
 use crate::models::{ModelId, ModelInfo};
+use crate::screen::show::Pace;
 use crate::state::AppSettings;
 use crate::thinking::Thinking;
 use crate::tools;
@@ -76,6 +77,36 @@ fn assistant(app: &App, pal: &Pal, kit: &Kit, settings: &AppSettings) -> Vec<El>
             ],
         ),
         group(pal, "When Orryn acts", "", modes),
+        group(
+            pal,
+            "Working in other apps",
+            if MOBILE {
+                "You see each step on the screen. Touch the screen to take over. Stop is on the bar at the top."
+            } else {
+                "You see each step on the screen. Orryn waits while you use the mouse or the keyboard. Press Esc twice to stop it."
+            },
+            [choice(
+                app,
+                pal,
+                "Speed of its pointer",
+                &Pace::ALL.map(|(pace, name)| (name, pace as u64)),
+                settings.pointer as u64,
+                |s, value| s.pointer = Pace::ALL[value as usize].0,
+            )],
+        ),
+        group(
+            pal,
+            "Looking ahead",
+            "It looks at your calendar, your chats and your memory on this device, and only reads. Nothing happens until you press.",
+            [switch(
+                pal,
+                kit,
+                "Offer help by itself",
+                "Cards on the home page, such as getting ready for a meeting or going on with something unfinished",
+                settings.look_ahead,
+                |s| s.look_ahead = !s.look_ahead,
+            )],
+        ),
         group(
             pal,
             "Thinking",
@@ -849,15 +880,16 @@ fn storage(app: &App, pal: &Pal, kit: &Kit, settings: &AppSettings, width: f32) 
             .count();
         (saved, state.device.clone())
     };
-    let (models, partial) = app.disk;
+    let Disk { models, partial, update } = app.disk;
     let voice = app.voice.files.kept() + app.voice.pack.kept();
     let helper = if app.frozen { 0 } else { crate::meaning::shared().files.kept() };
     let total = device.total_disk_bytes.max(1);
-    let other = total.saturating_sub(device.free_disk_bytes).saturating_sub(models + partial + voice + helper);
+    let other = total.saturating_sub(device.free_disk_bytes).saturating_sub(models + partial + voice + helper + update);
     let shares = [
         ("Models", models + partial, pal.accent),
         ("Voice", voice, pal.success),
         ("Search by meaning", helper, pal.secondary),
+        ("Downloaded update", update, pal.danger),
         ("Everything else", other, pal.muted.alpha(0.55)),
         ("Free", device.free_disk_bytes, pal.raised),
     ];
@@ -879,7 +911,7 @@ fn storage(app: &App, pal: &Pal, kit: &Kit, settings: &AppSettings, width: f32) 
                 .child(label(human_bytes(bytes), 12.5, pal.muted)),
         );
     }
-    let own = human_bytes(models + partial + voice + helper);
+    let own = human_bytes(models + partial + voice + helper + update);
     let picture = col()
         .w_full()
         .padding(16.0)
@@ -914,6 +946,7 @@ fn storage(app: &App, pal: &Pal, kit: &Kit, settings: &AppSettings, width: f32) 
             }),
         ));
     }
+    kept.extend(downloaded_update(app, pal));
     if MOBILE {
         kept.push(system(pal, "storage", "Space used on this phone"));
     } else {
@@ -973,6 +1006,26 @@ fn storage(app: &App, pal: &Pal, kit: &Kit, settings: &AppSettings, width: f32) 
     ]
 }
 
+fn downloaded_update(app: &App, pal: &Pal) -> Option<El> {
+    (app.disk.update > 0 && app.update.at_rest()).then(|| {
+        line(
+            pal,
+            "Downloaded update",
+            human_bytes(app.disk.update),
+            button(pal, "clear-update", "Delete", Kind::Danger).on_press(|app: &mut App, tx: &mut Tx| {
+                let freed = app.update.clear();
+                app.state.write().refresh_device();
+                app.refresh_disk();
+                let said = match freed {
+                    Some(freed) => format!("Freed {}", human_bytes(freed)),
+                    None => "The update could not be deleted".into(),
+                };
+                app.say(said, tx);
+            }),
+        )
+    })
+}
+
 pub fn update_word(app: &App) -> String {
     match app.update.phase() {
         Phase::Available(version) => format!("{version} ready"),
@@ -1020,6 +1073,14 @@ fn updates(app: &App, pal: &Pal, kit: &Kit, settings: &AppSettings) -> Vec<El> {
                 .on_press(|app: &mut App, tx: &mut Tx| app.update_action(tx)),
         );
     }
+    let mut more = vec![
+        switch(pal, kit, "Check for updates", "", settings.check_updates, |s| {
+            s.check_updates = !s.check_updates;
+            crate::update::watch(s.check_updates);
+        }),
+        super::rows::link(pal, "What's new", "", crate::support::NEWS),
+    ];
+    more.extend(downloaded_update(app, pal));
     vec![
         group(pal, "", "", [card]),
         group(
@@ -1029,13 +1090,7 @@ fn updates(app: &App, pal: &Pal, kit: &Kit, settings: &AppSettings) -> Vec<El> {
                 "Orryn asks GitHub when it opens and twice a day.",
                 "Orryn asks GitHub when it opens.",
             ),
-            [
-                switch(pal, kit, "Check for updates", "", settings.check_updates, |s| {
-                    s.check_updates = !s.check_updates;
-                    crate::update::watch(s.check_updates);
-                }),
-                super::rows::link(pal, "What's new", "", crate::support::NEWS),
-            ],
+            more,
         ),
     ]
 }

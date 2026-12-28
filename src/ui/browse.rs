@@ -248,7 +248,7 @@ pub fn panel(app: &App, pal: &Pal, width: f32, over: bool) -> El {
             }
             app.browser.frame = Some(rect);
             #[cfg(target_os = "windows")]
-            app.browser.desk.resize([rect[2], rect[3]]);
+            app.browser.desk.resize([rect[2] * app.zoomed(), rect[3] * app.zoomed()]);
             if !MOBILE {
                 tx.live_only();
             }

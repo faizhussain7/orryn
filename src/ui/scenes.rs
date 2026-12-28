@@ -1,3 +1,6 @@
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+
 use super::settings::Page;
 use super::{App, Sheet, Tab};
 use crate::agent::{AgentStep, StepKind};
@@ -6,6 +9,7 @@ use crate::cloud::{Account, Limits, Model, Plan, Service};
 use crate::compare::{Side, Stage};
 use crate::genui::{ChartBar, ChecklistItem, MetricItem, UiBlock};
 use crate::models::{ModelStatus, RepoFacts};
+use crate::screen::show;
 
 type Scene = (&'static str, fn(&mut App));
 
@@ -55,6 +59,11 @@ pub const SCENES: &[Scene] = &[
         shelf(app);
         app.state.write().settings.dark_mode = false;
     }),
+    ("home-ahead", ahead),
+    ("home-ahead-light", |app| {
+        ahead(app);
+        app.state.write().settings.dark_mode = false;
+    }),
     ("home-largest", |app| {
         home(app);
         shelf(app);
@@ -81,6 +90,8 @@ pub const SCENES: &[Scene] = &[
         app.rewriting = rune::TextEdit::new("How is my device doing, and what should I do next week?");
     }),
     ("chat-versions", versions),
+    ("chat-lesson", lesson),
+    ("chat-app", service_page),
     ("chat-largest", |app| {
         conversation(app);
         app.state.write().settings.size = 140;
@@ -199,10 +210,35 @@ pub const SCENES: &[Scene] = &[
             ],
         );
     }),
+    ("set-mcp-own", |app| {
+        setting(app, Page::Mcp);
+        app.services.own = Some(super::settings::Own::sample(super::settings::Sort::Link));
+    }),
+    ("set-mcp-own-program", |app| {
+        services(app);
+        setting(app, Page::Mcp);
+        app.services.own = Some(super::settings::Own::sample(super::settings::Sort::Program));
+    }),
     ("set-skills", |app| {
         skills(app);
         setting(app, Page::Skills);
         app.shelf.open = Some("weekly-report".into());
+    }),
+    ("set-skills-served", |app| {
+        skills(app);
+        services(app);
+        let digest = format!("sha256:{}", "0".repeat(64));
+        let served = crate::skills::served::Served::of(&serde_json::json!({
+            "uri": "skill://meeting-notes/SKILL.md",
+            "frontmatter": { "name": "meeting-notes", "description": "Files meeting notes in the right Notion database" },
+            "resources": [
+                { "uri": "skill://meeting-notes/SKILL.md", "digest": digest, "size": 900 },
+                { "uri": "skill://meeting-notes/fields.md", "digest": digest, "size": 400 },
+            ],
+        }));
+        app.state.write().change_server("notion", |server| server.skills = served.into_iter().collect());
+        setting(app, Page::Skills);
+        app.shelf.open = Some("notion-meeting-notes".into());
     }),
     ("set-skill-write", |app| {
         setting(app, Page::Skills);
@@ -372,7 +408,7 @@ pub const SCENES: &[Scene] = &[
     ("set-alerts", |app| setting(app, Page::Alerts)),
     ("set-permissions", |app| setting(app, Page::Permissions)),
     ("set-storage", |app| {
-        app.disk = (5_900_000_000, 420_000_000);
+        app.disk = super::Disk { models: 5_900_000_000, partial: 420_000_000, update: 96_000_000 };
         app.unfolded = Some("Speed limit");
         setting(app, Page::Storage);
     }),
@@ -445,6 +481,41 @@ pub const SCENES: &[Scene] = &[
         app.state.write().settings.dark_mode = false;
     }),
     ("voice-setup", |app| app.voice.open = true),
+    ("work", |_| std::mem::forget(at_work())),
+    ("work-ask", |_| {
+        let work = at_work();
+        let ask = crate::tools::Approval {
+            id: 1,
+            title: "Press “Send” in Mail?",
+            text: "To Omar, with the invoice for March attached".into(),
+            note: None,
+            accept: "Send",
+            always: None,
+            rest: false,
+        };
+        show::ask(&work.0, &ask, |_| {});
+        std::mem::forget(work);
+    }),
+    ("work-note", |_| {
+        let work = at_work();
+        show::point("Press this to send your answer to everyone in the thread");
+        std::mem::forget(work);
+    }),
+    ("work-yours", |_| {
+        let work = at_work();
+        show::yours(true);
+        std::mem::forget(work);
+    }),
+    ("work-lost", |_| {
+        let work = at_work();
+        show::lost("There is no button called “Send” in Mail now. Looking for another way");
+        std::mem::forget(work);
+    }),
+    ("work-done", |_| {
+        let work = at_work();
+        show::finish(&work.0, show::End::told("The invoice was sent to Omar. It went out at 10:24 with the file attached.", true));
+        std::thread::sleep(std::time::Duration::from_millis(700));
+    }),
     ("panel", |app| float(app, crate::voice::Stage::Listening)),
     ("panel-think", |app| float(app, crate::voice::Stage::Thinking)),
     ("panel-answer", |app| float(app, crate::voice::Stage::Speaking)),
@@ -605,6 +676,71 @@ fn shelf(app: &mut App) {
     ];
 }
 
+fn ahead(app: &mut App) {
+    use crate::ahead::{Act, Kind, Offer};
+    home(app);
+    shelf(app);
+    let one = |kind, title: &str, why: &str, act| Offer {
+        key: title.into(),
+        kind,
+        title: title.into(),
+        why: why.into(),
+        act,
+        until: i64::MAX,
+    };
+    app.state.write().ahead.offers = vec![
+        one(Kind::Event, "Get ready for Design review", "In your calendar today at 15:00", Act::Ask("Help me get ready".into())),
+        one(
+            Kind::GoOn,
+            "Go on with “Compare two insurance offers”",
+            "2 of 5 steps are done",
+            Act::Open { chat: "3".into(), say: None },
+        ),
+        one(
+            Kind::Habit,
+            "How is the weather for my run?",
+            "You asked this on 4 days. Orryn can do it for you at 06:45",
+            Act::Routine(crate::routines::Routine::default()),
+        ),
+    ];
+}
+
+fn lesson(app: &mut App) {
+    conversation(app);
+    let step = |tool: &str, label: &str| AgentStep {
+        call: Some(crate::agent::Called { tool: tool.into(), arguments: serde_json::json!({}) }),
+        ..AgentStep::finished(StepKind::Tool, label, None, true, Some(420))
+    };
+    if let Some(reply) = app.chat.messages.last_mut() {
+        reply.steps = vec![
+            step("list_calendar", "Read your calendar"),
+            step("find_files", "Looked for last week's report"),
+            step("write_file", "Wrote week.md"),
+        ];
+    }
+}
+
+fn service_page(app: &mut App) {
+    conversation(app);
+    let input = serde_json::json!({ "month": "October" });
+    let shown = crate::mcp::view::Shown {
+        server: "sample".into(),
+        service: "Budget".into(),
+        tool: "month".into(),
+        title: "Plan a month".into(),
+        uri: "ui://budget/month".into(),
+        input,
+        ..Default::default()
+    };
+    let session = app.chat.session_id.clone();
+    if let Some(reply) = app.chat.messages.last_mut() {
+        reply.blocks = vec![UiBlock::App(Box::new(shown))];
+        let sent = serde_json::json!({ "month": "October", "groceries": 420 });
+        let desk = super::apps::Desk::sample("save_month", "Save month", sent);
+        app.pages.desks.insert(super::apps::key(&session, reply.id, 0), desk);
+    }
+}
+
 fn versions(app: &mut App) {
     conversation(app);
     app.chat.edited_sample();
@@ -705,9 +841,9 @@ fn skills(app: &mut App) {
     let one = |name: &str, about: &str, origin, source: &str| Skill {
         name: name.into(),
         about: about.into(),
-        folder: Default::default(),
         origin,
         source: source.into(),
+        ..Skill::default()
     };
     app.state.write().skills = vec![
         one("weekly-report", "When I ask for my weekly report", Origin::Own, ""),
@@ -771,6 +907,15 @@ fn talk(app: &mut App, stage: crate::voice::Stage) {
             0.5 + 0.45 * ((group * 4 + i) as f32 * 1.3).sin()
         }));
     }
+}
+
+fn at_work() -> (Arc<AtomicBool>, show::Turn) {
+    let stop = Arc::default();
+    let turn = show::begin(&stop);
+    show::say("Pressing “Send” in Mail…");
+    let place = show::Place { display: 0, area: [900.0, 520.0, 96.0, 36.0], room: [1280.0, 800.0] };
+    std::thread::sleep(show::aim(&place));
+    (stop, turn)
 }
 
 fn float(app: &mut App, stage: crate::voice::Stage) {

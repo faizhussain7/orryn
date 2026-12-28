@@ -1,7 +1,10 @@
 use std::sync::OnceLock;
 
 use jni::objects::{GlobalRef, JClass, JObject, JString, JValue};
+use jni::sys::{jfloat, jfloatArray, jint, jlong, jstring};
 use jni::{JNIEnv, JavaVM};
+
+use crate::screen::show;
 
 struct Listener {
     key: String,
@@ -50,10 +53,29 @@ type Seen = (String, Vec<u8>);
 
 static PREVIEW: parking_lot::Mutex<Option<crate::agent::Wake>> = parking_lot::Mutex::new(None);
 static SAID: parking_lot::Mutex<Vec<(String, String)>> = parking_lot::Mutex::new(Vec::new());
+static ANSWERED: parking_lot::Mutex<Vec<(u64, u8)>> = parking_lot::Mutex::new(Vec::new());
 static SEEN: parking_lot::Mutex<Vec<Seen>> = parking_lot::Mutex::new(Vec::new());
 
 pub fn watch(wake: crate::agent::Wake) {
     *PREVIEW.lock() = Some(wake);
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_mfhapps_orryn_OrrynBridge_nativePageAnswer(
+    _env: JNIEnv,
+    _class: JClass,
+    number: jlong,
+    reply: jint,
+) {
+    ANSWERED.lock().push((number as u64, reply as u8));
+    let wake = PAGE.lock().as_ref().map(|page| page.wake.clone());
+    if let Some(wake) = wake {
+        wake();
+    }
+}
+
+pub fn answered() -> Vec<(u64, u8)> {
+    std::mem::take(&mut *ANSWERED.lock())
 }
 
 pub fn said() -> Vec<(String, String)> {
@@ -120,6 +142,53 @@ pub extern "system" fn Java_com_mfhapps_orryn_OrrynBridge_nativeAttach(
     }
     let _ = &mut env;
     let _ = HOST.set((vm, class));
+    show::painted_by(|| {
+        let _ = call("screenShow", "{}");
+    });
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_mfhapps_orryn_OrrynOverlay_nativeShown(env: JNIEnv, _class: JClass) -> jstring {
+    let (shown, wake) = show::view();
+    let now = serde_json::json!({ "shown": shown, "wake": wake.map(|wake| wake.as_millis() as u64 + 1) });
+    env.new_string(now.to_string()).map_or(std::ptr::null_mut(), JString::into_raw)
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_mfhapps_orryn_OrrynOverlay_nativePicture(
+    env: JNIEnv,
+    _class: JClass,
+    home_x: jfloat,
+    home_y: jfloat,
+) -> jfloatArray {
+    show::home_at(0, [home_x, home_y]);
+    let flat = show::picture().flat();
+    env.new_float_array(flat.len() as i32)
+        .and_then(|made| env.set_float_array_region(&made, 0, &flat).map(|()| made.into_raw()))
+        .unwrap_or(std::ptr::null_mut())
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_mfhapps_orryn_OrrynOverlay_nativeDo(mut env: JNIEnv, _class: JClass, what: JString) {
+    match env.get_string(&what).map(String::from).as_deref() {
+        Ok("stop") => {
+            crate::background::stop_all();
+            show::stop();
+        }
+        Ok("on") => show::go_on(),
+        Ok("close") => show::close(),
+        _ => {}
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_mfhapps_orryn_OrrynOverlay_nativeAnswer(
+    _env: JNIEnv,
+    _class: JClass,
+    id: jlong,
+    yes: jni::sys::jboolean,
+) {
+    show::answer(id as u64, yes != 0);
 }
 
 #[unsafe(no_mangle)]

@@ -4,7 +4,7 @@ use super::chats::latest;
 use super::motion::arrive;
 use super::settings::Page;
 use super::theme::{self, Pal, button, display, icon_button, label, pill, strong};
-use super::{App, Layout, MOBILE, Sheet, TALK_KEYS, Tab, icons, voice};
+use super::{App, Layout, MOBILE, Sheet, TALK_KEYS, Tab, icons, offers, voice};
 use crate::device::human_bytes;
 use crate::state::OrrynState;
 use crate::suggest::Kind;
@@ -211,7 +211,7 @@ fn glyph(kind: Kind) -> &'static rune::Icon {
     }
 }
 
-fn offers(app: &App) -> Vec<(Kind, String)> {
+fn ideas(app: &App) -> Vec<(Kind, String)> {
     if app.chat.photos.is_empty() {
         return app.suggest.ideas(day());
     }
@@ -264,14 +264,14 @@ fn lists(app: &App, pal: &Pal, width: f32) -> El {
     let list = |key: &'static str, delay: f32| {
         col().key(key).w(side).shrink().gap(2.0).transition(arrive()).enter_delay(delay)
     };
-    let mut ideas = list("home-ideas", 0.16).child(if app.chat.photos.is_empty() {
+    let mut asks = list("home-ideas", 0.16).child(if app.chat.photos.is_empty() {
         heading(pal, "Try asking", Some(fresh(pal)))
     } else {
         heading(pal, "Ask about the photo", None)
     });
-    for (at, (kind, text)) in offers(app).into_iter().enumerate() {
+    for (at, (kind, text)) in ideas(app).into_iter().enumerate() {
         let prompt = text.clone();
-        ideas = ideas.child(
+        asks = asks.child(
             entry(pal, format!("idea-{at}"), glyph(kind), text, None)
                 .on_press(move |app: &mut App, tx: &mut Tx| app.send(prompt.clone(), tx)),
         );
@@ -284,7 +284,7 @@ fn lists(app: &App, pal: &Pal, width: f32) -> El {
         );
     }
     let all = if beside { row().items_start() } else { col() };
-    all.w(width).gap(if beside { 20.0 } else { 14.0 }).child(ideas).children((beside).then_some(recent))
+    all.w(width).gap(if beside { 20.0 } else { 14.0 }).child(asks).children((beside).then_some(recent))
 }
 
 fn cards(app: &App, pal: &Pal) -> El {
@@ -322,13 +322,16 @@ fn cards(app: &App, pal: &Pal) -> El {
         .scroll_x()
         .transition(arrive())
         .enter_delay(0.16);
+    if app.chat.photos.is_empty() {
+        line = line.children(offers::cards(app, pal));
+    }
     for (id, title, when) in latest(app, 1).into_iter().filter(|_| app.chat.photos.is_empty()) {
         line = line.child(
             one("again".into(), &icons::HISTORY, title, Some(format!("Pick up, {when}")), pal.accent)
                 .on_press(move |app: &mut App, tx: &mut Tx| app.open_session(&id, tx)),
         );
     }
-    for (at, (kind, text)) in offers(app).into_iter().enumerate() {
+    for (at, (kind, text)) in ideas(app).into_iter().enumerate() {
         let prompt = text.clone();
         line = line.child(
             one(format!("idea-{at}"), glyph(kind), text, None, pal.secondary)
@@ -448,6 +451,9 @@ pub fn desk(app: &App, pal: &Pal, width: f32, composer: El) -> El {
         );
     }
     if ready {
+        if app.chat.photos.is_empty() {
+            page = page.children(offers::list(app, pal, column));
+        }
         page = page.child(lists(app, pal, column));
     } else if setup.is_none() {
         page = page.child(row().w_full().child(browse(pal)));

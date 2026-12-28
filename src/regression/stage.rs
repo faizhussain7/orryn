@@ -164,7 +164,11 @@ pub fn reply(method: &str, args: &Value) -> Option<Result<Value, String>> {
     let text = |key: &str| args[key].as_str().unwrap_or_default();
     Some(Ok(match method {
         "checkPermission" | "requestPermission" if text("key") == "control" => json!(true),
-        "screenWatch" | "screenMark" => json!(true),
+        "screenWatch" => json!(true),
+        "screenAim" => {
+            let share = |at: usize| args["place"][at].as_f64().unwrap_or_default() / 1000.0;
+            json!({ "display": 1, "area": [share(0) * 1440.0, share(1) * 900.0, share(2) * 1440.0, share(3) * 900.0], "room": [1440, 900] })
+        }
         "screenBusy" => json!(false),
         "screenFind" => {
             let wanted = text("app").to_lowercase();
@@ -182,6 +186,10 @@ pub fn reply(method: &str, args: &Value) -> Option<Result<Value, String>> {
             screen(desk)
         }
         "screenLook" => screen(desk),
+        "screenPeek" => {
+            let there = APPS.iter().position(|(id, _)| *id == text("id")).unwrap_or(0);
+            screen(&Desk { front: there, ..Desk::default() })
+        }
         "screenType" => {
             write(desk, args["item"].as_u64().unwrap_or(0) as usize, text("text"));
             screen(desk)
@@ -202,8 +210,13 @@ pub fn reply(method: &str, args: &Value) -> Option<Result<Value, String>> {
             screen(desk)
         }
         "screenAct" => {
-            if args["act"]["op"] == "write" {
-                write(desk, 2, args["act"]["text"].as_str().unwrap_or_default());
+            let act = &args["act"];
+            if act["op"] == "write" {
+                write(desk, 2, act["text"].as_str().unwrap_or_default());
+            }
+            if let Some(into) = act["into"]["id"].as_str() {
+                desk.log.push(format!("{} dragged to {}, {}", APPS[desk.front].1, act["to_x"], act["to_y"]));
+                front(desk, into);
             }
             screen(desk)
         }
