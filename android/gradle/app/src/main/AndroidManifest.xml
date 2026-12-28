@@ -132,6 +132,11 @@
             android:foregroundServiceType="microphone" />
 
         <service
+            android:name=".OrrynNotesService"
+            android:exported="false"
+            android:foregroundServiceType="microphone" />
+
+        <service
             android:name=".OrrynTile"
             android:exported="true"
             android:icon="@drawable/ic_stat_orryn"

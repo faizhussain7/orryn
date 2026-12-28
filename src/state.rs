@@ -16,6 +16,7 @@ use crate::link::Device;
 use crate::link::things::{Grave, Key, Kind, Tie};
 use crate::mcp::Server;
 use crate::paths;
+use crate::notes::Meeting;
 use crate::projects::Project;
 use crate::screen::{learned::Task, steps::Step};
 use crate::skills::{Origin, Skill, served};
@@ -339,6 +340,7 @@ pub struct OrrynState {
     pub clouds: Vec<Account>,
     pub devices: Vec<Device>,
     pub projects: Vec<Project>,
+    pub left: Option<Meeting>,
     pub ties: Vec<Tie>,
     pub graves: Vec<Grave>,
     pub brought: Vec<String>,
@@ -410,6 +412,7 @@ impl OrrynState {
         let clouds = storage::load_vault::<Account>(&dir, storage::CLOUDS_ENC, storage::CLOUDS_PLAIN, &key);
         let devices = storage::load_vault::<Device>(&dir, storage::DEVICES_ENC, storage::DEVICES_PLAIN, &key);
         let projects = storage::load_vault::<Project>(&dir, storage::PROJECTS_ENC, storage::PROJECTS_PLAIN, &key);
+        let taking = storage::load_vault::<Meeting>(&dir, storage::TAKING_ENC, storage::TAKING_PLAIN, &key);
         let ties = storage::load_vault::<Tie>(&dir, storage::TIES_ENC, storage::TIES_PLAIN, &key);
         let graves = storage::load_vault::<Grave>(&dir, storage::GRAVES_ENC, storage::GRAVES_PLAIN, &key);
 
@@ -425,6 +428,7 @@ impl OrrynState {
             devices: devices.items,
             projects_locked: projects.locked,
             projects: projects.items,
+            left: taking.items.into_iter().next(),
             ties: ties.items,
             graves: graves.items,
             brought: Vec::new(),
@@ -469,6 +473,7 @@ impl OrrynState {
             clouds: Vec::new(),
             devices: Vec::new(),
             projects: Vec::new(),
+            left: None,
             ties: Vec::new(),
             graves: Vec::new(),
             brought: Vec::new(),
@@ -1050,6 +1055,13 @@ impl OrrynState {
             self.write_projects();
         }
         added
+    }
+
+    pub fn keep_meeting(&mut self, meeting: Option<Meeting>) {
+        if !self.ephemeral {
+            let result = write_vault(false, storage::TAKING_ENC, meeting.as_slice());
+            self.note_save(&result);
+        }
     }
 
     fn write_projects(&mut self) {

@@ -29,6 +29,7 @@ pub mod meaning;
 pub mod meter;
 pub mod models;
 pub mod net;
+pub mod notes;
 pub mod notify;
 pub mod page;
 pub mod pagedata;

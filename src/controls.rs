@@ -16,6 +16,7 @@ pub enum Setting {
     Alarm,
     Window,
     Music,
+    Notes,
     Page,
 }
 
@@ -56,6 +57,7 @@ const EVERYWHERE: &[Setting] = &[
     Setting::BatterySaver,
     Setting::LockScreen,
     Setting::Music,
+    Setting::Notes,
 ];
 
 const ONLY_HERE: &[Setting] = if cfg!(target_os = "android") {
@@ -102,6 +104,7 @@ impl Setting {
             Self::Alarm => "alarm",
             Self::Window => "window",
             Self::Music => "music",
+            Self::Notes => "meeting_notes",
             Self::Page => "page",
         }
     }
@@ -118,6 +121,7 @@ impl Setting {
             Self::Flashlight => &["torch"],
             Self::DoNotDisturb => &["dnd", "focus"],
             Self::Music => &["media", "player", "song"],
+            Self::Notes => &["notes", "take_notes", "meeting", "record_meeting"],
             Self::Page => &["settings_page"],
             _ => &[],
         }
@@ -141,6 +145,7 @@ impl Setting {
             Self::Alarm => "Alarm",
             Self::Window => "Window",
             Self::Music => "Music",
+            Self::Notes => "Meeting notes",
             Self::Page => "Settings page",
         }
     }
@@ -148,6 +153,7 @@ impl Setting {
     fn kind(self) -> Kind {
         match self {
             Self::Theme => Kind::Switch("dark", "light"),
+            Self::Notes => Kind::Switch("start", "stop"),
             Self::Wifi
             | Self::Bluetooth
             | Self::BatterySaver
@@ -237,6 +243,8 @@ impl Setting {
             (Self::Page, page) => format!("Opening the {page} settings…"),
             (Self::Window, _) => "Moving the window…".into(),
             (Self::Music, _) => "Telling the music player…".into(),
+            (Self::Notes, "stop") => "Stopping the notes…".into(),
+            (Self::Notes, _) => "Starting the notes…".into(),
             (Self::Alarm, time) => format!("Setting an alarm for {time}…"),
             (_, "toggle") => format!("Switching {}…", self.label()),
             _ => format!("Setting {} to {value}…", self.label()),
@@ -249,6 +257,12 @@ impl Setting {
                 Outcome::Done { was: None, now: value.into() }
             } else {
                 Outcome::Failed(format!("There is no {value} settings page here."))
+            };
+        }
+        if self == Self::Notes {
+            return match crate::notes::order(value) {
+                Ok(now) => Outcome::Done { was: None, now },
+                Err(why) => Outcome::Failed(why),
             };
         }
         let was = system::state(self.name());
@@ -304,6 +318,14 @@ impl Setting {
             (Self::Music, "pause") => ("Music paused".into(), "The music is paused.".into()),
             (Self::Music, "next") => ("Next song".into(), "The player went to the next song.".into()),
             (Self::Music, _) => ("Previous song".into(), "The player went back a song.".into()),
+            (Self::Notes, "stop") => (
+                "Notes stopped".into(),
+                format!("The notes stopped. The written notes open as a chat in the project {}.", crate::notes::PLACE),
+            ),
+            (Self::Notes, _) => (
+                "Taking notes".into(),
+                "The notes have started. Orryn writes down what the microphone hears until the user says to stop or taps Stop.".into(),
+            ),
             _ if self.kind() == Kind::Act => (self.label().into(), "Done.".into()),
             _ => return None,
         };
@@ -389,7 +411,7 @@ pub fn schema() -> serde_json::Value {
         "value": {
             "type": "string",
             "description": format!(
-                "theme: light, dark; volume, brightness: 0 to 100, up, down; music: play, pause, next, previous; {own}; page: such as display; others: on, off, toggle"
+                "theme: light, dark; volume, brightness: 0 to 100, up, down; music: play, pause, next, previous; meeting_notes: start, stop; {own}; page: such as display; others: on, off, toggle"
             ),
         },
     })
@@ -419,6 +441,9 @@ mod tests {
             (Setting::Music, "Resume", Some("play")),
             (Setting::Music, "back", Some("previous")),
             (Setting::Music, "louder", None),
+            (Setting::Notes, "On", Some("start")),
+            (Setting::Notes, "Stop", Some("stop")),
+            (Setting::Notes, "tomorrow", None),
             (Setting::Alarm, "7", Some("07:00")),
             (Setting::Alarm, "7:30 PM", Some("19:30")),
             (Setting::Alarm, "6.45", Some("06:45")),

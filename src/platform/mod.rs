@@ -110,6 +110,18 @@ pub mod permissions {
     }
 }
 
+pub mod microphone {
+    #[cfg(target_os = "android")]
+    pub fn keep(on: bool) -> bool {
+        super::call("notesKeep", serde_json::json!({ "on": on })).unwrap_or(false)
+    }
+
+    #[cfg(not(target_os = "android"))]
+    pub fn keep(_: bool) -> bool {
+        true
+    }
+}
+
 #[cfg(target_os = "android")]
 pub mod replies {
     use super::*;

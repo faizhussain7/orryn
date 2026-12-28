@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
-pub const MOST_FILES: usize = 40;
+pub const MOST_FILES: usize = 200;
 pub const LONGEST: usize = 6_000;
 const MOST_TEXT: usize = 8_000_000;
 
@@ -25,14 +25,23 @@ pub struct File {
     pub id: String,
     pub name: String,
     pub text: Arc<str>,
+    #[serde(default, skip_serializing_if = "plain_file")]
+    pub minutes: u32,
+}
+
+fn plain_file(minutes: &u32) -> bool {
+    *minutes == 0
 }
 
 impl File {
     pub fn new(name: &str, text: &str) -> Self {
-        Self { id: uuid::Uuid::new_v4().to_string(), name: name.trim().to_string(), text: text.into() }
+        Self { id: uuid::Uuid::new_v4().to_string(), name: name.trim().to_string(), text: text.into(), minutes: 0 }
     }
 
     pub fn pages(&self) -> String {
+        if self.minutes > 0 {
+            return format!("Meeting, {} min", self.minutes);
+        }
         let words = self.text.split_whitespace().count();
         match words {
             0..1_000 => format!("{words} words"),
@@ -79,6 +88,11 @@ impl Project {
                 let _ = self.add(file);
             }
         }
+    }
+
+    pub fn meeting(&self, asked: &str) -> Option<Paper> {
+        let file = self.files.iter().find(|file| file.minutes > 0 && crate::notes::ask(&file.name) == asked.trim())?;
+        Some((file.name.clone(), file.text.clone()))
     }
 
     pub fn papers(&self) -> Vec<Paper> {

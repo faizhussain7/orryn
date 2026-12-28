@@ -41,11 +41,12 @@ type Shortcut = (&'static str, &'static str, &'static rune::Icon, Act);
 
 const TALK: Shortcut = ("home-talk", "Talk", &icons::MIC, |app, tx| app.voice_talk(tx));
 
-const SHORTCUTS: [Shortcut; 4] = [
+const SHORTCUTS: [Shortcut; 5] = [
     ("home-translate", "Translate", &icons::TRANSLATE, |app, tx| {
         app.sheet = Some(Sheet::Translate);
         app.tap(tx);
     }),
+    ("home-notes", "Notes", &icons::NOTES, |app, tx| app.open_notes(tx)),
     ("home-day", "My day", &icons::SUN, |app, tx| app.send(DAY.to_string(), tx)),
     ("home-routines", "Routines", &icons::ROUTINE, |app, tx| app.open_setting(Page::Routines, tx)),
     ("home-activity", "Activity", &icons::ACTIVITY, |app, tx| app.open_setting(Page::Activity, tx)),

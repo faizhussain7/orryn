@@ -8,6 +8,7 @@ mod listen;
 mod mac;
 mod models;
 mod net;
+pub mod notes;
 #[cfg(not(any(test, target_os = "android", target_os = "macos", target_os = "windows")))]
 mod none;
 mod orders;
@@ -35,9 +36,10 @@ use parking_lot::Mutex;
 use android::Sound;
 pub use audio::Levels;
 pub use ears::{Heard, in_pack};
-use ears::Home;
-use listen::{Input, Listener};
-pub use listen::Mode;
+pub use ears::Home;
+use listen::Listener;
+pub use listen::{Hears, Input, Mode, hearing};
+pub type Hearing = fn() -> Option<Box<dyn Hears>>;
 #[cfg(all(target_os = "macos", not(test)))]
 use mac::Sound;
 pub use crate::models::parts::{Files, Setup};
@@ -53,7 +55,7 @@ use none::Sound;
 #[cfg(all(target_os = "windows", not(test)))]
 use windows::Sound;
 #[cfg(test)]
-use room::Sound;
+pub use room::Sound;
 
 use crate::agent::Wake;
 
@@ -132,7 +134,7 @@ pub struct Voice {
     failed: Option<Instant>,
     pub tries: u32,
     home: Arc<Mutex<Home>>,
-    hearing: fn() -> Option<Box<dyn listen::Hears>>,
+    hearing: Hearing,
     token: u64,
 }
 
@@ -272,7 +274,7 @@ impl Voice {
     }
 
     pub fn free(&self) -> bool {
-        owned(0) || owned(self.token)
+        !crate::notes::on() && (owned(0) || owned(self.token))
     }
 
     pub fn let_go(&mut self) {
@@ -294,8 +296,13 @@ impl Voice {
     }
 
     pub fn listen(&mut self, mode: Mode, wake: &Wake) {
+        let asked = matches!(mode, Mode::Hold | Mode::Talk);
+        let mode = if crate::notes::on() { Mode::Off } else { mode };
         self.mode = mode;
         self.speaking_now = false;
+        if asked && mode == Mode::Off {
+            self.problem = Some(crate::notes::BUSY.into());
+        }
         if mode == Mode::Off && self.lines.is_none() {
             return;
         }

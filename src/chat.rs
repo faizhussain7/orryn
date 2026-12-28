@@ -466,6 +466,13 @@ impl Chat {
         chat.send(prompt, state, wake)
     }
 
+    pub fn about(prompt: &str, project: &str, state: &SharedState, wake: Wake) -> Option<String> {
+        let mut chat = Self::default();
+        chat.clear();
+        chat.project = Some(project.to_string());
+        chat.send(prompt, state, wake).then_some(chat.session_id)
+    }
+
     pub fn lent(job: &str, state: &SharedState, wake: Wake) -> Option<Turn> {
         let mut chat = Self { lent: true, ..Self::default() };
         chat.clear();
@@ -729,17 +736,19 @@ impl Chat {
             let place = self.place(&state).filter(|_| !self.guest);
             place.and_then(|place| state.project(&place).cloned()).filter(|project| !project.plain())
         };
+        let meeting = project.as_ref().and_then(|project| project.meeting(&prompt));
+        let free = meeting.is_none();
         Request {
             prompt,
             history,
             memory_context,
             memory_count,
             slash_tool,
-            web: search_query,
+            web: search_query.filter(|_| free),
             links,
-            device_tools: device_tools && !page,
-            web_tools: web_on && !page,
-            page,
+            device_tools: device_tools && !page && free,
+            web_tools: web_on && !page && free,
+            page: page && free,
             base,
             ran,
             image,
@@ -751,10 +760,11 @@ impl Chat {
             partial: String::new(),
             steps: Vec::new(),
             spoken: None,
-            added: !self.guest && !page && !ran,
+            added: !self.guest && !page && !ran && free,
             lent: self.lent,
-            skill,
+            skill: skill.filter(|_| free),
             project,
+            meeting,
         }
     }
 

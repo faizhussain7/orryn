@@ -119,6 +119,19 @@ pub const SCENES: &[Scene] = &[
         let length = std::time::Duration::from_secs(600);
         app.timers.start("voice-1", "Tea", length, crate::timers::now());
     }),
+    ("notes-start", |app| {
+        home(app);
+        app.sheet = Some(Sheet::Notes);
+    }),
+    ("notes", |app| {
+        home(app);
+        app.sample_notes(crate::notes::Stage::Listening);
+        app.sheet = Some(Sheet::Notes);
+    }),
+    ("notes-strip", |app| {
+        conversation(app);
+        app.sample_notes(crate::notes::Stage::Listening);
+    }),
     ("translate", |app| {
         home(app);
         app.sheet = Some(Sheet::Translate);

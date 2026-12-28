@@ -60,6 +60,10 @@ impl Drop for Sound {
 }
 
 impl Sound {
+    pub fn still() -> Self {
+        Self { kind: Kind::Microphone, over: Arc::default() }
+    }
+
     pub fn kind(&self) -> Kind {
         self.kind
     }

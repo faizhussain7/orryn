@@ -309,7 +309,7 @@ pub(super) fn words(text: &str, size: f32, color: rune::Color, width: f32) -> El
     line
 }
 
-fn setup(app: &App, pal: &Pal, state: &Setup, width: f32) -> El {
+pub(super) fn setup(app: &App, pal: &Pal, state: &Setup, width: f32) -> El {
     let body = col().key("voice-setup").w(width).items_center().gap(16.0).transition(arrive());
     let size = human_bytes(app.voice.needs());
     match state {

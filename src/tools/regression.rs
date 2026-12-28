@@ -245,6 +245,8 @@ fn a_setting_is_changed_by_its_own_tool() {
         (r#"{"setting":"page","value":"display"}"#, Setting::Page, "display"),
         (r#"{"setting":"music","value":"pause"}"#, Setting::Music, "pause"),
         (r#"{"setting":"media","value":"skip"}"#, Setting::Music, "next"),
+        (r#"{"setting":"take notes","value":"start"}"#, Setting::Notes, "start"),
+        (r#"{"setting":"meeting_notes","value":"off"}"#, Setting::Notes, "stop"),
     ] {
         let text = format!("<tool_call>{{\"name\":\"change_setting\",\"arguments\":{written}}}</tool_call>");
         match &super::extract_llm_tool_calls(&text)[0].1 {

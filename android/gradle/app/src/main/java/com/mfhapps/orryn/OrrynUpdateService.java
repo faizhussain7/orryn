@@ -14,7 +14,7 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 public final class OrrynUpdateService extends Service {
-    private static final int ID = 0x0514;
+    private static final int ID = 0x0517;
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
 
     private static boolean wanted;

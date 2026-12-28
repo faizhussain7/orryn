@@ -300,6 +300,11 @@ pub extern "system" fn Java_com_mfhapps_orryn_OrrynReplyService_nativeAnswer(
 }
 
 #[unsafe(no_mangle)]
+pub extern "system" fn Java_com_mfhapps_orryn_OrrynNotesService_nativeStop(_env: JNIEnv, _class: JClass) {
+    crate::notes::stop();
+}
+
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_com_mfhapps_orryn_OrrynUpdates_nativeWanted(
     _env: JNIEnv,
     _class: JClass,

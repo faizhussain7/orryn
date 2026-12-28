@@ -216,6 +216,7 @@ public final class OrrynBridge {
             case "assistChoose": return OrrynAssist.choose();
             case "assistTile": return OrrynAssist.tile(app);
             case "assistListen": return OrrynAssist.listen(app, args.getBoolean("on"));
+            case "notesKeep": return OrrynNotesService.keep(app, args.getBoolean("on"));
             case "dictated":
                 return OrrynDictation.heard(args.getLong("id"), args.getString("kind"), args.getString("text"));
             case "insert": return OrrynControlService.insert(args.getString("text"));

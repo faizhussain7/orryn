@@ -76,6 +76,7 @@ icon!(
     "o-keyboard",
     r#"<rect x="3" y="6" width="18" height="12" rx="2.500"/><path d="M7 10h.01M10.300 10h.01M13.700 10h.01M17 10h.01M8.500 14h7"/>"#
 );
+icon!(NOTES, "o-notes", r#"<path d="M4 6h12M4 11h8M4 16h5M20 10l-7.500 7.500-3 .700.700-3L17.700 7.700z"/>"#);
 icon!(PLUS, "o-plus", r#"<path d="M12 5v14M5 12h14"/>"#);
 icon!(
     HISTORY,

@@ -12,6 +12,7 @@ mod logo;
 mod memory;
 mod models;
 mod motion;
+mod notes;
 mod offers;
 mod pages;
 mod palette;
@@ -140,6 +141,7 @@ pub enum Sheet {
     Filters,
     Pages,
     Translate,
+    Notes,
     Chat(String),
     Project(String),
     Model(Box<ModelInfo>),
@@ -195,6 +197,7 @@ pub struct App {
     awaited: Mutex<Vec<Image>>,
     settled: bool,
     writing: bool,
+    pub notes: notes::Notes,
     pub suggest: Suggestions,
     pub ahead: Lookout,
     pub follow: FollowUps,
@@ -287,6 +290,7 @@ impl App {
             awaited: Mutex::default(),
             writing: false,
             settled: false,
+            notes: notes::Notes::default(),
             suggest: Suggestions::default(),
             ahead: Lookout::default(),
             follow: FollowUps::default(),
@@ -1022,6 +1026,7 @@ impl App {
             }
             crate::update::ready(self.wake());
             self.learn_chats();
+            self.recover_notes(tx);
             self.graphics_gave_up(tx);
         }
         if !self.frozen && crate::update::wanted() {
@@ -1053,6 +1058,7 @@ impl App {
         changed |= self.math.changed();
         changed |= self.pictures_arrived();
         changed |= self.drive_voice(tx);
+        changed |= !self.frozen && self.follow_notes(tx);
         if streaming && !self.chat.pending() {
             tx.haptic(Haptic::Notify(rune::HapticOutcome::Success));
             self.suggest_follow_ups();
@@ -1346,7 +1352,8 @@ fn view(app: &App, cx: &mut Cx<App>) -> El {
     let typing = rail && keyboard > 0.0;
     let warning = app.state.read().storage_warning.clone();
     let over = browser == browse::Place::Over;
-    let glass = !wide && !typing && warning.is_none() && !over;
+    let noting = notes::strip(app, &pal).filter(|_| !typing);
+    let glass = !wide && !typing && warning.is_none() && noting.is_none() && !over;
     let layout = Layout {
         wide,
         width: width - left - right,
@@ -1378,6 +1385,7 @@ fn view(app: &App, cx: &mut Cx<App>) -> El {
             main = main.child(top_bar(app, &pal));
         }
     }
+    main = main.children(noting);
     if let Some(warning) = warning {
         main = main.child(
             col()
@@ -2011,6 +2019,7 @@ fn sheets(
         }
         Sheet::Pages => ("pages", "Saved pages".into(), pages::library(app, pal)),
         Sheet::Translate => ("translate", "Live translation".into(), home::translate(app, pal)),
+        Sheet::Notes => ("notes", notes::title(app), notes::view(app, pal, width - 32.0)),
         Sheet::Switcher => (
             "switcher",
             "Choose a model".into(),

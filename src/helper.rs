@@ -324,6 +324,9 @@ fn write(id: u64, only: Vec<String>, orders: &Receiver<Dictation>, again: Sender
     if voice.files.now() != Setup::Ready {
         return assist::dictated(id, "missing", "");
     }
+    if crate::notes::on() {
+        return assist::dictated(id, "busy", "");
+    }
     voice.choose(&only, false);
     voice.listen(Mode::Talk, &wake);
     assist::dictated(id, "ready", "");

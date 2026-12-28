@@ -66,7 +66,7 @@ pub(super) const TOOLS: &[ToolSpec] = &[
     tool(
         "use_app",
         None,
-        "Open any app of the user, such as Chrome, Terminal or WhatsApp. Give a task to also do it there, then go on with control",
+        "Open any app, such as Chrome, Terminal or WhatsApp. Give a task to also do it there, then go on with control",
     ),
     tool(
         "screenshot",
@@ -83,7 +83,7 @@ pub(super) const TOOLS: &[ToolSpec] = &[
     tool(
         "plan",
         None,
-        "Show your progress as a checklist, for work of three or more steps",
+        "Show progress as a checklist, for three or more steps",
     ),
     tool(
         "ask_helper",
@@ -429,10 +429,10 @@ pub(super) fn tool_parameters_schema(name: &str) -> Value {
                 "title": { "type": "string" },
                 "body": { "type": "string" },
                 "timer_seconds": { "type": "integer" },
-                "image": text("A picture's path, or a few words for one"),
+                "image": text("A picture's path or a few words"),
                 "lines": { "type": "array", "items": { "type": "string" }, "description": "Up to 7 list lines" },
                 "buttons": { "type": "array", "items": { "type": "string" }, "description": "Up to 3, as Label: https, tel, sms, mailto or geo link" },
-                "extras": text("One key: value per line: subtitle, icon, color (#E5A446), progress (0 to 100), urgent, silent, pinned, tag (reuse it to change that one)"),
+                "extras": text("One key: value per line: subtitle, icon, color, progress (0 to 100), urgent, silent, pinned, tag (same one replaces it)"),
             }),
             vec!["title", "body"],
         ),

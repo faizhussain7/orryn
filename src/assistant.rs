@@ -887,9 +887,13 @@ impl Desk<'_> {
         {
             self.out.push(Effect::After(left));
         }
+        let noting = crate::notes::on();
+        if noting && self.voice.listening() {
+            self.voice.listen(Mode::Off, &self.wake);
+        }
         let idle = !self.voice.active() && !self.voice.muted;
         let aside = ASIDE.load(Ordering::Acquire);
-        let wanted = if self.voice.apart { aside } else { wanted && !aside };
+        let wanted = !noting && if self.voice.apart { aside } else { wanted && !aside };
         if idle && aside && !self.voice.apart {
             self.voice.let_go();
         }

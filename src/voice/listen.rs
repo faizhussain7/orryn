@@ -365,7 +365,7 @@ pub struct Listener {
     pub mouth: Mouth,
     pub levels: Levels,
     pub home: Arc<Mutex<Home>>,
-    pub hearing: fn() -> Option<Box<dyn Hears>>,
+    pub hearing: super::Hearing,
     pub apart: bool,
     pub token: u64,
 }

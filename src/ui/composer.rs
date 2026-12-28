@@ -438,6 +438,10 @@ fn tray(app: &App, pal: &Pal, kit: &Kit, width: f32, room: f32) -> El {
             }),
         tile(pal, "extra-web", &icons::WEB, "Web search", word(settings.web_search), Some(settings.web_search))
             .on_press(|app: &mut App, tx: &mut Tx| app.toggle_web(tx)),
+        tile(pal, "extra-notes", &icons::NOTES, "Meeting notes", "Orryn writes along", None).on_press(|app: &mut App, tx: &mut Tx| {
+            app.extras.open = false;
+            app.open_notes(tx);
+        }),
     ];
     if settings.use_tools {
         let services = match app.state.read().servers.iter().filter(|server| server.on).count() {
