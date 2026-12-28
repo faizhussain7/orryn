@@ -6,7 +6,8 @@ use serde_json::{Value, json};
 use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, POINT, RECT};
 use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC,
-    DeleteObject, GetDC, GetDIBits, ReleaseDC, SRCCOPY, SelectObject,
+    DeleteObject, GetDC, GetDIBits, GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint, ReleaseDC,
+    SRCCOPY, SelectObject,
 };
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoIncrementMTAUsage};
 use windows::Win32::System::SystemInformation::GetTickCount;
@@ -28,6 +29,7 @@ use windows::Win32::UI::Accessibility::{
     UIA_SplitButtonControlTypeId, UIA_TabItemControlTypeId, UIA_TextControlTypeId,
     UIA_TogglePatternId, UIA_TreeItemControlTypeId, UIA_ValuePatternId,
 };
+use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, GetLastInputInfo, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS, KEYBDINPUT,
     KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, LASTINPUTINFO, MOUSE_EVENT_FLAGS, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN,
@@ -43,7 +45,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{BOOL, BSTR, PWSTR, w};
 
-use super::desktop::{marked, moved, settled};
+use super::desktop::{arrived, marked, moved, settled, until};
 use super::windows::powershell;
 
 const OPENING: Duration = Duration::from_secs(12);
@@ -52,6 +54,8 @@ const MOST: usize = 90;
 const LABEL: usize = 140;
 const NOTCH: i32 = 120;
 const HOLD: Duration = Duration::from_millis(250);
+const ARRIVING: Duration = Duration::from_millis(600);
+const LIFT: i32 = 14;
 
 struct Seen {
     element: IUIAutomationElement,
@@ -198,8 +202,42 @@ fn raise(window: HWND) -> bool {
         }
         let _ = SetForegroundWindow(window);
     }
-    std::thread::sleep(Duration::from_millis(300));
-    unsafe { GetForegroundWindow() == window }
+    until(ARRIVING, || unsafe { GetForegroundWindow() == window })
+}
+
+fn window_of(name: &str, except: HWND) -> Option<HWND> {
+    windows_open().into_iter().find(|window| *window != except && matches(*window, name))
+}
+
+pub fn peek(id: &str, name: &str, _back: &str) -> Result<Value, String> {
+    let here = unsafe { GetForegroundWindow() };
+    let there = match window_of(name, here) {
+        Some(there) => there,
+        None => {
+            open(id, name, "")?;
+            let there = unsafe { GetForegroundWindow() };
+            if !raise(here) {
+                return Err("The first app did not come back to the front".into());
+            }
+            there
+        }
+    };
+    let whole = frame(there)?;
+    let items: Vec<Value> = gathered(there)?.iter().map(|item| told(item, Some(whole))).collect();
+    let (id, name) = identity(there);
+    Ok(json!({ "id": id, "name": name, "items": items }))
+}
+
+fn told(item: &Found, whole: Option<RECT>) -> Value {
+    json!({
+        "kind": item.kind,
+        "label": item.label,
+        "value": item.value,
+        "tap": item.kind != "text",
+        "edit": item.kind == "field",
+        "tag": item.tag,
+        "place": whole.map(|whole| share(&whole, &item.place)),
+    })
 }
 
 pub fn open(id: &str, name: &str, link: &str) -> Result<Value, String> {
@@ -239,8 +277,7 @@ pub fn open(id: &str, name: &str, link: &str) -> Result<Value, String> {
         write(link);
         key(VK_RETURN);
     }
-    read(true)?;
-    after()
+    arrived(read)
 }
 
 fn ensure(id: &str) -> Result<HWND, String> {
@@ -428,20 +465,7 @@ fn read(patient: bool) -> Result<Value, String> {
         std::thread::sleep(Duration::from_millis(300));
     };
     let whole = frame(window).ok();
-    let items: Vec<Value> = found
-        .iter()
-        .map(|item| {
-            json!({
-                "kind": item.kind,
-                "label": item.label,
-                "value": item.value,
-                "tap": item.kind != "text",
-                "edit": item.kind == "field",
-                "tag": item.tag,
-                "place": whole.map(|whole| share(&whole, &item.place)),
-            })
-        })
-        .collect();
+    let items: Vec<Value> = found.iter().map(|item| told(item, whole)).collect();
     SEEN.lock().0 = found
         .into_iter()
         .map(|item| Seen {
@@ -690,22 +714,63 @@ fn wheel(place: POINT, across: i32, down: i32) {
     }
 }
 
-fn drag(from: POINT, to: POINT) {
-    const PARTS: i32 = 24;
-    point(from);
+fn grab(at: POINT) {
+    point(at);
     send(&[button(MOUSEEVENTF_LEFTDOWN, 0)]);
     std::thread::sleep(HOLD);
-    for part in 1..=PARTS {
-        point(POINT { x: from.x + (to.x - from.x) * part / PARTS, y: from.y + (to.y - from.y) * part / PARTS });
+}
+
+fn glide(from: POINT, to: POINT, parts: i32) {
+    for part in 1..=parts {
+        point(POINT { x: from.x + (to.x - from.x) * part / parts, y: from.y + (to.y - from.y) * part / parts });
     }
     std::thread::sleep(HOLD);
+}
+
+fn drag(from: POINT, to: POINT) {
+    grab(from);
+    glide(from, to, 24);
     send(&[button(MOUSEEVENTF_LEFTUP, 0)]);
 }
 
-pub fn real(id: &str, [x, y, wide, high]: [f64; 4]) -> Result<(f64, f64, f64, f64), String> {
+fn carry(from: POINT, here: HWND, name: &str, x: f64, y: f64) -> Result<(), String> {
+    let there = window_of(name, here).ok_or_else(|| format!("{name} has no open window"))?;
+    let lifted = POINT { x: from.x + LIFT, y: from.y + LIFT };
+    grab(from);
+    glide(from, lifted, 6);
+    let place = if raise(there) {
+        frame(there).and_then(|whole| belongs(there, at(&whole, x, y)))
+    } else {
+        Err(format!("{name} did not come to the front"))
+    };
+    if let Ok(to) = place {
+        glide(lifted, to, 30);
+    } else {
+        key(VK_ESCAPE);
+    }
+    send(&[button(MOUSEEVENTF_LEFTUP, 0)]);
+    place.map(|_| ())
+}
+
+pub fn aim(id: &str, [x, y, wide, high]: [f64; 4]) -> Result<Value, String> {
     let whole = frame(ensure(id)?)?;
     let (from, to) = (at(&whole, x, y), at(&whole, x + wide, y + high));
-    Ok((from.x.into(), from.y.into(), (to.x - from.x).into(), (to.y - from.y).into()))
+    let middle = POINT { x: (from.x + to.x) / 2, y: (from.y + to.y) / 2 };
+    let display = unsafe { MonitorFromPoint(middle, MONITOR_DEFAULTTONEAREST) };
+    let mut about = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+    if !unsafe { GetMonitorInfoW(display, &mut about) }.as_bool() {
+        return Err("That screen could not be found".into());
+    }
+    let (mut dots, mut down) = (96, 96);
+    let _ = unsafe { GetDpiForMonitor(display, MDT_EFFECTIVE_DPI, &mut dots, &mut down) };
+    let scale = f64::from(dots.max(1)) / 96.0;
+    let room = about.rcMonitor;
+    let points = |pixels: i32| f64::from(pixels) / scale;
+    Ok(json!({
+        "display": display.0 as i64,
+        "area": [points(from.x - room.left), points(from.y - room.top), points(to.x - from.x), points(to.y - from.y)],
+        "room": [points(room.right - room.left), points(room.bottom - room.top)],
+    }))
 }
 
 pub fn picture(id: &str, path: &str) -> Result<(), String> {
@@ -796,7 +861,13 @@ pub fn act(id: &str, act: &Value) -> Result<Value, String> {
             let (across, down) = toward(word("way"));
             wheel(spot("x", "y")?, -across, -down);
         }
-        "drag" => drag(spot("x", "y")?, spot("to_x", "to_y")?),
+        "drag" => match act["into"]["name"].as_str() {
+            Some(into) => {
+                let share = |key: &str| act[key].as_f64().unwrap_or(500.0);
+                carry(spot("x", "y")?, window, into, share("to_x"), share("to_y"))?;
+            }
+            None => drag(spot("x", "y")?, spot("to_x", "to_y")?),
+        },
         "zoom" => chord(&[VK_CONTROL], if act["closer"] == true { VK_OEM_PLUS } else { VK_OEM_MINUS }),
         _ => return Err("That step is not supported here".into()),
     }

@@ -41,6 +41,7 @@ impl App {
             return self.say("Wait for the reply in your chat to finish", tx);
         }
         self.suggest.stop();
+        self.ahead.stop();
         self.follow.stop();
         tx.blur();
         let wake = self.wake();

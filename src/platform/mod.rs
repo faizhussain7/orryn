@@ -7,8 +7,6 @@ mod macos;
 #[cfg(target_os = "macos")]
 mod macos_controls;
 #[cfg(target_os = "macos")]
-mod macos_overlay;
-#[cfg(target_os = "macos")]
 mod macos_screen;
 #[cfg(any(target_os = "android", target_os = "macos", target_os = "windows"))]
 pub mod shell;
@@ -17,8 +15,6 @@ pub mod voice;
 mod windows;
 #[cfg(target_os = "windows")]
 mod windows_controls;
-#[cfg(target_os = "windows")]
-mod windows_overlay;
 #[cfg(target_os = "windows")]
 mod windows_screen;
 
@@ -35,6 +31,13 @@ fn raw_call(method: &str, _args: &str) -> Result<String, String> {
 use desktop::call as raw_call;
 #[cfg(target_os = "windows")]
 pub use windows::{list_version, without_console};
+#[cfg(target_os = "macos")]
+pub use macos::notch;
+
+#[cfg(not(target_os = "macos"))]
+pub fn notch(_wide: f32, _high: f32) -> f32 {
+    0.0
+}
 
 #[cfg(not(target_os = "windows"))]
 pub fn without_console(command: &mut std::process::Command) -> &mut std::process::Command {
@@ -183,7 +186,7 @@ pub mod screens {
     use serde::Serialize;
 
     use super::*;
-    use crate::screen::{App, Screen};
+    use crate::screen::{App, Screen, show::Place};
 
     #[derive(Serialize)]
     #[serde(tag = "op", rename_all = "lowercase")]
@@ -195,7 +198,14 @@ pub mod screens {
         Go { to: &'a str },
         Scroll { x: u16, y: u16, way: &'a str },
         Swipe { x: u16, y: u16, way: &'a str },
-        Drag { x: u16, y: u16, to_x: u16, to_y: u16 },
+        Drag {
+            x: u16,
+            y: u16,
+            to_x: u16,
+            to_y: u16,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            into: Option<&'a App>,
+        },
         Zoom { x: u16, y: u16, closer: bool },
     }
 
@@ -203,17 +213,22 @@ pub mod screens {
         call("screenAct", json!({ "id": id, "act": act }))
     }
 
-    pub fn mark(id: &str, on: Option<([i32; 4], &str)>) -> Result<(), String> {
-        let (place, say) = on.unzip();
-        call::<bool>("screenMark", json!({ "id": id, "place": place, "say": say.unwrap_or_default() })).map(|_| ())
+    pub fn peek(app: &App, back: &str) -> Result<Screen, String> {
+        call("screenPeek", json!({ "id": app.id, "name": app.name, "back": back }))
+    }
+
+    pub fn aim(id: &str, place: [i32; 4]) -> Result<Place, String> {
+        call("screenAim", json!({ "id": id, "place": place }))
     }
 
     pub fn watch(on: bool) {
-        let _ = call::<bool>("screenWatch", json!({ "on": on }));
+        if cfg!(not(target_os = "android")) {
+            let _ = call::<bool>("screenWatch", json!({ "on": on }));
+        }
     }
 
     pub fn busy() -> bool {
-        !cfg!(target_os = "android") && call("screenBusy", json!({})).unwrap_or(false)
+        call("screenBusy", json!({})).unwrap_or(false)
     }
 
     pub fn picture(id: &str) -> Result<Arc<[u8]>, String> {
@@ -267,15 +282,47 @@ pub mod pages {
         title: &str,
         document: &str,
         policy: &str,
+        online: bool,
         dark: bool,
         wake: Wake,
     ) -> bool {
         super::android::listen(key, wake);
         super::call(
             "openPage",
-            super::json!({ "title": title, "html": document, "policy": policy, "dark": dark }),
+            super::json!({ "title": title, "html": document, "policy": policy, "online": online, "dark": dark }),
         )
         .unwrap_or(false)
+    }
+
+    #[cfg(target_os = "android")]
+    pub fn ask(number: u64, title: &str, text: &str, accept: &str, lasting: bool) -> bool {
+        let args = super::json!({ "number": number, "title": title, "text": text, "accept": accept, "lasting": lasting });
+        super::call("askPage", args).unwrap_or(false)
+    }
+
+    #[cfg(target_os = "android")]
+    pub fn close() -> bool {
+        super::call("closePage", super::json!({})).unwrap_or(false)
+    }
+
+    #[cfg(target_os = "android")]
+    pub fn answers() -> Vec<(u64, u8)> {
+        super::android::answered()
+    }
+
+    #[cfg(not(target_os = "android"))]
+    pub fn ask(_: u64, _: &str, _: &str, _: &str, _: bool) -> bool {
+        false
+    }
+
+    #[cfg(not(target_os = "android"))]
+    pub fn close() -> bool {
+        false
+    }
+
+    #[cfg(not(target_os = "android"))]
+    pub fn answers() -> Vec<(u64, u8)> {
+        Vec::new()
     }
 
     #[cfg(target_os = "android")]
@@ -327,7 +374,7 @@ pub mod pages {
     }
 
     #[cfg(not(target_os = "android"))]
-    pub fn open(_: &str, _: &str, _: &str, _: &str, _: bool, _: Wake) -> bool {
+    pub fn open(_: &str, _: &str, _: &str, _: &str, _: bool, _: bool, _: Wake) -> bool {
         false
     }
 
@@ -406,6 +453,11 @@ pub mod intents {
     #[cfg(target_os = "android")]
     pub fn open_system(screen: &str) -> bool {
         call("openSystem", json!({ "screen": screen })).unwrap_or(false)
+    }
+
+    #[cfg(target_os = "android")]
+    pub fn text_size(size: f32, narrowest: f32) {
+        let _ = call::<bool>("textSize", json!({ "size": size, "narrowest": narrowest }));
     }
 
     #[cfg(target_os = "android")]

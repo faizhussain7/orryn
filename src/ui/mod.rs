@@ -1,3 +1,4 @@
+mod apps;
 mod browse;
 mod cards;
 mod chat;
@@ -11,6 +12,7 @@ mod logo;
 mod memory;
 mod models;
 mod motion;
+mod offers;
 mod pages;
 mod palette;
 mod photos;
@@ -23,6 +25,8 @@ mod surface;
 mod theme;
 mod viewer;
 mod voice;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub mod work;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -45,6 +49,7 @@ use crate::genui::GenUiAction;
 use crate::library::Library;
 use crate::models::{ModelInfo, ModelStatus};
 use crate::state::{OrrynState, SharedState, shared_state};
+use crate::ahead::Lookout;
 use crate::suggest::{FollowUps, Suggestions};
 use crate::tools::{self, DevicePerm};
 use crate::update::Updater;
@@ -134,6 +139,13 @@ pub enum Sheet {
     Rival(usize),
 }
 
+#[derive(Clone, Copy, Default)]
+pub struct Disk {
+    pub models: u64,
+    pub partial: u64,
+    pub update: u64,
+}
+
 struct Notice {
     message: String,
     permissions: Option<Vec<(DevicePerm, bool)>>,
@@ -175,6 +187,7 @@ pub struct App {
     settled: bool,
     writing: bool,
     pub suggest: Suggestions,
+    pub ahead: Lookout,
     pub follow: FollowUps,
     pub viewer: Option<viewer::Viewer>,
     pub pages: pages::Pages,
@@ -211,7 +224,7 @@ pub struct App {
     pub toast: Option<(String, Instant)>,
     pub copied: Option<(u64, Instant)>,
     pub permissions: Vec<(DevicePerm, bool)>,
-    pub disk: (u64, u64),
+    pub disk: Disk,
     notices: Arc<Mutex<Vec<Notice>>>,
     waker: Arc<OnceLock<Waker>>,
     pub frozen: bool,
@@ -252,7 +265,7 @@ impl App {
             folded: HashSet::new(),
             rewriting: TextEdit::new(""),
             editing: None,
-            zoom: AtomicU32::new(100),
+            zoom: AtomicU32::new(if cfg!(target_os = "android") { 0 } else { 100 }),
             drawer: open_drawer(),
             footer_height: 70.0,
             memory_swipe: SwipeState::new(),
@@ -264,6 +277,7 @@ impl App {
             writing: false,
             settled: false,
             suggest: Suggestions::default(),
+            ahead: Lookout::default(),
             follow: FollowUps::default(),
             viewer: None,
             pages: pages::Pages::default(),
@@ -300,7 +314,7 @@ impl App {
             toast: None,
             copied: None,
             permissions: DevicePerm::HERE.iter().map(|&p| (p, false)).collect(),
-            disk: (0, 0),
+            disk: Disk::default(),
             notices: Arc::default(),
             waker: Arc::default(),
             frozen,
@@ -366,13 +380,26 @@ impl App {
         self.tap(tx);
     }
 
+    #[cfg(target_os = "android")]
+    fn zoom(&self, _: &mut Cx<App>) {
+        let wanted = u32::from(self.state.read().settings.size);
+        if self.zoom.swap(wanted, Ordering::Relaxed) != wanted && !self.frozen {
+            crate::platform::intents::text_size(wanted as f32 / 100.0, NARROWEST);
+        }
+    }
+
+    #[cfg(not(target_os = "android"))]
     fn zoom(&self, cx: &mut Cx<App>) {
-        let shown = self.zoom.load(Ordering::Relaxed) as f32 / 100.0;
-        let window = cx.window_size().0 * shown;
+        let window = cx.window_size().0 * self.zoomed();
         let wanted = f32::from(self.state.read().settings.size) / 100.0;
         let zoom = wanted.min((window / NARROWEST).max(1.0));
         self.zoom.store((zoom * 100.0).round() as u32, Ordering::Relaxed);
-        cx.zoom((zoom * 100.0).round() / 100.0);
+        cx.zoom(self.zoomed());
+    }
+
+    #[cfg(not(target_os = "android"))]
+    pub fn zoomed(&self) -> f32 {
+        self.zoom.load(Ordering::Relaxed) as f32 / 100.0
     }
 
     fn sync_bars(&self) {
@@ -406,7 +433,8 @@ impl App {
     }
 
     pub fn refresh_disk(&mut self) {
-        self.disk = crate::models::models_disk_usage();
+        let (models, partial) = crate::models::models_disk_usage();
+        self.disk = Disk { models, partial, update: crate::update::kept() };
     }
 
     pub fn go(&mut self, tab: Tab, tx: &mut Tx) {
@@ -621,8 +649,12 @@ impl App {
             }
         }
         self.suggest.stop();
+        self.ahead.stop();
         self.follow.stop();
         self.compare.stop();
+        if let Some((name, text)) = self.app_note() {
+            self.chat.look(name, text);
+        }
         let wake = self.wake();
         if self.chat.send(&prompt, &self.state, wake) {
             self.tap(tx);
@@ -1018,13 +1050,19 @@ impl App {
 
         if !self.frozen && self.tab == Tab::Chat && self.chat.messages.is_empty() {
             let wake = self.wake();
-            self.suggest.want(&self.chat.session_id, &self.state, wake);
+            self.suggest.want(&self.chat.session_id, &self.state, wake.clone());
+            self.ahead.want(&self.chat.session_id, !self.suggest.running(), &self.state, wake);
         }
-        changed |= self.suggest.changed();
+        changed |= self.suggest.changed() | self.ahead.changed();
         changed |= self.compare.changed();
-        changed |= self.update.changed();
+        if self.update.changed() {
+            changed = true;
+            if self.update.at_rest() {
+                self.refresh_disk();
+            }
+        }
         changed |= self.watch_clouds();
-        changed |= crate::mcp::changed() | self.services.found.changed() | self.shelf.found.changed();
+        changed |= crate::mcp::changed() | self.services.found.changed() | self.shelf.changed();
 
         self.save_frame(tx);
         if let Some(until) = self.splash {
@@ -1056,6 +1094,7 @@ impl App {
         };
         if let Some((_, message)) = ran {
             self.suggest.stop();
+            self.ahead.stop();
             self.follow.stop();
             let wake = self.wake();
             if self.chat.send(&message, &self.state, wake) {
@@ -1207,6 +1246,12 @@ fn view(app: &App, cx: &mut Cx<App>) -> El {
     app.sync_bars();
     let pal = app.pal();
     let kit = pal.kit();
+    crate::screen::show::calm(cx.system_reduced_motion());
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    if app.frozen && crate::screen::show::view().0.mode != crate::screen::show::Mode::Rest {
+        let (wide, high) = cx.window_size();
+        return el().w_full().h_full().fill(pal.border).child(work::still([wide, high]));
+    }
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     if app.frozen && app.voice.floating {
         let card = panel::still(app, &pal, &kit);

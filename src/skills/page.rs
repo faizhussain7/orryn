@@ -1,3 +1,7 @@
+use std::collections::BTreeSet;
+
+use serde_json::{Map, Value};
+
 const LONGEST_NAME: usize = 64;
 const LONGEST_ABOUT: usize = 1024;
 
@@ -22,6 +26,26 @@ pub fn name_of(text: &str) -> String {
     name.trim_end_matches('-').to_string()
 }
 
+pub fn about(text: &str) -> String {
+    crate::mcp::plain(text, LONGEST_ABOUT)
+}
+
+pub fn same_top(text: &str, given: &Map<String, Value>) -> bool {
+    let mut lines = text.trim_start_matches('\u{feff}').trim_start().lines();
+    if lines.next().map(str::trim_end) != Some("---") {
+        return false;
+    }
+    let top: Vec<&str> = lines.take_while(|line| line.trim_end() != "---").collect();
+    let named = |line: &&str| {
+        let (name, _) = line.split_once(':')?;
+        (!name.starts_with([' ', '\t', '#', '-'])).then(|| name.trim_end().trim_matches(['"', '\'']).to_string())
+    };
+    let keys: BTreeSet<String> = top.iter().filter_map(named).collect();
+    let bare = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+    keys == given.keys().cloned().collect()
+        && given.iter().all(|(key, value)| value.as_str().is_none_or(|value| bare(value) == bare(&field(&top, key))))
+}
+
 pub fn read(text: &str) -> Result<Head, String> {
     let text = text.trim_start_matches('\u{feff}').trim_start();
     let mut lines = text.lines();
@@ -41,7 +65,7 @@ pub fn read(text: &str) -> Result<Head, String> {
         return Err("The top part of SKILL.md does not end with ---".into());
     }
     let body = lines.collect::<Vec<_>>().join("\n").trim().to_string();
-    let about = crate::mcp::plain(&field(&top, "description"), LONGEST_ABOUT);
+    let about = about(&field(&top, "description"));
     if about.is_empty() {
         return Err("SKILL.md has no description".into());
     }

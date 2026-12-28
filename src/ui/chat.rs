@@ -19,6 +19,7 @@ use crate::device::human_bytes;
 use crate::genui::{GenUiAction, Picture, SuggestionChip, UiBlock};
 use crate::models::ModelInfo;
 use crate::reasoning;
+use crate::skills::lesson::Lesson;
 use crate::surface::{Part, caption_pictures, live_links, places_pictures, split};
 use crate::tools::{Always, Approval};
 
@@ -207,6 +208,7 @@ impl App {
         };
         let (text, wake) = (self.rewriting.text.clone(), self.wake());
         self.suggest.stop();
+        self.ahead.stop();
         self.follow.stop();
         if self.chat.edit(id, &text, &self.state, wake) {
             self.editing = None;
@@ -341,10 +343,17 @@ fn bubble(app: &App, pal: &Pal, kit: &Kit, message: &Message, width: f32, last: 
         if !hidden(block)
             && !matches!(
                 block,
-                UiBlock::Gallery { .. } | UiBlock::Sources { .. } | UiBlock::Plan { .. }
+                UiBlock::Gallery { .. } | UiBlock::Sources { .. } | UiBlock::Plan { .. } | UiBlock::App(_)
             )
         {
             reply = reply.child(card(index, block));
+        }
+    }
+    if app.state.read().settings.show_cards {
+        for (index, block) in message.blocks.iter().enumerate() {
+            if let UiBlock::App(shown) = block {
+                reply = reply.children(super::apps::view(app, pal, message, index, shown, width));
+            }
         }
     }
     if let Some(ask) = message.ask.as_ref().filter(|_| message.streaming) {
@@ -487,6 +496,9 @@ fn bubble(app: &App, pal: &Pal, kit: &Kit, message: &Message, width: f32, last: 
             );
         }
         reply = reply.child(actions);
+        if last && let Some(lesson) = app.lesson() {
+            reply = reply.child(lesson_offer(pal, &lesson, &key));
+        }
         if last && app.state.read().settings.show_cards {
             let items: Vec<SuggestionChip> = app
                 .follow
@@ -507,6 +519,39 @@ fn bubble(app: &App, pal: &Pal, kit: &Kit, message: &Message, width: f32, last: 
         }
     }
     reply
+}
+
+fn lesson_offer(pal: &Pal, lesson: &Lesson, key: &str) -> El {
+    let (words, act) = match &lesson.better {
+        Some(name) => (format!("Not everything went well with the skill {name}. Orryn can add what worked."), "Improve it"),
+        None => ("Orryn can keep these steps as a skill and do this again your way.".to_string(), "Keep as a skill"),
+    };
+    row()
+        .key(format!("{key}-lesson"))
+        .w_full()
+        .shrink()
+        .gap(10.0)
+        .py(10.0)
+        .px(14.0)
+        .radius(16.0)
+        .fill(pal.raised.alpha(0.5))
+        .center_y()
+        .flex_wrap()
+        .transition(arrive())
+        .child(label(words, 13.0, pal.secondary).grow(1.0).min_w(180.0).wrap())
+        .child(
+            row()
+                .gap(4.0)
+                .shrink()
+                .child(
+                    button(pal, format!("{key}-lesson-keep"), act, Kind::Secondary)
+                        .on_press(|app: &mut App, tx: &mut Tx| app.keep_lesson(tx)),
+                )
+                .child(
+                    button(pal, format!("{key}-lesson-skip"), "Not now", Kind::Ghost)
+                        .on_press(|app: &mut App| app.settle_lesson()),
+                ),
+        )
 }
 
 pub(super) fn approval(pal: &Pal, ask: &Approval, key: &str) -> El {

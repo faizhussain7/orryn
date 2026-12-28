@@ -352,8 +352,7 @@ mod tests {
                 name: draft.name.clone(),
                 about: draft.about.clone(),
                 folder: there.join(&draft.name),
-                origin: Origin::Own,
-                source: String::new(),
+                ..Default::default()
             }];
             from.settings.skills.insert(draft.name.clone(), false);
         }

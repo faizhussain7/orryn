@@ -88,6 +88,7 @@ impl App {
                 }
                 Effect::Asked => {
                     self.suggest.stop();
+                    self.ahead.stop();
                     self.follow.stop();
                     if !self.voice.floating && self.tab != Tab::Chat {
                         self.go(Tab::Chat, tx);

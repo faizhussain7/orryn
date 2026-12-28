@@ -5,6 +5,7 @@ use super::super::motion::{LOOP, chevron, unfold};
 use super::super::theme::{Kind, Pal, button, entry, field, label, pill, strong};
 use super::super::App;
 use super::fetch::{Fetch, Got};
+use super::own::{self, Own};
 use super::rows::{card, group, waits};
 use crate::access::Access;
 use crate::mcp::add::{self, Found, Given};
@@ -26,6 +27,7 @@ pub struct Services {
     pub waiting: Vec<Server>,
     searched: String,
     pub found: Fetch<Vec<Found>>,
+    pub own: Option<Own>,
 }
 
 impl Services {
@@ -37,6 +39,7 @@ impl Services {
         self.open = id;
         self.listed = None;
         self.keyed = false;
+        self.own = None;
         self.key.clear();
         self.client.clear();
         self.secret.clear();
@@ -60,16 +63,20 @@ impl App {
         }
         match add::read(&text) {
             Given::Servers(servers) => {
-                let (programs, links): (Vec<_>, Vec<_>) =
-                    servers.into_iter().partition(|server| matches!(server.way, Way::Local { .. }));
-                self.services.waiting = programs;
                 self.services.link.clear();
                 self.services.found.clear();
-                self.join_services(links, tx);
+                self.take_services(servers, tx);
             }
             Given::Words(words) => self.search_services(words, tx),
             Given::Problem(problem) => self.say(problem, tx),
         }
+    }
+
+    pub(super) fn take_services(&mut self, servers: Vec<Server>, tx: &mut Tx) {
+        let (programs, links): (Vec<_>, Vec<_>) =
+            servers.into_iter().partition(|server| matches!(server.way, Way::Local { .. }));
+        self.services.waiting = programs;
+        self.join_services(links, tx);
     }
 
     fn search_services(&mut self, words: String, tx: &mut Tx) {
@@ -122,8 +129,7 @@ impl App {
         }
         self.state.write().change_server(id, |server| match &mut server.way {
             Way::Link { headers, .. } => {
-                let bare = key.strip_prefix("Bearer ").unwrap_or(&key);
-                headers.insert("Authorization".into(), format!("Bearer {bare}"));
+                headers.insert(add::KEY.into(), add::bearer(&key));
                 server.pass = None;
             }
             Way::Local { env, .. } => {
@@ -413,6 +419,9 @@ fn waiting(pal: &Pal, kit: &Kit, words: &str, id: &str, page: Option<String>) ->
 }
 
 fn inside(app: &App, pal: &Pal, kit: &Kit, server: &Server, phase: &Phase) -> El {
+    if let Some(form) = app.services.own.as_ref().filter(|form| form.id.as_ref() == Some(&server.id)) {
+        return own::form(pal, kit, form);
+    }
     let linked = matches!(server.way, Way::Link { .. });
     let id = &server.id;
     let say = |words: &str| label(words, 13.0, pal.secondary).w_full().wrap();
@@ -464,6 +473,7 @@ fn inside(app: &App, pal: &Pal, kit: &Kit, server: &Server, phase: &Phase) -> El
     if server.on && !server.tools.is_empty() && matches!(phase, Phase::Idle | Phase::Ready) {
         acts = acts.child(connect(pal, id, "Check for new tools", Kind::Secondary));
     }
+    acts = acts.child(own::change(pal, id));
     if server.pass.is_some() {
         acts = acts.child(button(pal, "mcp-out", "Sign out", Kind::Secondary).on_press(move |app: &mut App, tx: &mut Tx| {
             hub::sign_out(&out, &app.state);
@@ -712,6 +722,13 @@ pub fn page(app: &App, pal: &Pal, kit: &Kit) -> Vec<El> {
             }),
         )));
     }
+    parts.push(card(
+        pal,
+        [match services.own.as_ref().filter(|form| form.id.is_none()) {
+            Some(form) => own::form(pal, kit, form),
+            None => own::way_in(pal),
+        }],
+    ));
     let access = app.state.read().settings.access;
     if !servers.is_empty() {
         parts.push(group(

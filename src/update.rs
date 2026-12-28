@@ -35,11 +35,12 @@ pub enum Phase {
 }
 
 impl Phase {
+    fn working(&self) -> bool {
+        matches!(self, Self::Checking | Self::Downloading(..) | Self::Installing(_))
+    }
+
     fn busy(&self) -> bool {
-        matches!(
-            self,
-            Self::Checking | Self::Downloading(..) | Self::Installing(_) | Self::Ready(_)
-        )
+        self.working() || matches!(self, Self::Ready(_))
     }
 }
 
@@ -111,6 +112,19 @@ impl Updater {
         std::mem::take(&mut self.shared.lock().changed)
     }
 
+    pub fn at_rest(&self) -> bool {
+        !self.shared.lock().phase.working()
+    }
+
+    pub fn clear(&self) -> Option<u64> {
+        let shared = self.shared.lock();
+        if shared.phase.working() {
+            return None;
+        }
+        let freed = kept();
+        remove(&work_dir()).then_some(freed)
+    }
+
     fn set(&self, phase: Phase, wake: &Wake) {
         {
             let mut shared = self.shared.lock();
@@ -174,6 +188,9 @@ impl Updater {
                         this.advance(Phase::Installing(release.version.clone()), &wake);
                         install(&file, &work)
                     });
+                if result.is_ok() {
+                    remove(&work);
+                }
                 match result {
                     Ok(()) => this.advance(Phase::Ready(release.version.clone()), &wake),
                     Err(error) => this.advance(Phase::Failed(error), &wake),
@@ -196,6 +213,34 @@ fn work_dir() -> PathBuf {
     crate::paths::app_root().join("update")
 }
 
+pub fn kept() -> u64 {
+    weight(&work_dir())
+}
+
+fn weight(dir: &Path) -> u64 {
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            let about = entry.metadata().ok()?;
+            Some(if about.is_dir() { weight(&entry.path()) } else { about.len() })
+        })
+        .sum()
+}
+
+fn remove(dir: &Path) -> bool {
+    std::fs::remove_dir_all(dir).is_ok() || !dir.exists()
+}
+
+fn waiting(file: &str, current: Option<[u64; 3]>) -> bool {
+    file.split('-')
+        .nth(1)
+        .filter(|version| file == asset_name(version))
+        .and_then(number)
+        > current
+}
+
 pub fn tidy() {
     if !cfg!(any(
         target_os = "macos",
@@ -205,16 +250,14 @@ pub fn tidy() {
         return;
     }
     let current = number(env!("CARGO_PKG_VERSION"));
-    let newer = std::fs::read_dir(work_dir())
+    let work = work_dir();
+    let ready = std::fs::read_dir(&work)
         .into_iter()
         .flatten()
         .flatten()
-        .any(|entry| {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            name.split('-').nth(1).and_then(number) > current
-        });
-    if !newer {
-        let _ = std::fs::remove_dir_all(work_dir());
+        .any(|entry| waiting(&entry.file_name().to_string_lossy(), current));
+    if !ready {
+        remove(&work);
     }
     #[cfg(target_os = "macos")]
     if let Ok((_, fresh, old)) = places() {
@@ -583,6 +626,44 @@ mod tests {
     }
 
     #[test]
+    fn only_a_whole_newer_download_is_kept_for_later() {
+        let current = Some([7, 0, 0]);
+        for (version, kept) in [("7.0.1", true), ("8.0.0", true), ("7.0.0", false), ("6.1.1", false)] {
+            let file = asset_name(version);
+            assert_eq!(waiting(&file, current), kept, "{file}");
+            assert!(!waiting(&format!("{file}.partial"), current), "{file}");
+        }
+        assert!(!waiting("mount", current));
+    }
+
+    #[test]
+    fn a_downloaded_update_can_be_weighed_and_removed() {
+        let home = crate::testutil::TempDir::new();
+        let dir = home.path().join("update");
+        std::fs::create_dir_all(dir.join("files")).unwrap();
+        std::fs::write(dir.join("a.zip"), [0; 700]).unwrap();
+        std::fs::write(dir.join("files/b"), [0; 300]).unwrap();
+        assert_eq!(weight(&dir), 1000);
+        assert!(remove(&dir));
+        assert_eq!(weight(&dir), 0);
+        assert!(remove(&dir));
+    }
+
+    #[test]
+    fn an_update_is_not_removed_while_it_is_used() {
+        let updater = Updater::default();
+        for phase in [
+            Phase::Checking,
+            Phase::Downloading("8.0.0".into(), 40),
+            Phase::Installing("8.0.0".into()),
+        ] {
+            updater.shared.lock().phase = phase;
+            assert_eq!(updater.clear(), None);
+            assert!(!updater.at_rest());
+        }
+    }
+
+    #[test]
     fn picks_the_newest_published_release() {
         let releases = vec![
             listed("v0.6.0", false, "0.6.0"),
@@ -599,7 +680,8 @@ mod tests {
     fn an_app_with_a_finder_tag_can_still_be_installed() {
         use std::process::Command;
 
-        let dir = std::env::temp_dir().join(format!("orryn-update-{}", std::process::id()));
+        let home = crate::testutil::TempDir::new();
+        let dir = home.path().join("update");
         let (app, fresh) = (dir.join("Orryn.app"), dir.join(".Orryn-new.app"));
         let inside = app.join("Contents/MacOS");
         std::fs::create_dir_all(&inside).unwrap();

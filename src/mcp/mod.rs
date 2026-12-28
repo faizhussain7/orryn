@@ -5,6 +5,7 @@ mod local;
 pub mod signin;
 #[cfg(test)]
 mod tests;
+pub mod view;
 mod wire;
 
 use std::collections::{BTreeMap, HashMap};
@@ -17,6 +18,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::agent::Wake;
+use crate::skills::served::Served;
 use crate::state::SharedState;
 use signin::{Client, Pass};
 pub use wire::plain;
@@ -24,6 +26,7 @@ pub use wire::plain;
 pub const LOCAL: bool = cfg!(any(target_os = "macos", target_os = "windows", target_os = "linux"));
 pub const TYPED_PORT: u16 = 47_821;
 
+const MOST_SKILLS: usize = 64;
 const MOST_TOOLS: usize = 250;
 const MOST_PAGES: usize = 25;
 const IDLE: Duration = Duration::from_secs(600);
@@ -65,6 +68,12 @@ pub struct Tool {
     pub input: Value,
     #[serde(default)]
     pub reads: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub view: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub not_for_model: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub not_for_pages: bool,
 }
 
 impl Tool {
@@ -84,6 +93,10 @@ pub struct Server {
     pub tools: Vec<Tool>,
     #[serde(default)]
     pub rules: BTreeMap<String, Rule>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skills: Vec<Served>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub trusted: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client: Option<Client>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -99,8 +112,28 @@ impl Server {
             on: true,
             tools: Vec::new(),
             rules: BTreeMap::new(),
+            skills: Vec::new(),
+            trusted: BTreeMap::new(),
             client: None,
             pass: None,
+        }
+    }
+
+    pub fn remake(&mut self, given: Server) {
+        let same = match (&self.way, &given.way) {
+            (Way::Link { url, headers }, Way::Link { url: new, headers: given }) => {
+                if headers.get(add::KEY) != given.get(add::KEY) {
+                    self.pass = None;
+                }
+                url == new
+            }
+            (one, other) => one == other,
+        };
+        if same {
+            self.name = given.name;
+            self.way = given.way;
+        } else {
+            *self = Self { id: std::mem::take(&mut self.id), ..given };
         }
     }
 
@@ -130,6 +163,18 @@ impl Server {
         self.tools = tools;
     }
 
+    pub fn trusts(&self, skill: &Served) -> bool {
+        self.trusted.get(&skill.uri).is_some_and(|mark| *mark == skill.mark())
+    }
+
+    pub fn trust(&mut self, skill: &Served, on: bool) {
+        if on {
+            self.trusted.insert(skill.uri.clone(), skill.mark());
+        } else {
+            self.trusted.remove(&skill.uri);
+        }
+    }
+
     pub fn without_secrets(&self) -> Self {
         let mut bare = self.clone();
         bare.client = None;
@@ -140,6 +185,7 @@ impl Server {
             Way::Local { env, .. } => {
                 env.values_mut().for_each(String::clear);
                 bare.tools.clear();
+                bare.skills.clear();
             }
         }
         bare
@@ -214,6 +260,7 @@ pub struct Answer {
 trait Link: Send + Sync {
     fn ask(&self, method: &str, params: Value, extra: &[(String, String)], stop: &AtomicBool) -> Result<Value, Fault>;
     fn mirrors(&self) -> bool;
+    fn skills(&self) -> bool;
 }
 
 struct Line {
@@ -274,6 +321,7 @@ pub fn cancel(id: &str) {
 
 pub fn close(id: &str) {
     cancel(id);
+    view::forget(id);
     LINES.lock().remove(id);
 }
 
@@ -392,6 +440,29 @@ fn listed(link: &dyn Link, stop: &AtomicBool) -> Result<Vec<Tool>, Fault> {
     Ok(tools)
 }
 
+fn taught(link: &dyn Link, stop: &AtomicBool) -> Option<Vec<Served>> {
+    let mut skills: Vec<Served> = Vec::new();
+    let mut params = json!({});
+    for _ in 0..if link.skills() { MOST_PAGES } else { 0 } {
+        let page = link.ask("skills/list", params, &[], stop).ok()?;
+        for skill in page["skills"].as_array()?.iter().filter_map(Served::of) {
+            if skills.len() < MOST_SKILLS && !skills.iter().any(|known| known.uri == skill.uri) {
+                skills.push(skill);
+            }
+        }
+        match page["nextCursor"].as_str().filter(|_| skills.len() < MOST_SKILLS) {
+            Some(cursor) => params = json!({ "cursor": cursor }),
+            None => break,
+        }
+    }
+    Some(skills)
+}
+
+pub fn ask(id: &str, method: &str, params: Value, state: &SharedState) -> Result<Value, String> {
+    let stop = AtomicBool::new(false);
+    through(id, state, &stop, |link, _| link.ask(method, params.clone(), &[], &stop)).map_err(|fault| fault.words())
+}
+
 pub fn connect(id: &str, state: &SharedState, asked: bool) {
     let stop = Arc::new(AtomicBool::new(false));
     if let Some((_, before)) = PHASES.lock().insert(id.to_string(), (Phase::Busy, stop.clone())) {
@@ -409,9 +480,14 @@ pub fn connect(id: &str, state: &SharedState, asked: bool) {
 fn join(id: &str, state: &SharedState, stop: &Arc<AtomicBool>, asked: bool) -> Phase {
     let mut entered = false;
     loop {
-        match through(id, state, stop, |link, _| listed(link, stop)) {
-            Ok(tools) => {
-                state.write().change_server(id, |server| server.learn(tools));
+        match through(id, state, stop, |link, _| Ok((listed(link, stop)?, taught(link, stop)))) {
+            Ok((tools, skills)) => {
+                state.write().change_server(id, |server| {
+                    server.learn(tools);
+                    if let Some(skills) = skills {
+                        server.skills = skills;
+                    }
+                });
                 return Phase::Ready;
             }
             Err(Fault::SignIn(challenge)) if asked && !entered => {
@@ -470,7 +546,11 @@ pub fn forget(id: &str, state: &SharedState) {
     state.write().drop_server(id);
 }
 
-pub fn call(id: &str, tool: &str, args: &Value, state: &SharedState, stop: &AtomicBool) -> Result<Answer, String> {
+pub fn answer(result: &Value) -> Result<Answer, String> {
+    wire::answer(result).map_err(|fault| fault.words())
+}
+
+pub fn call(id: &str, tool: &str, args: &Value, state: &SharedState, stop: &AtomicBool) -> Result<Value, String> {
     let gone = Arc::new(AtomicBool::new(false));
     let (send, read) = mpsc::channel();
     {
@@ -479,7 +559,7 @@ pub fn call(id: &str, tool: &str, args: &Value, state: &SharedState, stop: &Atom
             let outcome = through(&id, &state, &gone, |link, server| {
                 let known = server.tools.iter().find(|known| known.name == tool);
                 let extra = known.map(|known| wire::mirrored(&known.input, &args)).unwrap_or_default();
-                wire::answer(&link.ask("tools/call", json!({ "name": tool, "arguments": args }), &extra, &gone)?)
+                link.ask("tools/call", json!({ "name": tool, "arguments": args }), &extra, &gone)
             });
             let _ = send.send(outcome);
         });

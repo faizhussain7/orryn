@@ -13,20 +13,17 @@ use super::macos as system;
 #[cfg(target_os = "macos")]
 use super::macos_controls as controls;
 #[cfg(target_os = "macos")]
-use super::macos_overlay as overlay;
-#[cfg(target_os = "macos")]
 use super::macos_screen as screen;
 #[cfg(target_os = "windows")]
 use super::windows as system;
 #[cfg(target_os = "windows")]
 use super::windows_controls as controls;
 #[cfg(target_os = "windows")]
-use super::windows_overlay as overlay;
-#[cfg(target_os = "windows")]
 use super::windows_screen as screen;
 
 const ANSWER: Duration = Duration::from_secs(120);
-const PAUSE: Duration = Duration::from_millis(150);
+const FIRST: Duration = Duration::from_millis(60);
+const PAUSE: Duration = Duration::from_millis(130);
 const PATIENCE: Duration = Duration::from_millis(900);
 const SETTLING: Duration = Duration::from_secs(3);
 const REST: Duration = Duration::from_millis(900);
@@ -166,15 +163,12 @@ fn busy() -> bool {
 
 fn watch(on: bool) {
     if !on {
-        if WATCHED.fetch_sub(1, Ordering::SeqCst) == 1 {
-            overlay::pill(false);
-        }
+        WATCHED.fetch_sub(1, Ordering::SeqCst);
         return;
     }
     if WATCHED.fetch_add(1, Ordering::SeqCst) > 0 {
         return;
     }
-    overlay::pill(true);
     let _ = std::thread::Builder::new().name("orryn-watch".into()).spawn(|| {
         let (mut held, mut last) = (true, None::<Instant>);
         while WATCHED.load(Ordering::SeqCst) > 0 {
@@ -183,6 +177,7 @@ fn watch(on: bool) {
             if down && !held && !own {
                 if last.is_some_and(|at| at.elapsed() < TWICE) {
                     crate::background::stop_all();
+                    crate::screen::show::stop();
                 }
                 last = Some(Instant::now());
             }
@@ -200,17 +195,42 @@ pub fn marked(screen: Value) -> Value {
 }
 
 pub fn settled(read: impl Fn() -> Result<Value, String>) -> Result<Value, String> {
-    let (began, before) = (Instant::now(), MARK.load(Ordering::Relaxed));
+    changed_from(MARK.load(Ordering::Relaxed), read)
+}
+
+pub fn arrived(read: impl Fn(bool) -> Result<Value, String>) -> Result<Value, String> {
+    let before = MARK.load(Ordering::Relaxed);
+    read(true)?;
+    changed_from(before, || read(false))
+}
+
+fn changed_from(before: u64, read: impl Fn() -> Result<Value, String>) -> Result<Value, String> {
+    let began = Instant::now();
     let mut last = None;
+    let mut pause = FIRST;
     loop {
-        std::thread::sleep(PAUSE);
+        std::thread::sleep(pause);
         let screen = read()?;
         let mark = MARK.load(Ordering::Relaxed);
+        pause = if mark == before { FIRST } else { PAUSE };
         let quiet = last == Some(mark) && (mark != before || began.elapsed() > PATIENCE);
         if quiet || began.elapsed() > SETTLING {
             return Ok(screen);
         }
         last = Some(mark);
+    }
+}
+
+pub fn until(most: Duration, mut ready: impl FnMut() -> bool) -> bool {
+    let began = Instant::now();
+    loop {
+        if ready() {
+            return true;
+        }
+        if began.elapsed() >= most {
+            return false;
+        }
+        std::thread::sleep(GLANCE);
     }
 }
 
@@ -244,6 +264,7 @@ pub fn call(method: &str, args: &str) -> Result<String, String> {
         "screenFind" => screen::find(text("app"))?,
         "screenOpen" => screen::open(text("id"), text("name"), text("link"))?,
         "screenLook" => screen::look()?,
+        "screenPeek" => screen::peek(text("id"), text("name"), text("back"))?,
         "screenTap" => screen::tap(text("id"), number("item"), text("label"), text("how"))?,
         "screenType" => screen::type_text(text("id"), number("item"), text("text"))?,
         "screenPress" => screen::press(text("id"), text("key"))?,
@@ -252,16 +273,9 @@ pub fn call(method: &str, args: &str) -> Result<String, String> {
             screen::picture(text("id"), text("path"))?;
             json!(true)
         }
-        "screenMark" => {
-            let place = args["place"].as_array().map(|place| {
-                let part = |at: usize| place.get(at).and_then(Value::as_f64).unwrap_or_default();
-                [part(0), part(1), part(2), part(3)]
-            });
-            match place {
-                Some(place) => overlay::mark(Some(screen::real(text("id"), place)?), text("say")),
-                None => overlay::mark(None, ""),
-            }
-            json!(true)
+        "screenAim" => {
+            let part = |at: usize| args["place"][at].as_f64().unwrap_or_default();
+            screen::aim(text("id"), [part(0), part(1), part(2), part(3)])?
         }
         "screenWatch" => {
             watch(args["on"] == true);
@@ -301,4 +315,35 @@ pub fn call(method: &str, args: &str) -> Result<String, String> {
         _ => return Err("That is not available on this computer".into()),
     };
     Ok(json!({ "ok": value }).to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use super::*;
+
+    #[test]
+    fn a_new_screen_is_read_as_soon_as_it_stops_changing() {
+        let shows = |frames: &'static [&'static str]| {
+            let at = Cell::new(0);
+            marked(json!(frames[0]));
+            let began = Instant::now();
+            let last = settled(|| {
+                at.set((at.get() + 1).min(frames.len() - 1));
+                Ok(marked(json!(frames[at.get()])))
+            });
+            (last.unwrap(), began.elapsed())
+        };
+        let (screen, took) = shows(&["list", "note"]);
+        assert_eq!(screen, "note");
+        assert!(took < PATIENCE / 2, "{took:?}");
+        let (screen, _) = shows(&["list", "loading", "half", "note"]);
+        assert_eq!(screen, "note");
+        let (screen, took) = shows(&["list", "list"]);
+        assert_eq!(screen, "list");
+        assert!(took >= PATIENCE, "{took:?}");
+        let opened = arrived(|patient| Ok(marked(json!(if patient { "opened" } else { "ready" }))));
+        assert_eq!(opened.unwrap(), "ready");
+    }
 }

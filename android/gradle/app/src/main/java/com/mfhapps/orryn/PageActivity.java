@@ -1,6 +1,7 @@
 package com.mfhapps.orryn;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.graphics.Color;
 import android.graphics.Insets;
 import android.os.Bundle;
@@ -10,13 +11,19 @@ import android.webkit.WebView;
 import android.widget.LinearLayout;
 
 public final class PageActivity extends Activity {
+    private static final int NO = 0;
+    private static final int ONCE = 1;
+    private static final int ALWAYS = 2;
+
     private static volatile String title = "";
     private static volatile String html;
     private static volatile String policy = "";
     private static volatile boolean dark;
+    private static volatile boolean online;
     private static volatile PageActivity current;
 
     private WebView web;
+    private AlertDialog question;
 
     static boolean reply(String script) {
         PageActivity page = current;
@@ -31,10 +38,29 @@ public final class PageActivity extends Activity {
         return true;
     }
 
-    static void prepare(String name, String document, String rules, boolean night) {
+    static boolean ask(long number, String asked, String text, String accept, boolean lasting) {
+        PageActivity page = current;
+        if (page == null) {
+            return false;
+        }
+        page.runOnUiThread(() -> page.question(number, asked, text, accept, lasting));
+        return true;
+    }
+
+    static boolean close() {
+        PageActivity page = current;
+        if (page == null) {
+            return false;
+        }
+        page.runOnUiThread(page::finish);
+        return true;
+    }
+
+    static void prepare(String name, String document, String rules, boolean reaches, boolean night) {
         title = name;
         html = document;
         policy = rules;
+        online = reaches;
         dark = night;
     }
 
@@ -51,6 +77,25 @@ public final class PageActivity extends Activity {
             }
         });
         return true;
+    }
+
+    private void question(long number, String asked, String text, String accept, boolean lasting) {
+        if (isFinishing()) {
+            OrrynBridge.nativePageAnswer(number, NO);
+            return;
+        }
+        AlertDialog.Builder builder = new AlertDialog.Builder(this, dark
+                ? android.R.style.Theme_DeviceDefault_Dialog_Alert
+                : android.R.style.Theme_DeviceDefault_Light_Dialog_Alert)
+                .setTitle(asked)
+                .setMessage(text)
+                .setPositiveButton(accept, (dialog, which) -> OrrynBridge.nativePageAnswer(number, ONCE))
+                .setNegativeButton("Not now", (dialog, which) -> OrrynBridge.nativePageAnswer(number, NO))
+                .setOnCancelListener(dialog -> OrrynBridge.nativePageAnswer(number, NO));
+        if (lasting) {
+            builder.setNeutralButton("Always", (dialog, which) -> OrrynBridge.nativePageAnswer(number, ALWAYS));
+        }
+        question = builder.show();
     }
 
     private void insetsToPage() {
@@ -104,7 +149,7 @@ public final class PageActivity extends Activity {
     }
 
     private WebView page(int paper) {
-        return PageWeb.create(this, () -> html, policy, paper, new PageWeb.Listener() {
+        return PageWeb.create(this, () -> html, policy, online, paper, new PageWeb.Listener() {
             @Override
             public void said(String kind, String message) {
                 if (kind.equals("ready")) {
@@ -115,7 +160,7 @@ public final class PageActivity extends Activity {
                     return;
                 }
                 if (kind.equals("send") || kind.equals("error") || kind.equals("save") || kind.equals("tool")
-                        || kind.equals("improve") || kind.equals("undo")) {
+                        || kind.equals("improve") || kind.equals("undo") || kind.equals("app")) {
                     OrrynBridge.nativePage(message);
                 }
                 if (kind.equals("send")) {
@@ -132,8 +177,13 @@ public final class PageActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        if (question != null) {
+            question.dismiss();
+            question = null;
+        }
         if (current == this) {
             current = null;
+            OrrynBridge.nativePage("{\"t\":\"close\",\"v\":0}");
         }
         if (web != null) {
             web.destroy();

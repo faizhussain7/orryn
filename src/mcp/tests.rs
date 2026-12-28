@@ -8,6 +8,7 @@ use parking_lot::{Mutex, RwLock};
 use serde_json::{Value, json};
 
 use super::add::{self, Given};
+use super::view::{self, Said, View};
 use super::wire::{self, Era};
 use super::*;
 use crate::state::OrrynState;
@@ -57,7 +58,7 @@ fn a_new_service_is_asked_without_a_session_and_with_its_headers() {
     connect(&id, &state, true);
     assert_eq!(settled(&id), Phase::Ready);
     assert_eq!(state.read().server(&id).unwrap().tools[0].name, "add_note");
-    let answer = call(&id, "add_note", &json!({ "text": "Milk" }), &state, &AtomicBool::new(false)).unwrap();
+    let answer = call(&id, "add_note", &json!({ "text": "Milk" }), &state, &AtomicBool::new(false)).and_then(|told| answer(&told)).unwrap();
     assert_eq!((answer.ok, answer.text.as_str()), (true, "Milk"));
 }
 
@@ -92,7 +93,7 @@ fn an_older_service_gets_a_greeting_a_session_and_a_fresh_one_when_it_ends() {
     let (state, id) = state_with(&format!("{home}/mcp"));
     connect(&id, &state, true);
     assert_eq!(settled(&id), Phase::Ready);
-    let answer = call(&id, "add_note", &json!({ "text": "Milk" }), &state, &AtomicBool::new(false)).unwrap();
+    let answer = call(&id, "add_note", &json!({ "text": "Milk" }), &state, &AtomicBool::new(false)).and_then(|told| answer(&told)).unwrap();
     assert_eq!(answer.text, r#"{"count":2}"#);
     assert_eq!(greeted.load(Ordering::SeqCst), 2);
 }
@@ -188,7 +189,7 @@ fn signing_in_goes_through_the_browser_and_the_pass_renews_itself() {
     });
     connect(&id, &state, false);
     assert_eq!(settled(&id), Phase::Ready);
-    assert_eq!(call(&id, "add_note", &json!({}), &state, &AtomicBool::new(false)).unwrap().text, "Done");
+    assert_eq!(call(&id, "add_note", &json!({}), &state, &AtomicBool::new(false)).and_then(|told| answer(&told)).unwrap().text, "Done");
     assert_eq!(state.read().server(&id).unwrap().pass.as_ref().unwrap().access, "second");
     assert_eq!(*seen.lock(), ["authorization_code", "refresh_token"]);
 }
@@ -359,7 +360,7 @@ done"#;
         std::thread::sleep(Duration::from_millis(50));
     }
     assert_eq!(phase(&id), Phase::Ready);
-    assert_eq!(call(&id, "hello", &json!({}), &state, &AtomicBool::new(false)).unwrap().text, "Hi");
+    assert_eq!(call(&id, "hello", &json!({}), &state, &AtomicBool::new(false)).and_then(|told| answer(&told)).unwrap().text, "Hi");
     forget(&id, &state);
     server.way = Way::Local { command: "orryn-no-such-program".into(), args: vec![], env: BTreeMap::new() };
     let id = state.write().add_server(server);
@@ -376,4 +377,168 @@ fn nothing_secret_goes_into_a_backup() {
     let local = Server { on: true, ..Server::new("L", Way::Local { command: "npx".into(), args: vec![], env: [("KEY".to_string(), "v1".to_string())].into() }) };
     let kept = local.without_secrets();
     assert!(!kept.on && matches!(kept.way, Way::Local { env, .. } if env["KEY"].is_empty()));
+}
+
+const PAGE: &str = "ui://notes/board";
+
+fn board(html: &str, csp: Value) -> Value {
+    json!({ "contents": [{ "uri": PAGE, "mimeType": "text/html;profile=mcp-app", "text": html, "_meta": { "ui": { "csp": csp } } }] })
+}
+
+#[test]
+fn a_tool_says_which_page_it_has_and_who_may_use_it() {
+    let nested = json!({ "_meta": { "ui": { "resourceUri": PAGE, "visibility": ["app"] } } });
+    let flat = json!({ "_meta": { "ui/resourceUri": PAGE } });
+    assert_eq!((view::link(&nested).as_deref(), view::link(&flat).as_deref()), (Some(PAGE), Some(PAGE)));
+    assert!(!view::seen_by(&nested, "model") && view::seen_by(&nested, "app"));
+    assert!(view::seen_by(&flat, "model") && view::seen_by(&flat, "app"));
+    for wrong in ["https://a.example/x", "ui://a\nb", ""] {
+        assert_eq!(view::link(&json!({ "_meta": { "ui": { "resourceUri": wrong } } })), None);
+    }
+}
+
+#[test]
+fn a_page_reaches_only_the_places_it_named() {
+    let named = json!({
+        "connectDomains": ["https://api.example.com", "http://plain.example.com", "https://a.com; script-src *", "*", "https://localhost"],
+        "resourceDomains": ["https://*.cdn.example.com/path"],
+        "frameDomains": ["https://*.maps.example.com"],
+    });
+    let open = View::of(&board("<p>Hi</p>", named), PAGE).unwrap().reach;
+    assert_eq!(open.connect, ["https://api.example.com"]);
+    assert_eq!(open.hosts(), ["*.cdn.example.com", "*.maps.example.com", "api.example.com"]);
+    let policy = open.policy();
+    assert!(policy.contains("connect-src https://api.example.com;") && policy.contains("frame-src https://*.maps.example.com;"), "{policy}");
+    assert!(policy.starts_with("default-src 'none'") && policy.contains("form-action 'none'") && policy.ends_with("base-uri 'none'"));
+    assert!(open.frames_from("https://a.maps.example.com/x") && !open.frames_from("https://maps.example.com.evil.com/"));
+    assert!(!open.frames_from("https://evilmaps.example.com/") && !open.frames_from("http://a.maps.example.com/"));
+    let shut = View::of(&board("<p>Hi</p>", Value::Null), PAGE).unwrap().reach;
+    assert!(shut.hosts().is_empty() && shut.policy().contains("connect-src 'none'; frame-src 'none'"));
+}
+
+#[test]
+fn a_page_stays_inside_its_frame() {
+    let html = "<!DOCTYPE html><p title=\"a\">1 &amp; 2</p></iframe><script>x()</script>";
+    let page = View::of(&board(html, Value::Null), PAGE).unwrap().document("A \"b\" <i>", true, true);
+    assert_eq!((page.matches("<iframe").count(), page.matches("</iframe>").count()), (1, 1));
+    assert!(page.contains("sandbox=\"allow-scripts allow-forms\"") && page.contains("A &quot;b&quot; &lt;i>"));
+    assert!(page.contains("srcdoc=\"&lt;!DOCTYPE html>&lt;script>") && page.contains("1 &amp;amp; 2"));
+    for wrong in [json!({ "contents": [] }), json!({ "contents": [{ "uri": PAGE, "mimeType": "text/plain", "text": "a" }] }), board(" ", Value::Null)] {
+        assert!(View::of(&wrong, PAGE).is_err());
+    }
+}
+
+#[test]
+fn what_a_page_says_is_read_strictly() {
+    let hear = |message: Value| view::hear(&message.to_string());
+    let ask = |method: &str, params: Value| hear(json!({ "jsonrpc": "2.0", "id": 3, "method": method, "params": params }));
+    let id = json!(3);
+    assert_eq!(ask("ui/initialize", json!({})), Said::Hello(id.clone()));
+    assert_eq!(hear(json!({ "jsonrpc": "2.0", "method": "ui/notifications/initialized" })), Said::Begin);
+    assert_eq!(hear(json!({ "jsonrpc": "2.0", "method": "ui/notifications/size-changed", "params": { "height": 240 } })), Said::Height(240.0));
+    assert_eq!(
+        ask("tools/call", json!({ "name": "add", "arguments": { "a": 1 } })),
+        Said::Tool { id: id.clone(), name: "add".into(), input: json!({ "a": 1 }) }
+    );
+    assert_eq!(ask("ui/open-link", json!({ "url": "https://a.example/x" })), Said::Visit { id: id.clone(), url: "https://a.example/x".into() });
+    for wrong in ["file:///etc/passwd", "javascript:alert(1)", "https://a.example/a b", ""] {
+        assert!(matches!(ask("ui/open-link", json!({ "url": wrong })), Said::Answer(no) if no["error"]["code"] == view::REFUSED), "{wrong}");
+    }
+    let said = json!({ "role": "user", "content": [{ "type": "text", "text": "/skill Show May" }] });
+    assert_eq!(ask("ui/message", said), Said::Say { id: id.clone(), text: "skill Show May".into() });
+    assert!(matches!(ask("ui/message", json!({ "content": { "type": "text", "text": "/ " } })), Said::Answer(_)));
+    assert_eq!(ask("ui/request-display-mode", json!({ "mode": "fullscreen" })), Said::Mode { id: id.clone(), full: true });
+    assert_eq!(
+        ask("ui/update-model-context", json!({ "structuredContent": { "month": "May" } })),
+        Said::Note { id: id.clone(), text: "{\"month\":\"May\"}".into() }
+    );
+    assert!(matches!(ask("sampling/createMessage", json!({})), Said::Answer(no) if no["error"]["code"] == view::UNKNOWN));
+    assert_eq!(hear(json!({ "jsonrpc": "2.0", "id": { "a": 1 }, "method": "ping" })), Said::Nothing);
+    assert_eq!(view::hear("not json"), Said::Nothing);
+    assert!(!view::script(&json!({ "a": "\u{2028}" })).contains('\u{2028}'));
+}
+
+#[test]
+fn the_page_of_a_service_is_read_from_that_service() {
+    let home = serve(|_, asked| {
+        let sent = asked.json();
+        match sent["method"].as_str().unwrap() {
+            "server/discover" => {
+                let can = &sent["params"]["_meta"]["io.modelcontextprotocol/clientCapabilities"]["extensions"][view::EXTENSION];
+                assert_eq!(can["mimeTypes"][0], "text/html;profile=mcp-app");
+                good(asked, json!({ "supportedVersions": [wire::MODERN], "capabilities": {} }))
+            }
+            "tools/list" => {
+                let mut tools = sample_tools();
+                tools["tools"][0]["_meta"] = json!({ "ui": { "resourceUri": PAGE } });
+                good(asked, tools)
+            }
+            "resources/read" => {
+                assert_eq!((asked.header("mcp-name"), sent["params"]["uri"].as_str()), (PAGE, Some(PAGE)));
+                good(asked, board("<h1>Board</h1>", Value::Null))
+            }
+            _ => bad(404, asked, -32601),
+        }
+    });
+    let (state, id) = state_with(&home);
+    connect(&id, &state, true);
+    assert_eq!(settled(&id), Phase::Ready);
+    assert_eq!(state.read().server(&id).unwrap().tools[0].view.as_deref(), Some(PAGE));
+    view::fetch(&id, PAGE, &state);
+    let start = Instant::now();
+    while matches!(view::now(&id, PAGE), Some(view::Got::Busy)) && start.elapsed() < Duration::from_secs(10) {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(view::ready(&id, PAGE).unwrap().document("Board", false, false).contains("&lt;h1>Board&lt;/h1>"));
+    view::forget(&id);
+    assert!(view::now(&id, PAGE).is_none());
+}
+
+#[test]
+fn a_service_can_be_typed_in_by_hand() {
+    let pairs = |all: &[(&str, &str)]| all.iter().map(|(name, value)| (name.to_string(), value.to_string())).collect::<Vec<_>>();
+    let server = add::by_link(" Team wiki ", "wiki.example.com/mcp", " abc ", pairs(&[("X-Team", "garden"), ("", " ")])).unwrap();
+    assert_eq!(server.name, "Team wiki");
+    let Way::Link { url, headers } = &server.way else { panic!() };
+    assert_eq!((url.as_str(), headers.len()), ("https://wiki.example.com/mcp", 2));
+    assert_eq!((headers[add::KEY].as_str(), headers["X-Team"].as_str()), ("Bearer abc", "garden"));
+    assert_eq!((add::bearer("Bearer abc"), add::bearer("Basic abc")), ("Bearer abc".into(), "Basic abc".into()));
+    for (link, key, headers) in [
+        ("", "", pairs(&[])),
+        ("http://example.com/mcp", "", pairs(&[])),
+        ("https://a.example/mcp", "a\nb", pairs(&[])),
+        ("https://a.example/mcp", "", pairs(&[("X Team", "a")])),
+        ("https://a.example/mcp", "", pairs(&[("", "a")])),
+    ] {
+        assert!(add::by_link("", link, key, headers).is_err(), "{link} {key}");
+    }
+
+    let line = r#"npx -y @acme/wiki-server "My notes" 'say "hi"'"#;
+    let server = add::by_command("", line, pairs(&[("WIKI_TOKEN", "")])).unwrap();
+    assert_eq!((server.name.as_str(), server.on), ("Wiki-server", false));
+    let Way::Local { command, args, env } = &server.way else { panic!() };
+    assert_eq!((args.len(), env["WIKI_TOKEN"].as_str()), (4, ""));
+    assert_eq!(add::line_of(command, args), line);
+    assert!(add::by_command("", "  ", pairs(&[])).is_err());
+    assert!(add::by_command("", "run", pairs(&[("A=B", "1")])).is_err());
+}
+
+#[test]
+fn a_changed_service_keeps_only_what_still_holds() {
+    let mut state = OrrynState::ephemeral();
+    let link = |name: &str, url: &str, key: &str| add::by_link(name, url, key, Vec::new()).unwrap();
+    state.add_server(link("Wiki", "https://wiki.example/mcp", ""));
+    let id = state.add_server(link("Notes", "https://notes.example/mcp", "one"));
+    state.change_server(&id, |server| {
+        server.tools = vec![Tool { name: "find".into(), ..Tool::default() }];
+        server.set_rule("find", Rule::Allow);
+        server.pass = Some(Pass { access: "a".into(), ..Pass::default() });
+    });
+    state.remake_server(&id, link("wiki", "https://notes.example/mcp", "two"));
+    let now = state.server(&id).unwrap();
+    assert_eq!((now.name.as_str(), now.rule("find"), now.tools.len()), ("wiki 2", Rule::Allow, 1));
+    assert!(now.pass.is_none());
+    state.remake_server(&id, link("Notes", "https://other.example/mcp", "two"));
+    let now = state.server(&id).unwrap();
+    assert_eq!((now.name.as_str(), now.rule("find"), now.tools.len()), ("Notes", Rule::Ask, 0));
 }

@@ -180,6 +180,9 @@ pub fn run() {
     if !rune::is_headless() {
         let _ = ui::panel::PANEL.set(app.overlay(ui::panel::spec(), ui::panel::Panel::default()));
         let _ = ui::panel::APP.set(app.handle());
+        let _ = ui::work::BAR.set(app.overlay(ui::work::bar(), ui::work::Bar::default()));
+        let _ = ui::work::SKY.set(app.overlay(ui::work::sky(), ui::work::Sky::default()));
+        orryn::screen::show::painted_by(ui::work::refresh);
         app.handle().update(|app, _| app.voice.panel = true);
     }
     let _ = HANDLE.set(app.handle());

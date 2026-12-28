@@ -16,6 +16,8 @@ pub const TASKS_ENC: &str = "tasks.enc";
 pub const TASKS_PLAIN: &str = "tasks.json";
 pub const STARTERS_ENC: &str = "starters.enc";
 pub const STARTERS_PLAIN: &str = "starters.json";
+pub const AHEAD_ENC: &str = "ahead.enc";
+pub const AHEAD_PLAIN: &str = "ahead.json";
 pub const MEMORIES_PLAIN: &str = "memories.json";
 pub const SESSIONS_PLAIN: &str = "sessions.json";
 

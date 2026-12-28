@@ -1072,6 +1072,7 @@ pub fn confirm_delete(pal: &Pal, model: &ModelInfo) -> El {
                 .child(button(pal, "delete-yes", "Delete", Kind::Danger).on_press(
                     move |app: &mut App, tx: &mut Tx| {
                         app.suggest.stop();
+                        app.ahead.stop();
                         app.library.delete_local(&id, &app.state);
                         app.sheet = None;
                         app.refresh_disk();

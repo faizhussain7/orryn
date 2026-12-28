@@ -704,9 +704,8 @@ mod tests {
         let skill = |name: &str, origin| Skill {
             name: name.into(),
             about: "What it does".into(),
-            folder: Default::default(),
             origin,
-            source: String::new(),
+            ..Skill::default()
         };
         {
             let mut state = app.state.write();

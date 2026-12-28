@@ -823,6 +823,7 @@ impl Worker {
         let mut asked = 0u64;
         let mut work = screen::Work::toward(&prompt, self.turn.cancel.clone());
         work.sees = engine.sees();
+        screen::show::tune(self.state.read().settings.pointer);
         let practised = (device_tools && !page && !contents)
             .then(|| self.state.read().practised(&prompt))
             .flatten()
@@ -1635,6 +1636,8 @@ impl Worker {
                 }
             });
         });
+        let said = failure.clone().unwrap_or_else(|| reasoning::answer(&self.turn.progress.lock().text).to_string());
+        work.finish(&said);
 
         Some(match failure {
             Some(err) => Err(err),
@@ -1819,6 +1822,8 @@ impl Worker {
 
     fn allowed(&self, approval: Approval) -> bool {
         let id = approval.id;
+        let turn = self.turn.clone();
+        screen::show::ask(&self.turn.cancel, &approval, move |yes| turn.answer(id, if yes { Answer::Yes } else { Answer::No }));
         self.publish(|p| p.ask = Some(approval));
         let reply = &self.turn.answer;
         let mut given = reply.given.lock();
@@ -1836,6 +1841,7 @@ impl Worker {
             }
         };
         drop(given);
+        screen::show::answered(id);
         self.publish(|p| p.ask = None);
         if answer == Answer::All {
             self.turn.trusted.store(true, Ordering::Relaxed);
@@ -1847,7 +1853,7 @@ impl Worker {
         let skill = self.state.read().skills.iter().find(|skill| skill.name == name).cloned()?;
         let asked = prompt.trim_start().split_once(char::is_whitespace).map_or("", |(_, asked)| asked.trim());
         let start = Instant::now();
-        let read = tools::added::skill_text(&skill, asked);
+        let read = tools::added::skill_text(&skill, asked, &self.state);
         self.publish(|p| {
             p.steps.push(AgentStep::finished(
                 StepKind::File,
@@ -2140,7 +2146,11 @@ impl Worker {
                 Check::Ask(approval) => {
                     *asked += 1;
                     let id = *asked;
-                    (!self.allowed(Approval { id, ..approval })).then(tools::skipped)
+                    screen::approach(call, work);
+                    (!self.allowed(Approval { id, ..approval })).then(|| {
+                        screen::show::rest();
+                        tools::skipped()
+                    })
                 }
             };
             match resumed.or(refused) {

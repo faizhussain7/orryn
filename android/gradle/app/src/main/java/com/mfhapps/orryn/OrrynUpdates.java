@@ -141,8 +141,19 @@ public final class OrrynUpdates extends BroadcastReceiver {
         }
     }
 
+    private static void remove(File file) {
+        File[] inside = file.listFiles();
+        if (inside != null) {
+            for (File each : inside) {
+                remove(each);
+            }
+        }
+        file.delete();
+    }
+
     private static void updated(Context context) {
         OrrynNotices.cancel(context, OrrynNotices.UPDATE);
+        remove(new File(context.getFilesDir(), "orryn/update"));
         if (!context.getSharedPreferences(UPDATING, Context.MODE_PRIVATE)
                 .getBoolean(UPDATING, false)) {
             return;

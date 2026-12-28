@@ -15,8 +15,9 @@ use crate::models::{
 use crate::mcp::Server;
 use crate::paths;
 use crate::screen::{learned::Task, steps::Step};
-use crate::skills::{Origin, Skill};
+use crate::skills::{Origin, Skill, served};
 use crate::storage;
+use crate::ahead::Ahead;
 use crate::suggest::Starters;
 
 const TASKS: usize = 60;
@@ -104,6 +105,10 @@ pub struct AppSettings {
     pub go_easy: bool,
     #[serde(default = "enabled")]
     pub graphics: bool,
+    #[serde(default = "enabled")]
+    pub look_ahead: bool,
+    #[serde(default)]
+    pub pointer: crate::screen::show::Pace,
 }
 
 pub const SIZES: [(u16, &str); 5] = [(90, "Small"), (100, "Standard"), (112, "Large"), (125, "Larger"), (140, "Largest")];
@@ -170,6 +175,8 @@ impl Default for AppSettings {
             size: full_size(),
             go_easy: true,
             graphics: true,
+            look_ahead: true,
+            pointer: crate::screen::show::Pace::default(),
         }
     }
 }
@@ -252,6 +259,8 @@ pub struct SavedMessage {
     pub guarded: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub heard: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub learned: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -309,6 +318,7 @@ pub struct OrrynState {
     pub memories: Vec<MemoryItem>,
     pub sessions: Vec<ChatSession>,
     pub starters: Vec<Starters>,
+    pub ahead: Ahead,
     pub tasks: Vec<Task>,
     pub servers: Vec<Server>,
     pub clouds: Vec<Account>,
@@ -372,12 +382,14 @@ impl OrrynState {
             &key,
         );
 
+        let ahead = storage::load_vault::<Ahead>(&dir, storage::AHEAD_ENC, storage::AHEAD_PLAIN, &key);
         let tasks = storage::load_vault::<Task>(&dir, storage::TASKS_ENC, storage::TASKS_PLAIN, &key);
         let servers = storage::load_vault::<Server>(&dir, storage::SERVERS_ENC, storage::SERVERS_PLAIN, &key);
         let clouds = storage::load_vault::<Account>(&dir, storage::CLOUDS_ENC, storage::CLOUDS_PLAIN, &key);
 
         let mut state = Self {
             starters: starters.items,
+            ahead: ahead.items.into_iter().next().unwrap_or_default(),
             tasks: tasks.items,
             servers_locked: servers.locked,
             servers: servers.items,
@@ -418,6 +430,7 @@ impl OrrynState {
             memories: Vec::new(),
             sessions: Vec::new(),
             starters: Vec::new(),
+            ahead: Ahead::default(),
             tasks: Vec::new(),
             servers: Vec::new(),
             clouds: Vec::new(),
@@ -665,7 +678,17 @@ impl OrrynState {
     }
 
     pub fn skill_on(&self, skill: &Skill) -> bool {
-        self.settings.skills.get(&skill.name).copied().unwrap_or(skill.origin != Origin::Other)
+        match &skill.from {
+            Some(from) => self.server(&from.server).is_some_and(|server| server.trusts(&from.skill)),
+            None => self.settings.skills.get(&skill.name).copied().unwrap_or(skill.origin != Origin::Other),
+        }
+    }
+
+    pub fn switch_skill(&mut self, skill: &Skill, on: bool) {
+        match &skill.from {
+            Some(from) => self.change_server(&from.server, |server| server.trust(&from.skill, on)),
+            None => self.turn_skill(&skill.name, on),
+        }
     }
 
     pub fn turn_skill(&mut self, name: &str, on: bool) {
@@ -693,16 +716,24 @@ impl OrrynState {
             return known.id.clone();
         }
         let id = server.id.clone();
-        let mut server = server;
-        let first = server.name.clone();
-        let mut turn = 2;
-        while self.servers.iter().any(|known| known.name.eq_ignore_ascii_case(&server.name)) {
-            server.name = format!("{first} {turn}");
-            turn += 1;
-        }
-        self.servers.push(server);
+        let name = self.free_name(&server);
+        self.servers.push(Server { name, ..server });
         self.write_servers();
         id
+    }
+
+    pub fn remake_server(&mut self, id: &str, given: Server) {
+        let given = Server { id: id.to_string(), ..given };
+        let name = self.free_name(&given);
+        self.change_server(id, |server| server.remake(Server { name, ..given }));
+    }
+
+    fn free_name(&self, server: &Server) -> String {
+        let taken = |name: &str| self.servers.iter().any(|known| known.id != server.id && known.name.eq_ignore_ascii_case(name));
+        std::iter::once(server.name.clone())
+            .chain((2..).map(|turn| format!("{} {turn}", server.name)))
+            .find(|name| !taken(name))
+            .unwrap_or_default()
     }
 
     pub fn drop_server(&mut self, id: &str) {
@@ -711,6 +742,7 @@ impl OrrynState {
     }
 
     fn write_servers(&mut self) {
+        served::join(&mut self.skills, &self.servers);
         if !self.ephemeral {
             let result = write_vault(self.servers_locked, storage::SERVERS_ENC, &self.servers);
             self.note_save(&result);
@@ -772,7 +804,17 @@ impl OrrynState {
         }
     }
 
+    pub fn change_ahead(&mut self, change: impl FnOnce(&mut Ahead)) {
+        let before = self.ahead.clone();
+        change(&mut self.ahead);
+        if self.ahead != before && !self.ephemeral {
+            let result = write_vault(false, storage::AHEAD_ENC, std::slice::from_ref(&self.ahead));
+            self.note_save(&result);
+        }
+    }
+
     pub fn save_memories(&mut self) -> Result<(), String> {
+        self.change_ahead(Ahead::forget_ideas);
         if let Some(starters) = self.starters.first_mut() {
             starters.made_at = 0;
             starters.questions.clear();
@@ -1040,7 +1082,8 @@ pub fn refresh_skills(state: &SharedState) {
     if state.read().ephemeral {
         return;
     }
-    let found = crate::skills::all();
+    let mut found = crate::skills::all();
+    served::join(&mut found, &state.read().servers);
     if state.read().skills != found {
         state.write().skills = found;
     }

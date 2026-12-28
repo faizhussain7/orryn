@@ -1,15 +1,50 @@
 package com.mfhapps.orryn;
 
+import android.content.Context;
 import android.content.Intent;
+import android.content.res.Configuration;
+import android.content.res.Resources;
 import android.os.Bundle;
 
 import dev.rune.RuneActivity;
+import dev.rune.RuneView;
 
 public final class OrrynActivity extends RuneActivity {
+    private Resources fitted;
+
+    @Override
+    protected void attachBaseContext(Context base) {
+        super.attachBaseContext(base);
+        fitted = OrrynSize.fitted(base);
+    }
+
+    @Override
+    public Resources getResources() {
+        return fitted == null ? super.getResources() : fitted;
+    }
+
+    @Override
+    public void onConfigurationChanged(Configuration now) {
+        super.onConfigurationChanged(now);
+        fitText();
+    }
+
+    void fitText() {
+        if (!OrrynSize.fit(getBaseContext(), fitted)) {
+            return;
+        }
+        RuneView view = getRuneView();
+        if (view.getWidth() > 0 && view.getHolder().getSurface().isValid()) {
+            view.surfaceChanged(view.getHolder(), 0, view.getWidth(), view.getHeight());
+        }
+        view.requestApplyInsets();
+    }
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         OrrynBridge.setActivity(this);
         super.onCreate(savedInstanceState);
+        fitText();
         OrrynUpdates.read(getIntent());
         OrrynAssist.read(getIntent());
     }

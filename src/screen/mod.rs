@@ -11,7 +11,9 @@ use crate::platform::screens::{self, Act};
 use crate::tools::{ToolCall, ToolOutput, plain_output};
 
 pub mod learned;
+pub mod pointer;
 mod rules;
+pub mod show;
 pub mod steps;
 
 pub use rules::{already_open, browser, check};
@@ -35,7 +37,7 @@ const PATIENCE: Duration = Duration::from_secs(30);
 const GLANCE: Duration = Duration::from_millis(100);
 const REFUSAL: Duration = Duration::from_millis(150);
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct App {
     pub id: String,
     pub name: String,
@@ -85,6 +87,7 @@ pub struct Work {
     pub apps: HashSet<String>,
     alone: bool,
     offered: Option<String>,
+    toward: Option<App>,
     left: Option<(String, &'static str)>,
     done: Vec<String>,
     fronts: HashMap<String, String>,
@@ -100,6 +103,7 @@ pub struct Work {
     picture: Option<Arc<[u8]>>,
     watch: Watch,
     pub trail: learned::Trail,
+    well: bool,
 }
 
 #[derive(Clone, Default)]
@@ -110,19 +114,20 @@ struct Told {
 }
 
 #[derive(Default)]
-struct Watch(bool);
+struct Watch(Option<show::Turn>);
 
 impl Watch {
-    fn begin(&mut self) {
-        if !std::mem::replace(&mut self.0, true) {
+    fn begin(&mut self, stop: &Arc<AtomicBool>) {
+        if self.0.is_none() {
             screens::watch(true);
+            self.0 = Some(show::begin(stop));
         }
     }
 }
 
 impl Drop for Watch {
     fn drop(&mut self) {
-        if self.0 {
+        if self.0.is_some() {
             screens::watch(false);
         }
     }
@@ -301,7 +306,8 @@ fn stepping(step: &Step) -> String {
         Step::Go(to) => format!("Opening {}…", to.name()),
         Step::Scroll { way, .. } => format!("Scrolling {} in {app}…", way.name()),
         Step::Swipe { way, .. } => format!("Swiping {} in {app}…", way.name()),
-        Step::Drag { from, to } => format!("Dragging {} to {} in {app}…", name(from), name(to)),
+        Step::Drag { from, to, app: there } if there.is_empty() => format!("Dragging {} to {} in {app}…", name(from), name(to)),
+        Step::Drag { from, app: there, .. } => format!("Dragging {} from {app} to {there}…", name(from)),
         Step::Zoom { closer, .. } => format!("Zooming {} in {app}…", if *closer { "in" } else { "out" }),
         Step::Find(words) => format!("Looking for “{}” in {app}…", short(words, 60)),
         Step::Wait { until, .. } if !until.is_empty() => format!("Waiting for “{}”…", short(until, 60)),
@@ -745,6 +751,13 @@ impl Work {
         Self { goal: short(goal, 400), stop, ..Self::default() }
     }
 
+    fn meet(&mut self, app: &App, screen: &Screen) {
+        self.fronts.insert(app.id.clone(), screen.id.clone());
+        if blocked(&screen.id, &screen.name).is_none() {
+            self.apps.extend([app.id.clone(), screen.id.clone()]);
+        }
+    }
+
     pub fn goal(&self) -> &str {
         &self.goal
     }
@@ -794,6 +807,95 @@ impl Work {
     pub fn forget(&mut self) {
         self.told.app.clear();
     }
+
+    pub fn finish(&self, answer: &str) {
+        let end = if self.stopped() { show::End::stopped() } else { show::End::told(answer, self.well) };
+        show::finish(&self.stop, end);
+    }
+}
+
+fn spot(on: &Target) -> Option<[i32; 4]> {
+    match on {
+        Target::Item(number) => item(*number)?.place,
+        Target::At(x, y) => Some(around(*x, *y)),
+        _ => None,
+    }
+}
+
+fn around(x: u16, y: u16) -> [i32; 4] {
+    [i32::from(x) - 25, i32::from(y) - 25, 50, 50]
+}
+
+fn target(step: &Step) -> Option<[i32; 4]> {
+    match step {
+        Step::Tap { on, .. } | Step::Point { on, .. } | Step::Scroll { on, .. } | Step::Swipe { on, .. } | Step::Zoom { on, .. } => {
+            spot(on)
+        }
+        Step::Type { into, .. } => spot(into),
+        Step::Drag { from, .. } => spot(from),
+        _ => None,
+    }
+}
+
+pub fn approach(call: &ToolCall, work: &mut Work) {
+    let ToolCall::Step(step) = call else {
+        return;
+    };
+    let app = screen_id();
+    if app.is_empty() || app == browse::ID {
+        return;
+    }
+    if work.watch.0.is_none() {
+        work.watch.begin(&work.stop);
+        show::say(&doing(call));
+    }
+    if let Some(place) = target(step).and_then(|place| screens::aim(&app, place).ok()) {
+        let wait = show::aim(&place);
+        work.rest(wait);
+    }
+}
+
+fn step_aside(work: &Work, end: Instant) {
+    let mut waited = false;
+    while !work.stopped() && Instant::now() < end && !show::went_on() && screens::busy() {
+        if !std::mem::replace(&mut waited, true) {
+            show::yours(true);
+        }
+        std::thread::sleep(GLANCE);
+    }
+    if waited {
+        show::yours(false);
+    }
+}
+
+fn reach(call: &ToolCall, work: &mut Work) {
+    let end = Instant::now() + PATIENCE;
+    if matches!(call, ToolCall::UseApp { .. }) {
+        show::home();
+    }
+    loop {
+        step_aside(work, end);
+        approach(call, work);
+        if work.stopped() || Instant::now() >= end || show::went_on() || !screens::busy() {
+            break;
+        }
+    }
+}
+
+fn touch(step: &Step, app: &str) {
+    match step {
+        Step::Tap { .. } => show::press(),
+        Step::Type { into: Target::Item(_), .. } => show::typing(true),
+        Step::Drag { to, app: there, .. } => {
+            show::press();
+            if there.is_empty()
+                && let Some(place) = spot(to).and_then(|place| screens::aim(app, place).ok())
+            {
+                show::carry(&place);
+            }
+        }
+        _ => {}
+    }
 }
 
 pub fn resume(work: &mut Work) -> Option<ToolOutput> {
@@ -825,6 +927,18 @@ fn center(on: &Target) -> Result<(u16, u16), String> {
         }
         _ => Ok((500, 500)),
     }
+}
+
+fn drop_place(name: &str, there: Screen) -> Result<(u16, u16), String> {
+    let inside = |item: &Item| {
+        item.place.is_some_and(|[x, y, wide, high]| {
+            (0..=1000).contains(&(x + wide / 2)) && (0..=1000).contains(&(y + high / 2))
+        })
+    };
+    let items: Vec<Item> = there.items.into_iter().filter(inside).collect();
+    let number = named(name, &items).map_err(|problem| format!("{problem}, looking in {}", there.name))?;
+    let [x, y, wide, high] = items[number - 1].place.unwrap_or_default();
+    Ok(((x + wide / 2) as u16, (y + high / 2) as u16))
 }
 
 fn holds(screen: &Screen, wanted: &str) -> bool {
@@ -963,18 +1077,14 @@ impl Hand<'_> {
             if Instant::now() > end || self.work.stopped() {
                 return Ok((screen, format!("“{until}” did not appear in {seconds} seconds.")));
             }
-            self.work.rest(BEAT);
+            self.work.rest(BEAT / 3);
         }
     }
 
     fn point(&self, on: &Target, say: &str) -> Result<(Screen, String), String> {
-        let place = match on {
-            Target::Item(number) => item(*number).and_then(|item| item.place).ok_or("That item has no place on the screen")?,
-            Target::At(x, y) => [i32::from(*x) - 25, i32::from(*y) - 25, 50, 50],
-            _ => return Err("Say which item to point at".into()),
-        };
+        spot(on).ok_or("Say which item to point at, one that has a place on the screen")?;
         let before = NOW.lock().as_ref().map(listed).unwrap_or_default();
-        screens::mark(self.app, Some((place, say)))?;
+        show::point(say);
         let end = Instant::now() + SHOWING;
         let outcome = loop {
             self.work.rest(BEAT);
@@ -989,7 +1099,7 @@ impl Hand<'_> {
                 Err(problem) => break Err(problem),
             }
         };
-        let _ = screens::mark(self.app, None);
+        show::rest();
         outcome
     }
 
@@ -1003,6 +1113,25 @@ impl Hand<'_> {
         }
         self.work.picture = Some(screens::picture(self.app)?);
         Ok((screen, "A picture of it follows. Places in it are counted 0 to 1000 across and down, for the step tap at.".into()))
+    }
+
+    fn carry(&mut self, from: &Target, to: &Target, app: &str) -> Result<(Screen, String), String> {
+        let there = self.work.toward.take().map_or_else(|| rules::find(app), Ok)?;
+        let (x, y) = center(from)?;
+        let (to_x, to_y) = match to {
+            Target::At(x, y) => (*x, *y),
+            Target::Named(name) => drop_place(name, screens::peek(&there, self.app)?)?,
+            Target::Focus => (500, 500),
+            Target::Item(_) => {
+                return Err(format!("Numbers are only for the app in front. Give the name of the place in {}", there.name));
+            }
+        };
+        let screen = screens::act(self.app, &Act::Drag { x, y, to_x, to_y, into: Some(&there) })?;
+        self.work.meet(&there, &screen);
+        if let Ok(place) = screens::aim(&there.id, around(to_x, to_y)) {
+            show::carry(&place);
+        }
+        Ok((screen, format!("It was dropped in {}, which is in front now.", there.name)))
     }
 
     fn act(&mut self, step: &Step) -> Result<(Screen, String), String> {
@@ -1040,10 +1169,11 @@ impl Hand<'_> {
                 let (x, y) = center(on)?;
                 plain(screens::act(self.app, &Act::Swipe { x, y, way: way.name() }))
             }
-            Step::Drag { from, to } => {
+            Step::Drag { from, to, app } if app.is_empty() => {
                 let ((x, y), (to_x, to_y)) = (center(from)?, center(to)?);
-                plain(screens::act(self.app, &Act::Drag { x, y, to_x, to_y }))
+                plain(screens::act(self.app, &Act::Drag { x, y, to_x, to_y, into: None }))
             }
+            Step::Drag { from, to, app } => self.carry(from, to, app),
             Step::Zoom { closer, on } => {
                 let (x, y) = center(on)?;
                 plain(screens::act(self.app, &Act::Zoom { x, y, closer: *closer }))
@@ -1068,11 +1198,7 @@ fn open_app(app: &str, link: &str, work: &mut Work) -> Result<(Screen, String), 
     if screen.id != found.id && !cfg!(target_os = "windows") {
         return Err(format!("{} came to the front instead of {}", screen.name, found.name));
     }
-    work.fronts.insert(found.id.clone(), screen.id.clone());
-    if blocked(&screen.id, &screen.name).is_none() {
-        work.apps.insert(found.id);
-        work.apps.insert(screen.id.clone());
-    }
+    work.meet(&found, &screen);
     if link.is_empty() && browser(&screen.name) {
         let site = rules::shows(&screen).map(|site| format!("It is on {} now. ", browse::host_of(&site))).unwrap_or_default();
         note.push_str(&format!(" {site}To go to another site in it, call use_app again with link."));
@@ -1139,16 +1265,21 @@ pub fn perform(call: &ToolCall, work: &mut Work) -> ToolOutput {
     let app = NOW.lock().as_ref().map(|now| now.id.clone()).unwrap_or_default();
     let web = app == browse::ID;
     let outside = matches!(call, ToolCall::UseApp { .. }) || matches!(call, ToolCall::Step(_)) && !web;
-    if outside {
-        work.watch.begin();
-    }
     let kept = learned::before(call);
-    let end = Instant::now() + PATIENCE;
-    while outside && !work.stopped() && Instant::now() < end && screens::busy() {
-        std::thread::sleep(GLANCE);
+    if outside {
+        work.watch.begin(&work.stop);
+    }
+    show::say(&doing(call));
+    if outside {
+        reach(call, work);
     }
     if work.stopped() {
         return failed("Stopped before this step. Nothing was pressed or typed.");
+    }
+    if let ToolCall::Step(step) = call
+        && outside
+    {
+        touch(step, &app);
     }
     let outcome = match call {
         ToolCall::Browse { url, find } => open_page(url, find, work),
@@ -1164,6 +1295,10 @@ pub fn perform(call: &ToolCall, work: &mut Work) -> ToolOutput {
         }),
         _ => Err("Nothing was done.".into()),
     };
+    if outside {
+        show::typing(false);
+    }
+    work.well = outcome.is_ok();
     if let Some(id) = work.offered.take_if(|_| outcome.is_ok()) {
         work.apps.insert(id);
     }
@@ -1183,6 +1318,7 @@ pub fn perform(call: &ToolCall, work: &mut Work) -> ToolOutput {
         }
         Err(problem) => {
             work.trail.fumble();
+            show::lost(&problem);
             match if web { browse::look() } else { screens::look() } {
                 Ok(screen) if !matches!(call, ToolCall::UseApp { .. } | ToolCall::Browse { .. }) => {
                     let label = format!("That step did not work: {}", problem.trim_end_matches('.'));
@@ -1202,7 +1338,9 @@ pub fn lost(problem: &str, work: &mut Work) -> ToolOutput {
     let label = format!("That step did not work: {}", problem.trim_end_matches('.'));
     let now = NOW.lock().clone();
     work.moved = false;
+    work.well = false;
     work.trail.fumble();
+    show::lost(problem);
     match now {
         Some(screen) if work.apps.contains(&screen.id) => report(work, screen, label, "", false),
         _ => failed(format!("{label}.")),

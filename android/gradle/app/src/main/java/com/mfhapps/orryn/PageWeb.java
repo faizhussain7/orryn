@@ -31,7 +31,8 @@ final class PageWeb {
     private PageWeb() {}
 
     @SuppressLint("SetJavaScriptEnabled")
-    static WebView create(Context context, java.util.function.Supplier<String> html, String policy, int paper, Listener listener) {
+    static WebView create(Context context, java.util.function.Supplier<String> html, String policy,
+            boolean online, int paper, Listener listener) {
         WebView view = new WebView(context);
         view.setBackgroundColor(paper);
         view.setOverScrollMode(View.OVER_SCROLL_NEVER);
@@ -45,7 +46,7 @@ final class PageWeb {
         view.setWebViewClient(new WebViewClient() {
             @Override
             public boolean shouldOverrideUrlLoading(WebView from, WebResourceRequest request) {
-                return true;
+                return !online || request.isForMainFrame() || !"https".equals(request.getUrl().getScheme());
             }
 
             @Override
@@ -55,6 +56,9 @@ final class PageWeb {
                     return null;
                 }
                 boolean ours = url.equals(HOME);
+                if (!ours && online && !request.isForMainFrame() && "https".equals(request.getUrl().getScheme())) {
+                    return null;
+                }
                 Map<String, String> headers = new HashMap<>();
                 headers.put("Content-Security-Policy", policy);
                 headers.put("Cache-Control", "no-store");

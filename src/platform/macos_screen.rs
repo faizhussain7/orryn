@@ -8,13 +8,13 @@ use objc2::runtime::AnyObject;
 use objc2::{class, msg_send};
 use objc2_app_kit::{NSApplicationActivationPolicy, NSRunningApplication, NSWorkspace};
 use objc2_core_foundation::{
-    CFArray, CFBoolean, CFData, CFNumber, CFRetained, CFString, CFType, CGPoint, CGSize,
+    CFArray, CFBoolean, CFData, CFNumber, CFRetained, CFString, CFType, CGPoint, CGRect, CGSize,
 };
 use objc2_foundation::{NSBundle, NSString};
 use parking_lot::Mutex;
 use serde_json::{Value, json};
 
-use super::desktop::{marked, moved, settled};
+use super::desktop::{arrived, marked, moved, settled, until};
 use super::macos::on_main;
 
 const OPENING: Duration = Duration::from_secs(12);
@@ -31,6 +31,9 @@ const ESCAPE: u16 = 53;
 const HARDWARE: i32 = 1;
 const ANY_INPUT: u32 = u32::MAX;
 const HOLD: Duration = Duration::from_millis(700);
+const ARRIVING: Duration = Duration::from_millis(150);
+const FILLING: Duration = Duration::from_millis(250);
+const LIFT: f64 = 14.0;
 const AROUND: usize = 25;
 const BUSY: i32 = -25204;
 const CLICKS: u32 = 1;
@@ -115,6 +118,9 @@ unsafe extern "C" {
         found: *mut *mut CFType,
     ) -> i32;
     fn AXUIElementGetPid(element: *const CFType, pid: *mut i32) -> i32;
+    fn CGGetDisplaysWithPoint(at: CGPoint, most: u32, found: *mut u32, count: *mut u32) -> i32;
+    fn CGMainDisplayID() -> u32;
+    fn CGDisplayBounds(display: u32) -> CGRect;
 }
 
 #[link(name = "Carbon", kind = "framework")]
@@ -548,15 +554,20 @@ fn launch(id: &str, link: &str) -> Result<(), String> {
     if !started {
         return Err("That app could not be opened".into());
     }
-    let asked = Instant::now();
-    while front().id != id {
-        if asked.elapsed() > OPENING {
-            return Err("The app did not come to the front".into());
-        }
-        std::thread::sleep(Duration::from_millis(200));
+    if !until(OPENING, || front().id == id) {
+        return Err("The app did not come to the front".into());
     }
-    std::thread::sleep(Duration::from_millis(400));
+    std::thread::sleep(ARRIVING);
     Ok(())
+}
+
+fn running(id: &str) -> Option<Front> {
+    let id = id.to_string();
+    on_main(move |_| {
+        let all = NSWorkspace::sharedWorkspace().runningApplications();
+        all.iter().map(|app| facts(&app)).find(|app| app.id == id)
+    })
+    .flatten()
 }
 
 fn ensure(id: &str) -> Result<Front, String> {
@@ -714,6 +725,12 @@ fn read(patient: bool) -> Result<Value, String> {
     if now.pid == std::process::id() as i32 {
         return Ok(json!({ "id": now.id, "name": now.name, "items": [] }));
     }
+    let (shown, seen) = view(&now, patient)?;
+    *SEEN.lock() = seen;
+    Ok(marked(json!({ "id": now.id, "name": now.name, "items": shown })))
+}
+
+fn view(now: &Front, patient: bool) -> Result<(Vec<Value>, Vec<Seen>), String> {
     let app = owned(unsafe { AXUIElementCreateApplication(now.pid) })
         .map(Node)
         .ok_or("The app could not be read")?;
@@ -745,10 +762,7 @@ fn read(patient: bool) -> Result<Value, String> {
         }
         let mut items = reader.items;
         items.sort_by_key(|(page, _, _)| browser && !page);
-        let (shown, seen): (Vec<Value>, Vec<Seen>) =
-            items.into_iter().map(|(_, item, seen)| (item, seen)).unzip();
-        *SEEN.lock() = seen;
-        return Ok(marked(json!({ "id": now.id, "name": now.name, "items": shown })));
+        return Ok(items.into_iter().map(|(_, item, seen)| (item, seen)).unzip());
     }
 }
 
@@ -836,18 +850,47 @@ fn wheel(at: CGPoint, across: f64, down: f64) {
     }
 }
 
-fn drag(from: CGPoint, to: CGPoint) {
-    const PARTS: i32 = 24;
-    mouse(5, from, 0, 0);
-    mouse(1, from, 0, 1);
+fn grab(at: CGPoint) {
+    mouse(5, at, 0, 0);
+    mouse(1, at, 0, 1);
     std::thread::sleep(HOLD / 3);
-    for part in 1..=PARTS {
-        let share = f64::from(part) / f64::from(PARTS);
+}
+
+fn glide(from: CGPoint, to: CGPoint, parts: i32) {
+    for part in 1..=parts {
+        let share = f64::from(part) / f64::from(parts);
         let at = CGPoint { x: from.x + (to.x - from.x) * share, y: from.y + (to.y - from.y) * share };
         mouse(6, at, 0, 1);
     }
     std::thread::sleep(HOLD / 3);
+}
+
+fn drag(from: CGPoint, to: CGPoint) {
+    grab(from);
+    glide(from, to, 24);
     mouse(2, to, 0, 1);
+}
+
+fn carry(from: CGPoint, id: &str, x: f64, y: f64) -> Result<(), String> {
+    let lifted = CGPoint { x: from.x + LIFT, y: from.y + LIFT };
+    grab(from);
+    glide(from, lifted, 6);
+    let place = launch(id, "").and_then(|()| {
+        let there = front();
+        belongs(&there, frame(&there)?.at(x, y))
+    });
+    match place {
+        Ok(to) => {
+            glide(lifted, to, 30);
+            mouse(2, to, 0, 1);
+            Ok(())
+        }
+        Err(problem) => {
+            key(ESCAPE, 0);
+            mouse(2, lifted, 0, 1);
+            Err(problem)
+        }
+    }
 }
 
 fn typed(letter: char) -> Option<(u16, u64)> {
@@ -929,8 +972,22 @@ fn chosen(item: usize) -> Result<Seen, String> {
 
 pub fn open(id: &str, _name: &str, link: &str) -> Result<Value, String> {
     launch(id, link)?;
-    read(true)?;
-    after()
+    arrived(read)
+}
+
+pub fn peek(id: &str, _name: &str, back: &str) -> Result<Value, String> {
+    let there = match running(id).filter(|app| frame(app).is_ok()) {
+        Some(there) => there,
+        None => {
+            launch(id, "")?;
+            let there = front();
+            view(&there, true)?;
+            launch(back, "")?;
+            there
+        }
+    };
+    let (items, _) = view(&there, true)?;
+    Ok(json!({ "id": there.id, "name": there.name, "items": items }))
 }
 
 pub fn look() -> Result<Value, String> {
@@ -976,11 +1033,10 @@ pub fn type_text(id: &str, item: usize, text: &str) -> Result<Value, String> {
         return Err("That item is not a text field".into());
     }
     let focused = found.node.set("AXFocused", CFBoolean::new(true));
-    std::thread::sleep(Duration::from_millis(120));
+    std::thread::sleep(Duration::from_millis(60));
     let value = CFString::from_str(text);
     found.node.set("AXValue", &value);
-    std::thread::sleep(Duration::from_millis(150));
-    if clean(&found.node.text("AXValue")) != clean(text) {
+    if !until(FILLING, || clean(&found.node.text("AXValue")) == clean(text)) {
         if !focused {
             match found.node.place() {
                 Some(place) => click(place, "press"),
@@ -1074,24 +1130,50 @@ fn frame(now: &Front) -> Result<Place, String> {
         .ok_or_else(|| format!("{} has no open window", now.name))
 }
 
-fn belongs(now: &Front, at: CGPoint) -> Result<CGPoint, String> {
-    let mut found = null_mut();
-    let hit = owned(unsafe { AXUIElementCreateSystemWide() }).and_then(|root| {
-        let raw = CFRetained::as_ptr(&root).as_ptr();
-        let outcome = unsafe { AXUIElementCopyElementAtPosition(raw, at.x as f32, at.y as f32, &mut found) };
-        owned(found).filter(|_| outcome == 0)
-    });
-    let mut pid = now.pid;
-    if let Some(hit) = hit {
-        unsafe { AXUIElementGetPid(CFRetained::as_ptr(&hit).as_ptr(), &mut pid) };
-    }
-    if pid == now.pid { Ok(at) } else { Err("Something else covers that place".into()) }
+fn hit(root: *mut CFType, at: CGPoint) -> Option<(Node, i32)> {
+    let root = owned(root)?;
+    let (mut found, mut pid) = (null_mut(), 0);
+    let outcome = unsafe {
+        AXUIElementCopyElementAtPosition(CFRetained::as_ptr(&root).as_ptr(), at.x as f32, at.y as f32, &mut found)
+    };
+    let found = Node(owned(found).filter(|_| outcome == 0)?);
+    unsafe { AXUIElementGetPid(found.raw(), &mut pid) };
+    Some((found, pid))
 }
 
-pub fn real(id: &str, [x, y, wide, high]: [f64; 4]) -> Result<(f64, f64, f64, f64), String> {
+fn floats(node: &Node) -> bool {
+    let window = if node.text("AXRole") == "AXWindow" { Some(node.clone()) } else { node.get("AXWindow").map(Node) };
+    window.is_none_or(|window| window.text("AXSubrole") != "AXStandardWindow")
+}
+
+fn belongs(now: &Front, at: CGPoint) -> Result<CGPoint, String> {
+    let own = std::process::id() as i32;
+    let covered = match hit(unsafe { AXUIElementCreateSystemWide() }, at) {
+        Some((node, pid)) if pid == own && now.pid != own && floats(&node) => {
+            hit(unsafe { AXUIElementCreateApplication(now.pid) }, at).is_none()
+        }
+        Some((_, pid)) => pid != now.pid,
+        None => false,
+    };
+    if covered { Err("Something else covers that place".into()) } else { Ok(at) }
+}
+
+pub fn aim(id: &str, [x, y, wide, high]: [f64; 4]) -> Result<Value, String> {
     let whole = frame(&ensure(id)?)?;
     let at = whole.at(x, y);
-    Ok((at.x, at.y, whole.wide * wide / 1000.0, whole.high * high / 1000.0))
+    let (wide, high) = (whole.wide * wide / 1000.0, whole.high * high / 1000.0);
+    let middle = CGPoint { x: at.x + wide / 2.0, y: at.y + high / 2.0 };
+    let (mut display, mut found) = (0, 0);
+    let outcome = unsafe { CGGetDisplaysWithPoint(middle, 1, &mut display, &mut found) };
+    if outcome != 0 || found == 0 {
+        display = unsafe { CGMainDisplayID() };
+    }
+    let room = unsafe { CGDisplayBounds(display) };
+    Ok(json!({
+        "display": display,
+        "area": [at.x - room.origin.x, at.y - room.origin.y, wide, high],
+        "room": [room.size.width, room.size.height],
+    }))
 }
 
 pub fn picture(id: &str, path: &str) -> Result<(), String> {
@@ -1154,7 +1236,13 @@ pub fn act(id: &str, act: &Value) -> Result<Value, String> {
             roll((-across, -down))?;
         }
         "swipe" => roll(opposite(word("way")))?,
-        "drag" => drag(spot("x", "y")?, spot("to_x", "to_y")?),
+        "drag" => match act["into"]["id"].as_str() {
+            Some(into) => {
+                let share = |key: &str| act[key].as_f64().unwrap_or(500.0);
+                carry(spot("x", "y")?, into, share("to_x"), share("to_y"))?;
+            }
+            None => drag(spot("x", "y")?, spot("to_x", "to_y")?),
+        },
         "zoom" => combination(if act["closer"] == true { "=" } else { "-" }, &[json!("cmd")])?,
         _ => return Err("That step is not supported here".into()),
     }
