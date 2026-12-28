@@ -60,7 +60,8 @@ use serde_json::Value;
 
 #[cfg(feature = "llm")]
 use crate::models::local_path;
-use crate::models::{ModelInfo, ModelStatus};
+use crate::cloud::CloudEngine;
+use crate::models::{ModelId, ModelInfo};
 use crate::state::SharedState;
 
 pub use echo::EchoEngine;
@@ -131,6 +132,7 @@ pub struct GenerationStats {
     pub tok_per_sec: f32,
     pub truncated: bool,
     pub looped: bool,
+    pub notice: Option<String>,
 }
 
 static ASKING: AtomicU32 = AtomicU32::new(0);
@@ -173,10 +175,15 @@ pub fn context() -> Option<(u32, u32)> {
     (size > 0).then(|| (CONTEXT_USED.load(Ordering::Relaxed), size))
 }
 
-#[cfg_attr(not(feature = "llm"), allow(dead_code))]
-fn note_context(used: u32, size: u32) {
+pub fn note_context(used: u32, size: u32) {
     CONTEXT_USED.store(used, Ordering::Relaxed);
     CONTEXT_SIZE.store(size, Ordering::Relaxed);
+}
+
+pub fn expect_context(size: u32) {
+    if CONTEXT_SIZE.load(Ordering::Relaxed) != size {
+        note_context(0, size);
+    }
 }
 
 pub trait InferenceEngine: Send + Sync {
@@ -237,40 +244,40 @@ pub struct Wish {
     gentle: bool,
 }
 
-pub fn build_engine(
-    state: &SharedState,
-    think: Option<usize>,
-    page: bool,
-) -> Box<dyn InferenceEngine> {
-    engine(state, Wish { think, page, ..Wish::default() })
+pub type Cloud<'a> = Option<&'a ModelId>;
+
+pub fn build_engine(state: &SharedState, cloud: Cloud, think: Option<usize>, page: bool) -> Box<dyn InferenceEngine> {
+    engine(state, cloud, Wish { think, page, ..Wish::default() })
 }
 
 pub fn build_closing_engine(
     state: &SharedState,
+    cloud: Cloud,
     think: Option<usize>,
     page: bool,
     steady: bool,
 ) -> Box<dyn InferenceEngine> {
-    engine(state, Wish { shape: Shape::Words, think, page, steady, ..Wish::default() })
+    engine(state, cloud, Wish { shape: Shape::Words, think, page, steady, ..Wish::default() })
 }
 
-pub fn build_step_engine(state: &SharedState, think: Option<usize>) -> Box<dyn InferenceEngine> {
-    engine(state, Wish { think, steady: true, ..Wish::default() })
+pub fn build_step_engine(state: &SharedState, cloud: Cloud, think: Option<usize>) -> Box<dyn InferenceEngine> {
+    engine(state, cloud, Wish { think, steady: true, ..Wish::default() })
 }
 
-pub fn build_shaped_engine(state: &SharedState, shape: Shape) -> Box<dyn InferenceEngine> {
-    engine(state, Wish { shape, steady: true, ..Wish::default() })
+pub fn build_shaped_engine(state: &SharedState, cloud: Cloud, shape: Shape) -> Box<dyn InferenceEngine> {
+    engine(state, cloud, Wish { shape, steady: true, ..Wish::default() })
 }
 
 pub fn build_helper_engine(
     state: &SharedState,
+    cloud: Cloud,
     model: Option<&ModelInfo>,
     shape: Shape,
     think: Option<usize>,
 ) -> Result<Box<dyn InferenceEngine>, String> {
     let wish = Wish { shape, think, steady: true, ..Wish::default() };
     let Some(model) = model else {
-        return Ok(engine(state, wish));
+        return Ok(engine(state, cloud, wish));
     };
     #[cfg(test)]
     if let Some(engine) = scripted::engine(state, shape, &model.name) {
@@ -280,32 +287,19 @@ pub fn build_helper_engine(
 }
 
 pub fn build_quiet_engine(state: &SharedState) -> Box<dyn InferenceEngine> {
-    engine(state, Wish::default())
+    engine(state, None, Wish::default())
 }
 
-fn engine(state: &SharedState, wish: Wish) -> Box<dyn InferenceEngine> {
+fn engine(state: &SharedState, cloud: Cloud, wish: Wish) -> Box<dyn InferenceEngine> {
     #[cfg(test)]
     if let Some(engine) = scripted::engine(state, wish.shape, "") {
         return engine;
     }
+    if let Some(engine) = cloud.and_then(|id| in_cloud(state, id, wish)) {
+        return engine;
+    }
     let guard = state.read();
-    let active = guard.settings.active_model.clone();
-    let info = active.as_ref().and_then(|id| guard.find_model(id));
-    let ready = active
-        .as_ref()
-        .map(|id| guard.model_status.get(id) == Some(&ModelStatus::Downloaded))
-        .unwrap_or(false);
-
-    let info = if ready {
-        info
-    } else {
-        guard
-            .catalog
-            .iter()
-            .find(|m| guard.model_status.get(&m.id) == Some(&ModelStatus::Downloaded))
-            .cloned()
-    };
-
+    let info = guard.local_model().cloned();
     let downloading_name = guard
         .downloads
         .iter()
@@ -318,6 +312,18 @@ fn engine(state: &SharedState, wish: Wish) -> Box<dyn InferenceEngine> {
     };
     open(state, &info, wish)
         .unwrap_or_else(|problem| Box::new(EchoEngine::download_only(&info.name, &problem)))
+}
+
+fn in_cloud(state: &SharedState, id: &ModelId, wish: Wish) -> Option<Box<dyn InferenceEngine>> {
+    let (account, model) = state.read().cloud(id).map(|(account, model)| (account.clone(), model.clone()))?;
+    expect_context(model.context);
+    let shared = state.clone();
+    let local = move || {
+        let info = shared.read().local_model().cloned()?;
+        let name = crate::chat::short_model_name(&info.name);
+        Some(open(&shared, &info, wish).map(|engine| (name, engine)))
+    };
+    Some(Box::new(CloudEngine::new(state, &account, &model, wish.shape, Box::new(local))))
 }
 
 pub fn open_engine(state: &SharedState, info: &ModelInfo) -> Result<Box<dyn InferenceEngine>, String> {

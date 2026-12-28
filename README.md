@@ -20,7 +20,7 @@
 <p align="center">
   <a href="https://github.com/faizhussain7/orryn/releases/latest"><b>Download</b></a> &nbsp;|&nbsp;
   <a href="#what-orryn-is">What it is</a> &nbsp;|&nbsp;
-  <a href="#new-in-60">What's new</a> &nbsp;|&nbsp;
+  <a href="#new-in-70">What's new</a> &nbsp;|&nbsp;
   <a href="#private-by-design">Privacy</a> &nbsp;|&nbsp;
   <a href="#how-it-compares">Compare</a> &nbsp;|&nbsp;
   <a href="#what-it-is-built-with">Built with</a> &nbsp;|&nbsp;
@@ -31,7 +31,7 @@
 
 Orryn is a personal AI app for Android, macOS and Windows. You can chat with it, talk to it, or call it over whatever you are doing. It writes and explains, reads your documents, answers questions about the app in front of you, and carries out tasks in your files and other apps.
 
-The part that thinks is an open model you choose and download once. It runs on your phone or computer, so there is no Orryn server in the middle, no account to make, and chat keeps working with the internet off.
+The part that thinks is an open model you choose and download once. It runs on your phone or computer, so there is no Orryn server in the middle, no account to make, and chat keeps working with the internet off. If you want a bigger model now and then, you can connect one in the cloud with your own account. That stays off until you choose it.
 
 **From question to answer**
 
@@ -78,7 +78,23 @@ The part that thinks is an open model you choose and download once. It runs on y
   Same film, other soundtracks: <a href="docs/media/orryn-launch-close-up.mp4">Close Up</a> or <a href="docs/media/orryn-launch-skyline.mp4">Skyline</a>
 </p>
 
-## New in 6.0
+## New in 7.0
+
+**Use a bigger model from the cloud when you want one, with your own account, and decide what it may see.**
+
+<p align="center">
+  <img src="docs/media/cloud.png" alt="The Cloud models page in Settings, with OpenRouter connected, free models marked and the number of free messages left" width="860">
+</p>
+
+- **Your own account or key.** Sign in to OpenRouter or ChatGPT in your browser, or paste a key for Claude, OpenAI, Gemini or Groq. Any server that speaks the OpenAI format works too, such as Ollama or LM Studio on another computer.
+- **Free models, with the small print.** Orryn marks the free ones, shows how many messages are left when the service tells it, and says which services may read or train on what you send.
+- **It asks before private things go out.** Memories, files, photos, screen text, app data and earlier answers from your device each have their own rule: allow, ask or off. They start on ask.
+- **It carries on without the cloud.** When a free limit is reached or the connection drops, a model on your device answers instead and the reply says so.
+- **No fixed number of steps.** A long task goes on for as long as it gets somewhere. Orryn stops it when it goes in circles, keeps failing, or you press Stop.
+
+Full release notes for [7.0.0](docs/releases/7.0.0.md), and [every earlier version](https://github.com/faizhussain7/orryn/releases)
+
+## Whole tasks, services and skills
 
 **Orryn works through whole tasks in your apps, connects to services you use, learns skills, and hands a separate job to a helper.**
 
@@ -102,8 +118,6 @@ The part that thinks is an open model you choose and download once. It runs on y
     <td valign="top"><b>Helpers.</b> The model hands over a separate job, such as reading a whole long file, and gets back a short result.</td>
   </tr>
 </table>
-
-Full release notes for [6.1.1](docs/releases/6.1.1.md), and [every earlier version](https://github.com/faizhussain7/orryn/releases)
 
 ## Photos, search and chats in order
 
@@ -147,13 +161,13 @@ Orryn is an assistant you can reach over any app, not only an app you open.
 - **It works out which language you speak.** Speak any of 36 languages and Orryn answers in the same one, and stays in it until you change. You can also name the languages you use, which makes it more exact.
 - **Ask about what is on your screen.** "What is on this screen?" or "Reply that I will be late". Orryn reads the text of the app in front and keeps reading it for your next questions until you tap its name away. **Insert** puts the reply into the box you were typing in.
 - **Dictate into any app.** Hold <kbd>Option</kbd>/<kbd>Alt</kbd> <kbd>Shift</kbd> <kbd>D</kbd> on a computer. On Android, Orryn can also be the voice input for apps that ask for one.
-- **Live translation.** Pick two languages and talk. Each side is said in the other language by the model you downloaded.
+- **Live translation.** Pick two languages and talk. Each side is said in the other language by the model you chat with.
 - **Routines.** Give a request a short name such as "Good morning", then say it, type it, or let it start at a set time while Orryn is running.
 - **Quick commands without the model**: timers, volume, music, time, battery and opening apps.
 - **Replies you can use**: quizzes that keep score, timers that ring, cards to flip through, charts and sliders.
 - **An Activity page** lists what Orryn did and can undo files it saved.
 
-Voice needs one download of about 407 MB. A second one of about 279 MB, used only for Hindi, Urdu, Arabic, Persian and other Indian languages, makes those clearer. [Every part is listed below](#what-it-is-built-with). Hearing, speaking and translating happen on your device. From a locked phone Orryn does not use your memories or device tools.
+Voice needs one download of about 407 MB. A second one of about 279 MB, used only for Hindi, Urdu, Arabic, Persian and other Indian languages, makes those clearer. [Every part is listed below](#what-it-is-built-with). Hearing and speaking always happen on your device. From a locked phone Orryn does not use your memories or device tools.
 
 ## It gets things done
 
@@ -182,15 +196,16 @@ Ask for the result, and Orryn works through the steps in front of you.
 
 | | |
 |---|---|
-| **Where replies are made** | On your device, with llama.cpp |
+| **Where replies are made** | On your device, with llama.cpp. If you choose a cloud model, at the service you connected |
+| **What a cloud model gets** | What you type, web pages it reads, the skills it uses and the names of tools. Memories, files, photos, app data and earlier answers from your device go only as you allow. Keys and sign-ins are encrypted on your device and left out of backups |
 | **Chats, photos and memories** | Encrypted with ChaCha20-Poly1305 |
 | **Backups** | One file, locked with your password. Nobody can open it without the password, so keep it safe |
 | **The key** | Protected by Android Keystore, macOS Keychain or Windows Credential Manager |
 | **The browser** | Orryn's own, with its tabs, bookmarks and history kept apart from your everyday browser. The model can also use it: wait for a page, read exact parts, use tabs, take screenshots and download files you approve |
 | **What the model is told** | A short note about its tools and layouts, [public in the code](src/tools/registry.rs). With device tools, Web and Rich replies all off, there is no built-in system prompt. Saved memories and anything you attach or search for are added only when you use them |
-| **Limits** | No message cap and no plan. Your model and hardware set the pace, and one reply can take up to 40 steps on a phone or 80 on a computer |
+| **Limits** | No message cap, no plan and no fixed number of steps. Your model and hardware set the pace. A cloud service has its own limits |
 | **Downloaded models** | Checked against their published SHA-256 |
-| **When it goes online** | Listing and downloading models from Hugging Face, the voice files from GitHub and Hugging Face if you turn voice on, the helper files for photos and search if you want them, the web features and services you turn on, pages you open in the browser and an update check on GitHub at launch, and about twice a day on Android, that you can turn off |
+| **When it goes online** | Listing and downloading models from Hugging Face, the voice files from GitHub and Hugging Face if you turn voice on, the helper files for photos and search if you want them, the web features, services and cloud models you turn on, pages you open in the browser and an update check on GitHub at launch, and about twice a day on Android, that you can turn off |
 
 Encryption covers chats, their photos and memories. Settings, downloaded models and browsing data are stored as ordinary files. Details and limits are in [SECURITY.md](SECURITY.md).
 
@@ -234,7 +249,7 @@ Tables, code, diagrams and math are drawn as part of the reply. Ask for a calcul
 
 ## What it is built with
 
-Orryn is one Rust app on every platform. The models are open, and all of them run on your device.
+Orryn is one Rust app on every platform. The models listed here are open and run on your device.
 
 | Part | What does the work |
 |---|---|
@@ -266,6 +281,7 @@ Languages Supertonic does not speak use the voices your device already has. The 
 | [src/llm/](src/llm/) | Loading a model, writing replies, thinking and stopping loops |
 | [src/agent.rs](src/agent.rs) and [src/tools/](src/tools/) | Working through a request step by step, and the tools the model can use |
 | [src/screen/](src/screen/) | Using other apps: reading the screen, taking steps and remembering tasks |
+| [src/cloud/](src/cloud/) | Cloud models: signing in, limits and the formats each service speaks |
 | [src/mcp/](src/mcp/) and [src/skills/](src/skills/) | Services and skills |
 | [src/voice/](src/voice/) | Hearing, speaking, the wake word and languages |
 | [src/models/](src/models/) | Finding, judging and downloading models |
@@ -296,6 +312,7 @@ One interface adapts to portrait, landscape and desktop windows, in dark or ligh
 <summary><b>Chat and models</b></summary>
 
 - **Offline chat** through llama.cpp once a model is downloaded.
+- **Cloud models if you want them**, with your own account or key, or from a server of your own. The chat always shows when one is in use.
 - **Tools that fit the model.** Orryn reads how each model you download expects to call tools, and checks how well it does.
 - **Context that follows the model**, growing with the chat up to what the model supports and the device's memory can hold.
 - **Thinking on Auto**, so reasoning models think about hard questions and answer simple ones straight away. It can also be always on, off or limited in length.

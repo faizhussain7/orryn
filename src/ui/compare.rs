@@ -1,7 +1,7 @@
 use rune::{El, ScrollSpec, Tx, col, el, icon, row};
 use rune_kit::Kit;
 
-use super::models::maker_logo;
+use super::models::{doorway, maker_logo};
 use super::theme::{self, Kind, Pal, button, chip, display, entry, field, icon_button, label, pill, strong};
 use super::{App, COLUMN, Layout, Sheet, Tab, downloaded, icons};
 use crate::compare::{Side, Stage};
@@ -74,34 +74,8 @@ pub fn bar(app: &App, pal: &Pal) -> Option<El> {
 }
 
 pub fn invite(pal: &Pal) -> El {
-    row()
-        .key("compare-open")
-        .role("button")
-        .label("Compare two models")
-        .focusable(true)
-        .w_full()
-        .min_h(60.0)
-        .px(16.0)
-        .py(10.0)
-        .gap(14.0)
-        .radius(20.0)
-        .center_y()
-        .shrink()
-        .fill(pal.card)
-        .border(1.0, pal.border)
-        .hover(pal.raised)
-        .press_scale(0.985)
+    doorway(pal, "compare-open", &icons::COMPARE, "Compare two models", "Ask both the same question and keep the better one")
         .on_press(|app: &mut App, tx: &mut Tx| app.open_compare(tx))
-        .child(icon(&icons::COMPARE, 20.0).color(pal.accent).shrink())
-        .child(
-            col()
-                .grow(1.0)
-                .min_w(0.0)
-                .gap(2.0)
-                .child(strong("Compare two models", 14.0, pal.text))
-                .child(label("Ask both the same question and keep the better one", 12.5, pal.muted).w_full().wrap()),
-        )
-        .child(icon(&icons::NEXT, 16.0).color(pal.muted).shrink())
 }
 
 fn status(side: &Side) -> Option<String> {

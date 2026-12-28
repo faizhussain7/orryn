@@ -1,8 +1,8 @@
 use rune::{El, Tx, col, el, icon, row};
-use rune_kit::{Kit, Switch};
+use rune_kit::{Kit, Spinner, Switch};
 
-use super::super::motion::{chevron, unfold};
-use super::super::theme::{Pal, label, pill};
+use super::super::motion::{LOOP, chevron, unfold};
+use super::super::theme::{Kind, Pal, button, label, pill};
 use super::super::{App, icons};
 use super::heading;
 use crate::state::AppSettings;
@@ -103,12 +103,31 @@ pub fn system(pal: &Pal, screen: &'static str, title: &'static str) -> El {
 }
 
 pub fn link(pal: &Pal, title: &'static str, hint: &str, to: &'static str) -> El {
-    leads(pal, title, hint).on_press(move |app: &mut App, tx: &mut Tx| {
-        if !crate::support::visit(to) {
-            tx.copy(to.to_string());
-            app.say("No browser could be opened. Link copied", tx);
-        }
-    })
+    leads(pal, title, hint).on_press(move |app: &mut App, tx: &mut Tx| app.visit(to, tx))
+}
+
+pub fn waits(
+    pal: &Pal,
+    kit: &Kit,
+    words: &str,
+    page: Option<String>,
+    cancel: impl Fn(&mut App) + Send + Sync + 'static,
+) -> El {
+    let again = page.map(|page| {
+        button(pal, "waits-browser", "Open again", Kind::Secondary)
+            .on_press(move |app: &mut App, tx: &mut Tx| app.visit(&page, tx))
+    });
+    row()
+        .w_full()
+        .gap(10.0)
+        .center_y()
+        .child(Spinner::new().fps(LOOP).build(kit).size(14.0, 14.0))
+        .child(label(words, 13.0, pal.secondary).grow(1.0).min_w(0.0).wrap())
+        .children(again)
+        .child(button(pal, "waits-cancel", "Cancel", Kind::Ghost).on_press(move |app: &mut App, tx: &mut Tx| {
+            cancel(app);
+            tx.request_poll();
+        }))
 }
 
 pub fn switch(
@@ -193,6 +212,13 @@ pub fn choice(
 }
 
 impl App {
+    pub fn visit(&mut self, page: &str, tx: &mut Tx) {
+        if !crate::support::visit(page) {
+            tx.copy(page.to_string());
+            self.say("No browser could be opened. Link copied", tx);
+        }
+    }
+
     pub fn set_choice(&mut self, set: fn(&mut AppSettings, u64), value: u64, tx: &mut Tx) {
         {
             let mut state = self.state.write();

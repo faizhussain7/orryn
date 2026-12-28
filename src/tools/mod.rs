@@ -1000,6 +1000,7 @@ pub(crate) fn plain_output(label: &str, ok: bool, text: String) -> ToolOutput {
 pub enum Always {
     Mode(Access),
     Tool { server: String, tool: String },
+    Cloud(crate::cloud::Kind),
 }
 
 impl Always {
@@ -1007,6 +1008,7 @@ impl Always {
         match self {
             Self::Mode(access) => format!("{accept}, then {}", access.label().to_lowercase()),
             Self::Tool { .. } => "Always allow this tool".into(),
+            Self::Cloud(kind) => format!("Always send {}", kind.title().to_lowercase()),
         }
     }
 
@@ -1019,6 +1021,10 @@ impl Always {
             }
             Self::Tool { server, tool } => {
                 state.change_server(server, |server| server.set_rule(tool, crate::mcp::Rule::Allow));
+            }
+            Self::Cloud(kind) => {
+                state.settings.cloud.set(*kind, crate::mcp::Rule::Allow);
+                state.save_settings();
             }
         }
     }

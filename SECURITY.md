@@ -20,7 +20,17 @@ Only the latest release on `main` receives security fixes.
 - Chats and memories are encrypted at rest with ChaCha20-Poly1305.
 - The vault key is protected by Android Keystore, macOS Keychain or Windows
   Credential Manager.
-- Inference runs on the device. Network access is used to browse and download
+- Inference runs on the device unless you connect and choose a cloud model. Then
+  what you type, the web pages it reads, the skills it uses and the names and
+  descriptions of tools go to that service. Memories, files and command output,
+  photos and screen pictures, app and personal data, and earlier answers made on
+  the device each follow your rule for them: Allow, Ask or Off. They start on Ask.
+  Work Orryn does by itself in the background never goes to a cloud model.
+- Keys and sign-ins for cloud models are encrypted like chats, are left out of
+  backups and are sent only to the service they belong to. An address you add
+  must use https unless it is on your own network. The service's own rules decide
+  what it keeps.
+- Network access is also used to browse and download
   models from Hugging Face, to show their details and maker logos (cached on the
   device), and for web lookups, Wikipedia pictures and live links that you
   switch on with Web search. A live link is loaded from its own site, which sees
@@ -53,7 +63,7 @@ Only the latest release on `main` receives security fixes.
 - Orryn refuses installers, terminals, password apps and known
   banking and payment apps by name, and does not type into password fields. The
   list cannot name every such app. What it reads from a screen goes only to the
-  model on your device, and the web is blocked for the rest of that reply.
+  model you chose, following the rule above when that is a cloud model, and the web is blocked for the rest of that reply.
 - The model can only read web pages that you linked or that a search returned.
 - Downloaded model files are checked against their published SHA-256.
 

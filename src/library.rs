@@ -400,9 +400,7 @@ impl Library {
 
     pub fn activate(&mut self, id: ModelId, state: &SharedState) {
         let mut guard = state.write();
-        guard.settings.active_model = Some(id);
-        guard.sync_engine_label();
-        guard.save_settings();
+        guard.use_model(id);
         self.status = guard.engine_label.clone();
         drop(guard);
         crate::agent::prepare(state);
@@ -508,12 +506,10 @@ impl Library {
                     .iter()
                     .find(|m| crate::models::safe_filename(&m.filename) == file)
                     .map(|m| m.id.clone());
-                if let Some(id) = found {
-                    guard.settings.active_model = Some(id);
-                }
                 guard.refresh_device();
-                guard.sync_engine_label();
-                guard.save_settings();
+                if let Some(id) = found {
+                    guard.use_model(id);
+                }
                 guard.save_catalog_cache();
                 self.status = format!("Added {file}");
             }
@@ -538,10 +534,8 @@ impl Library {
                     .model_status
                     .insert(id.clone(), ModelStatus::Downloaded);
                 guard.downloads.remove(&id);
-                guard.settings.active_model = Some(id);
                 guard.refresh_device();
-                guard.sync_engine_label();
-                guard.save_settings();
+                guard.use_model(id);
                 guard.save_catalog_cache();
                 self.status = format!("{name} ready");
                 if alerts {

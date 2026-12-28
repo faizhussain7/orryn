@@ -2,6 +2,7 @@ use super::settings::Page;
 use super::{App, Sheet, Tab};
 use crate::agent::{AgentStep, StepKind};
 use crate::chat::Message;
+use crate::cloud::{Account, Limits, Model, Plan, Service};
 use crate::compare::{Side, Stage};
 use crate::genui::{ChartBar, ChecklistItem, MetricItem, UiBlock};
 use crate::models::{ModelStatus, RepoFacts};
@@ -113,6 +114,50 @@ pub const SCENES: &[Scene] = &[
     ("set-routine-new", |app| {
         setting(app, Page::Routines);
         app.draft = Some(super::settings::Draft::sample());
+    }),
+    ("set-cloud", |app| setting(app, Page::Cloud)),
+    ("set-cloud-key", |app| {
+        setting(app, Page::Cloud);
+        app.clouds.open = Some(crate::cloud::door(Service::Gemini));
+    }),
+    ("set-cloud-sign-in", |app| {
+        setting(app, Page::Cloud);
+        crate::cloud::set(&crate::cloud::door(Service::ChatGpt), crate::cloud::Phase::Browser("https://example.com".into()));
+        app.clouds.open = Some(crate::cloud::door(Service::ChatGpt));
+    }),
+    ("set-cloud-open", |app| {
+        clouds(app);
+        setting(app, Page::Cloud);
+        app.clouds.open = Some("router".into());
+    }),
+    ("set-cloud-plan", |app| {
+        clouds(app);
+        setting(app, Page::Cloud);
+        app.clouds.open = Some("plan".into());
+        app.clouds.welcome = true;
+    }),
+    ("cloud-pick", |app| {
+        rivals(app);
+        clouds(app);
+        app.tab = Tab::Chat;
+        app.sheet = Some(Sheet::Switcher);
+    }),
+    ("cloud-ask", |app| {
+        conversation(app);
+        clouds(app);
+        if let Some(message) = app.chat.messages.last_mut() {
+            message.streaming = true;
+            message.body.clear();
+            message.ask = Some(crate::tools::Approval {
+                id: 1,
+                title: "Send this to the cloud?",
+                text: "3 memories that fit this question".into(),
+                note: Some("Large Open 120B runs at OpenRouter, outside this device. Orryn asks about memories once in each chat.".into()),
+                accept: "Send",
+                always: Some(crate::tools::Always::Cloud(crate::cloud::Kind::Memories)),
+                rest: false,
+            });
+        }
     }),
     ("set-mcp", |app| setting(app, Page::Mcp)),
     ("set-mcp-open", |app| {
@@ -579,6 +624,52 @@ fn routines(app: &mut App) {
         one("Good morning", "What is on my calendar today, and how much battery do I have?", Some(450), 0b001_1111, true),
         one("Leaving home", "What is my next event, and where is it?", None, 0, true),
     ];
+}
+
+fn clouds(app: &mut App) {
+    let model = |id: &str, name: &str, context, sees, tools, free| Model {
+        id: id.into(),
+        name: name.into(),
+        context,
+        sees,
+        tools,
+        free,
+        ..Model::default()
+    };
+    let one = |id: &str, service, models: Vec<Model>, picked: &[&str]| Account {
+        id: id.into(),
+        models,
+        picked: picked.iter().map(|id| (*id).into()).collect(),
+        ..Account::new(service, "", "sample")
+    };
+    let router = one(
+        "router",
+        Service::OpenRouter,
+        vec![
+            model("large", "Large Open 120B", 131_072, false, true, true),
+            model("vision", "Vision Open 27B", 262_144, true, true, true),
+            model("story", "Story Writer 70B", 32_768, false, false, true),
+            model("coder", "Coder Pro", 1_000_000, true, true, false),
+            model("swift", "Swift Mini", 200_000, true, true, false),
+            model("deep", "Deep Thinker", 200_000, false, true, false),
+            model("maths", "Maths 32B", 65_536, false, false, false),
+            model("tongues", "Many Languages 35B", 131_072, false, true, false),
+            model("tiny", "Tiny 8B", 131_072, false, true, false),
+        ],
+        &["large", "coder"],
+    );
+    let plan = Account {
+        plan: Some(Plan::default()),
+        ..one("plan", Service::ChatGpt, vec![model("main", "Main Model", 400_000, true, true, false)], &["main"])
+    };
+    crate::cloud::keep(
+        "router",
+        Limits { left: Some(38), of: Some(50), free_only: true, ..Limits::default() },
+    );
+    let mut state = app.state.write();
+    state.clouds = vec![router, plan];
+    state.settings.active_model = Some(crate::cloud::model_id("router", "large"));
+    state.sync_engine_label();
 }
 
 fn services(app: &mut App) {
