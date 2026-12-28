@@ -5,13 +5,13 @@ use super::super::motion::{LOOP, chevron, unfold};
 use super::super::theme::{Kind, Pal, button, entry, field, label, pill, strong};
 use super::super::App;
 use super::fetch::{Fetch, Got};
-use super::rows::{card, group};
+use super::rows::{card, group, waits};
 use crate::access::Access;
 use crate::mcp::add::{self, Found, Given};
 use crate::mcp::signin::Client;
 use crate::mcp::{self as hub, LOCAL, Phase, Rule, Server, TYPED_PORT, Tool, Way};
 
-const RULES: [(Rule, &str); 3] = [(Rule::Allow, "Allow"), (Rule::Ask, "Ask"), (Rule::Off, "Off")];
+pub(super) const RULES: [(Rule, &str); 3] = [(Rule::Allow, "Allow"), (Rule::Ask, "Ask"), (Rule::Off, "Off")];
 const TRY: [&str; 5] = ["Notion", "GitHub", "Linear", "Stripe", "Sentry"];
 
 #[derive(Default)]
@@ -407,31 +407,9 @@ fn connect(pal: &Pal, id: &str, title: &'static str, kind: Kind) -> El {
     })
 }
 
-fn waits(pal: &Pal, kit: &Kit, words: &str, id: &str, page: Option<String>) -> El {
+fn waiting(pal: &Pal, kit: &Kit, words: &str, id: &str, page: Option<String>) -> El {
     let id = id.to_string();
-    let mut line = row()
-        .w_full()
-        .gap(10.0)
-        .center_y()
-        .child(Spinner::new().fps(LOOP).build(kit).size(14.0, 14.0).shrink())
-        .child(label(words, 13.0, pal.secondary).grow(1.0).min_w(0.0).wrap());
-    if let Some(page) = page {
-        line = line.child(button(pal, "mcp-browser", "Open again", Kind::Secondary).on_press(
-            move |app: &mut App, tx: &mut Tx| {
-                if !crate::support::visit(&page) {
-                    tx.copy(page.clone());
-                    app.say("No browser could be opened. Link copied", tx);
-                }
-            },
-        ));
-    }
-    line.child(
-        button(pal, "mcp-cancel", "Cancel", Kind::Ghost)
-            .on_press(move |_: &mut App, tx: &mut Tx| {
-                hub::cancel(&id);
-                tx.request_poll();
-            }),
-    )
+    waits(pal, kit, words, page, move |_| hub::cancel(&id))
 }
 
 fn inside(app: &App, pal: &Pal, kit: &Kit, server: &Server, phase: &Phase) -> El {
@@ -451,9 +429,9 @@ fn inside(app: &App, pal: &Pal, kit: &Kit, server: &Server, phase: &Phase) -> El
         top = top.child(key_form(app, pal, kit, server, "Key", "Paste a key or token from the settings of this service."));
     } else {
         match phase {
-            Phase::Busy => top = top.child(waits(pal, kit, "Connecting…", id, None)),
+            Phase::Busy => top = top.child(waiting(pal, kit, "Connecting…", id, None)),
             Phase::Browser(page) => {
-                top = top.child(waits(pal, kit, "Sign in in your browser, then come back here.", id, Some(page.clone())));
+                top = top.child(waiting(pal, kit, "Sign in in your browser, then come back here.", id, Some(page.clone())));
             }
             Phase::SignIn => {
                 top = top.child(say("Your browser opens for this. Orryn never sees your password.")).child(
@@ -702,7 +680,7 @@ pub fn page(app: &App, pal: &Pal, kit: &Kit) -> Vec<El> {
         .gap(12.0)
         .child(
             label(
-                "Connect a service like Notion or GitHub, and Orryn can use it for you. Your model stays here. Only what a request needs is sent to that service.",
+                "Connect a service like Notion or GitHub, and Orryn can use it for you. Only what a request needs is sent to that service.",
                 14.0,
                 pal.secondary,
             )

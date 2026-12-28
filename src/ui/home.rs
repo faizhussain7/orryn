@@ -6,6 +6,7 @@ use super::settings::Page;
 use super::theme::{self, Pal, button, display, icon_button, label, pill, strong};
 use super::{App, Layout, MOBILE, Sheet, TALK_KEYS, Tab, icons, voice};
 use crate::device::human_bytes;
+use crate::state::OrrynState;
 use crate::suggest::Kind;
 use crate::timers::{clock, now};
 #[cfg(not(target_os = "android"))]
@@ -365,12 +366,17 @@ fn timers(app: &App, pal: &Pal, width: f32) -> Vec<El> {
         .collect()
 }
 
-fn promise(ready: bool) -> &'static str {
+fn promise(state: &OrrynState, ready: bool) -> String {
+    if let Some((account, model)) = state.in_cloud() {
+        let place = if account.here() { "on your own network" } else { "outside this device" };
+        return format!("{} answers from {}, {place}", model.name, account.name);
+    }
     match (ready, MOBILE) {
         (true, true) => "Everything stays on this phone",
         (true, false) => "Everything stays on this computer",
         (false, _) => "Download a model once. After that it works offline",
     }
+    .into()
 }
 
 fn hello(app: &App, pal: &Pal, ready: bool, size: f32) -> El {
@@ -381,7 +387,7 @@ fn hello(app: &App, pal: &Pal, ready: bool, size: f32) -> El {
         .transition(arrive())
         .enter_delay(0.04)
         .child(display(greeting(app.hour()), size, pal.text))
-        .child(label(promise(ready), 13.5, pal.secondary).wrap())
+        .child(label(promise(&app.state.read(), ready), 13.5, pal.secondary).wrap())
 }
 
 fn browse(pal: &Pal) -> El {
@@ -597,4 +603,27 @@ pub(super) fn close_pair(pal: &Pal) -> El {
 #[cfg(target_os = "android")]
 pub(super) fn standing(app: &App) -> bool {
     app.setting == Some(Page::Voice) || app.tab == Tab::Chat && !app.state.read().settings.set_up
+}
+
+#[cfg(test)]
+mod tests {
+    use super::promise;
+    use crate::cloud::{Account, Model, Service, model_id};
+    use crate::state::OrrynState;
+
+    fn promised(service: Service, base: &str) -> String {
+        let mut state = OrrynState::ephemeral();
+        let model = Model { id: "large".into(), name: "Large".into(), ..Model::default() };
+        let account = Account { models: vec![model], ..Account::new(service, base, "key") };
+        state.use_model(model_id(&account.id, "large"));
+        state.clouds.push(account);
+        promise(&state, true)
+    }
+
+    #[test]
+    fn privacy_is_promised_only_when_it_is_true() {
+        assert!(promise(&OrrynState::ephemeral(), true).starts_with("Everything stays on this"));
+        assert_eq!(promised(Service::Groq, ""), "Large answers from Groq, outside this device");
+        assert_eq!(promised(Service::Other, "http://192.168.1.5:11434/v1"), "Large answers from 192.168.1.5, on your own network");
+    }
 }

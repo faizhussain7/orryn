@@ -365,3 +365,25 @@ fn a_wrong_field_number_is_answered_with_the_right_ones() {
     assert!(result.contains("no item 9") && result.contains("3 “Message”"), "{result}");
     assert!(stage.took().contains(&"WhatsApp typed: I am late".to_string()));
 }
+
+#[test]
+fn a_long_task_goes_on_for_as_long_as_it_gets_somewhere() {
+    let rooms = 100;
+    let steps: Vec<String> =
+        (0..rooms).map(|n| call("save_memory", serde_json::json!({ "fact": format!("Room {n} is painted") }))).collect();
+    let mut replies: Vec<&str> = steps.iter().map(String::as_str).collect();
+    replies.push("All the rooms are written down.");
+    let mut run = Run::with(&replies);
+    let answer = run.ask("Write down every painted room, one by one").to_string();
+    assert!(answer.contains("All the rooms"), "{answer}");
+    assert_eq!(run.model.script.calls(), rooms + 1);
+}
+
+#[test]
+fn a_model_that_goes_in_circles_is_still_stopped() {
+    let ways = ["battery", "storage"].map(|about| call("device_info", serde_json::json!({ "about": about })));
+    let replies: Vec<&str> = (0..60).map(|at| ways[at % 2].as_str()).collect();
+    let mut run = Run::with(&replies);
+    run.ask("How is my computer doing?");
+    assert!(run.model.script.calls() < 20, "{}", run.model.script.calls());
+}

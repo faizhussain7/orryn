@@ -6,6 +6,7 @@ use super::theme::{
     Kind, Pal, button, chip, display, divider, find, finder, icon_button, label, panel, pill,
     section_title, strong,
 };
+use super::settings::Page;
 use super::{App, COLUMN, Layout, Sheet, icons};
 use crate::device::human_bytes;
 use crate::models::{
@@ -481,6 +482,46 @@ fn empty(app: &App, pal: &Pal, width: f32, saved: bool, hidden: usize) -> El {
     )
 }
 
+pub fn doorway(pal: &Pal, key: &str, glyph: &'static rune::Icon, title: &str, hint: &str) -> El {
+    row()
+        .key(key)
+        .role("button")
+        .label(title)
+        .focusable(true)
+        .w_full()
+        .min_h(60.0)
+        .px(16.0)
+        .py(10.0)
+        .gap(14.0)
+        .radius(20.0)
+        .center_y()
+        .shrink()
+        .fill(pal.card)
+        .border(1.0, pal.border)
+        .hover(pal.raised)
+        .press_scale(0.985)
+        .child(icon(glyph, 20.0).color(pal.accent).shrink())
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(2.0)
+                .child(strong(title, 14.0, pal.text))
+                .child(label(hint, 12.5, pal.muted).w_full().wrap()),
+        )
+        .child(icon(&icons::NEXT, 16.0).color(pal.muted).shrink())
+}
+
+fn clouds(app: &App, pal: &Pal) -> El {
+    let hint = match app.state.read().clouds.iter().filter(|account| account.open()).count() {
+        0 => "Use a bigger model now and then, some of them free".to_string(),
+        1 => "1 service connected".into(),
+        some => format!("{some} services connected"),
+    };
+    doorway(pal, "models-cloud", &icons::CLOUD, "Cloud models", &hint)
+        .on_press(|app: &mut App, tx: &mut Tx| app.open_setting(Page::Cloud, tx))
+}
+
 pub fn view(app: &App, pal: &Pal, kit: &Kit, layout: Layout) -> El {
     let width = (layout.content_w - 28.0).min(COLUMN);
     let query = app.library.query(&app.state);
@@ -585,7 +626,7 @@ pub fn view(app: &App, pal: &Pal, kit: &Kit, layout: Layout) -> El {
         page = page.child(super::compare::invite(pal));
     }
     if !searching && !saved {
-        page = page.child(capacity(pal, &device));
+        page = page.child(capacity(pal, &device)).child(clouds(app, pal));
     }
 
     let status = if app.library.status.is_empty() && loading { "Searching…" } else { &app.library.status };

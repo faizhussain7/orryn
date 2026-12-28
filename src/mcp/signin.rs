@@ -1,23 +1,19 @@
-use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::io::Read;
 use std::sync::LazyLock;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::sync::atomic::AtomicBool;
 
 use base64::Engine;
-use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
-use chacha20poly1305::aead::{OsRng, rand_core::RngCore};
+use base64::engine::general_purpose::STANDARD;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use url::Url;
 use url::form_urlencoded;
 
 use super::{Challenge, Fault, Server, Way, wire};
+use crate::loopback::{Gate, Shut, challenge, secret, value};
 use crate::net::Failure;
 use crate::reader::is_public;
 
-const PATIENCE: Duration = Duration::from_secs(300);
 const LARGEST: u64 = 512 * 1024;
 const EARLY: i64 = 60;
 const HOPS: usize = 3;
@@ -252,10 +248,8 @@ impl Door {
     ) -> Result<(Client, Pass), Fault> {
         let known = server.client.as_ref();
         let kept = known.filter(|known| known.issuer == self.keeper.issuer).map_or(0, |known| known.port);
-        let gate = TcpListener::bind(("127.0.0.1", kept))
-            .or_else(|_| TcpListener::bind(("127.0.0.1", 0)))
-            .map_err(|error| Fault::Said(format!("Sign-in could not start: {error}")))?;
-        let port = gate.local_addr().map_err(|error| Fault::Said(error.to_string()))?.port();
+        let gate = Gate::open(kept).map_err(Fault::Said)?;
+        let port = gate.port;
         let mut client = self.client(known, port)?;
         client.method = self.method(&client);
         let (state, verifier) = (secret(), secret());
@@ -267,7 +261,7 @@ impl Door {
                 .append_pair("response_type", "code")
                 .append_pair("client_id", &client.id)
                 .append_pair("redirect_uri", &back_to(port))
-                .append_pair("code_challenge", &URL_SAFE_NO_PAD.encode(Sha256::digest(&verifier)))
+                .append_pair("code_challenge", &challenge(&verifier))
                 .append_pair("code_challenge_method", "S256")
                 .append_pair("state", &state)
                 .append_pair("resource", &self.resource);
@@ -279,7 +273,10 @@ impl Door {
             }
         }
         show(page.as_str());
-        let code = self.wait(&gate, &state, stop)?;
+        let code = gate.wait(stop, |asked| self.judge(asked, &state)).map_err(|shut| match shut {
+            Shut::Stopped => Fault::Stopped,
+            Shut::Said(words) => Fault::Said(words),
+        })??;
         let form = [
             ("grant_type", "authorization_code"),
             ("code", &code),
@@ -303,38 +300,9 @@ impl Door {
         all.join(" ")
     }
 
-    fn wait(&self, gate: &TcpListener, state: &str, stop: &AtomicBool) -> Result<String, Fault> {
-        let start = Instant::now();
-        gate.set_nonblocking(true).map_err(|error| Fault::Said(error.to_string()))?;
-        while start.elapsed() < PATIENCE {
-            if stop.load(Ordering::Relaxed) {
-                return Err(Fault::Stopped);
-            }
-            let Ok((visitor, _)) = gate.accept() else {
-                std::thread::sleep(Duration::from_millis(120));
-                continue;
-            };
-            let Some(asked) = path_of(&visitor) else {
-                continue;
-            };
-            let Some(outcome) = self.judge(&asked, state) else {
-                respond(&visitor, "404 Not Found", "Nothing here", "");
-                continue;
-            };
-            match &outcome {
-                Ok(_) => respond(&visitor, "200 OK", "You are signed in", "Close this page and go back to Orryn."),
-                Err(_) => respond(&visitor, "200 OK", "Sign-in was not finished", "Close this page and try again in Orryn."),
-            }
-            return outcome;
-        }
-        Err(Fault::Said("Sign-in was not finished in time. Try again".into()))
-    }
-
     pub fn judge(&self, asked: &str, state: &str) -> Option<Result<String, Fault>> {
         let query = asked.strip_prefix("/callback?")?;
-        let find = |key: &str| {
-            form_urlencoded::parse(query.as_bytes()).find(|(name, _)| name == key).map(|(_, value)| value.into_owned())
-        };
+        let find = |key: &str| value(query, key);
         if find("state").as_deref() != Some(state) {
             return None;
         }
@@ -355,33 +323,6 @@ impl Door {
 
 fn back_to(port: u16) -> String {
     format!("http://127.0.0.1:{port}/callback")
-}
-
-fn secret() -> String {
-    let mut bytes = [0u8; 32];
-    OsRng.fill_bytes(&mut bytes);
-    URL_SAFE_NO_PAD.encode(bytes)
-}
-
-fn path_of(visitor: &TcpStream) -> Option<String> {
-    visitor.set_nonblocking(false).ok()?;
-    visitor.set_read_timeout(Some(Duration::from_secs(3))).ok()?;
-    let mut line = String::new();
-    BufReader::new(visitor.take(16 * 1024)).read_line(&mut line).ok()?;
-    line.strip_prefix("GET ")?.split(' ').next().map(str::to_string)
-}
-
-fn respond(mut visitor: &TcpStream, status: &str, title: &str, words: &str) {
-    let back = if cfg!(target_os = "android") { "<a href=\"orryn://back\">Back to Orryn</a>" } else { "" };
-    let page = format!(
-        "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><title>Orryn</title><style>body{{margin:0;min-height:100vh;display:grid;place-content:center;text-align:center;background:#0b0b0c;color:#f2f2f0;font:16px system-ui;padding:24px;box-sizing:border-box}}h1{{font-size:26px;font-weight:500;margin:0 0 8px}}p{{margin:0;color:#b5b5b2}}a{{margin-top:24px;color:#f0b35a}}</style><h1>{title}</h1><p>{words}</p>{back}</html>"
-    );
-    let _ = write!(
-        visitor,
-        "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n\r\n{page}",
-        page.len()
-    );
-    let _ = visitor.flush();
 }
 
 fn exchange(place: &str, client: &Client, form: &[(&str, &str)]) -> Result<Value, Fault> {

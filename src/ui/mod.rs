@@ -199,6 +199,7 @@ pub struct App {
     pub safe: settings::Safe,
     pub services: settings::Services,
     pub shelf: settings::Shelf,
+    pub clouds: settings::Clouds,
     #[cfg(target_os = "android")]
     pub standing: crate::platform::assist::Standing,
     #[cfg(target_os = "android")]
@@ -287,6 +288,7 @@ impl App {
             safe: Default::default(),
             services: Default::default(),
             shelf: Default::default(),
+            clouds: Default::default(),
             #[cfg(target_os = "android")]
             standing: Default::default(),
             #[cfg(target_os = "android")]
@@ -317,6 +319,7 @@ impl App {
             crate::agent::prepare(&app.state);
             crate::browse::listen(app.wake());
             crate::mcp::listen(app.wake());
+            crate::cloud::listen(app.wake());
         }
         app
     }
@@ -458,6 +461,9 @@ impl App {
     pub fn tools_built_in(&self) -> bool {
         let active = {
             let state = self.state.read();
+            if let Some((_, model)) = state.in_cloud() {
+                return model.tools;
+            }
             state
                 .settings
                 .active_model
@@ -1017,6 +1023,7 @@ impl App {
         changed |= self.suggest.changed();
         changed |= self.compare.changed();
         changed |= self.update.changed();
+        changed |= self.watch_clouds();
         changed |= crate::mcp::changed() | self.services.found.changed() | self.shelf.found.changed();
 
         self.save_frame(tx);
@@ -1521,7 +1528,15 @@ fn view(app: &App, cx: &mut Cx<App>) -> El {
 }
 
 fn engine_chip(app: &App, pal: &Pal) -> El {
-    let ready = app.state.read().engine_ready;
+    let (ready, cloud) = {
+        let state = app.state.read();
+        (state.engine_ready, state.in_cloud().is_some())
+    };
+    let mark = if cloud {
+        icon(&icons::CLOUD, 14.0).color(pal.accent)
+    } else {
+        el().size(7.0, 7.0).radius(3.5).fill(if ready { pal.success } else { pal.muted })
+    };
     let name =
         crate::chat::active_model_name(&app.state.read()).unwrap_or_else(|| "No model".into());
     row()
@@ -1542,11 +1557,7 @@ fn engine_chip(app: &App, pal: &Pal) -> El {
             app.sheet = Some(Sheet::Switcher);
             tx.request_poll();
         })
-        .child(
-            el().size(7.0, 7.0)
-                .radius(3.5)
-                .fill(if ready { pal.success } else { pal.muted }),
-        )
+        .child(mark)
         .child(label(name, 12.0, pal.secondary).truncate().min_w(0.0))
         .child(icon(&icons::DOWN, 12.0).color(pal.muted))
 }

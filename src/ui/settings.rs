@@ -1,6 +1,7 @@
 mod about;
 mod activity;
 mod backup;
+mod cloud;
 mod fetch;
 mod mcp;
 mod pages;
@@ -19,6 +20,7 @@ use crate::device::human_bytes;
 use crate::update::supported;
 use crate::voice::Setup;
 pub use backup::Safe;
+pub use cloud::Clouds;
 pub use mcp::Services;
 pub use routines::Draft;
 use rows::card;
@@ -32,6 +34,7 @@ pub enum Page {
     Assistant,
     Voice,
     Routines,
+    Cloud,
     Mcp,
     Skills,
     Activity,
@@ -53,6 +56,7 @@ const GROUPS: [&[Page]; 3] = [
         Page::Assistant,
         Page::Voice,
         Page::Routines,
+        Page::Cloud,
         Page::Mcp,
         Page::Skills,
         Page::Activity,
@@ -69,6 +73,7 @@ impl Page {
             Page::Assistant => "Assistant",
             Page::Voice => "Voice",
             Page::Routines => "Routines",
+            Page::Cloud => "Cloud models",
             Page::Mcp => "MCP",
             Page::Skills => "Skills",
             Page::Activity => "Activity",
@@ -91,6 +96,7 @@ impl Page {
             Page::Assistant => &icons::TOOL,
             Page::Voice => &icons::MIC,
             Page::Routines => &icons::ROUTINE,
+            Page::Cloud => &icons::CLOUD,
             Page::Mcp => &icons::PLUG,
             Page::Skills => &icons::BOOK,
             Page::Activity => &icons::ACTIVITY,
@@ -124,6 +130,7 @@ impl Page {
                 _ => "Off".into(),
             },
             Page::Routines => counted(settings.routines.len()),
+            Page::Cloud => counted(state.clouds.iter().filter(|account| account.open()).count()),
             Page::Mcp => counted(state.servers.iter().filter(|server| server.on).count()),
             Page::Skills => counted(state.skills.iter().filter(|skill| state.skill_on(skill)).count()),
             Page::Activity => match activity::today(app) {
@@ -170,6 +177,10 @@ const FIND: &[(&str, Page, &str)] = &[
     ("Dictate into any app", Page::Voice, "voice typing write insert keyboard"),
     ("Orryn in other apps", Page::Voice, "assistant power button corner panel quick settings tile"),
     ("Routines", Page::Routines, "good morning schedule automatic time daily"),
+    ("Cloud models", Page::Cloud, "api key openai chatgpt claude anthropic gemini google groq openrouter ollama lm studio server address online bigger"),
+    ("Free models", Page::Cloud, "no cost limits training openrouter gemini groq"),
+    ("What a cloud model may see", Page::Cloud, "privacy private send allow ask off memories files photos"),
+    ("Carry on with a model on this device", Page::Cloud, "limit offline fallback switch local"),
     ("MCP services", Page::Mcp, "connect server tools link notion github linear connector app sign in key"),
     ("Tool permissions of a service", Page::Mcp, "allow ask off approve"),
     ("Skills", Page::Skills, "add skill file folder link github slash teach instructions"),
@@ -238,6 +249,7 @@ impl App {
         self.unfolded = None;
         self.services.leave();
         self.shelf.leave();
+        self.clouds.leave();
     }
 
     pub fn close_setting(&mut self) -> bool {

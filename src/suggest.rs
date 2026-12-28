@@ -105,7 +105,7 @@ impl Suggestions {
             (
                 saved.map(|s| s.questions.clone()).unwrap_or_default(),
                 saved.map_or(0, |s| s.made_at),
-                state.engine_ready,
+                able(&state),
             )
         };
         if new_screen {
@@ -125,7 +125,7 @@ impl Suggestions {
 
     pub fn refresh(&mut self, state: &SharedState, wake: Wake) {
         self.turn += 1;
-        if !self.running() && state.read().engine_ready {
+        if !self.running() && able(&state.read()) {
             self.shown.clear();
             self.start(state, wake);
         }
@@ -203,6 +203,9 @@ impl FollowUps {
         wake: Wake,
     ) {
         self.stop();
+        if !able(&state.read()) {
+            return;
+        }
         self.key = (session.to_string(), reply);
         let job: Arc<Job> = Arc::default();
         self.job = Some(job.clone());
@@ -240,6 +243,10 @@ impl FollowUps {
             .as_ref()
             .is_some_and(|job| job.changed.swap(false, Ordering::AcqRel))
     }
+}
+
+fn able(state: &OrrynState) -> bool {
+    state.engine_ready && state.in_cloud().is_none()
 }
 
 fn clip(text: &str) -> String {
@@ -353,7 +360,13 @@ fn about_the_user(line: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{Kind, Suggestions, WANTED, questions};
+    use std::sync::Arc;
+
+    use parking_lot::RwLock;
+
+    use super::{FollowUps, Kind, Suggestions, WANTED, questions};
+    use crate::cloud::{Account, Model, Service, model_id};
+    use crate::state::OrrynState;
 
     #[test]
     fn there_are_always_ideas_and_your_own_come_first() {
@@ -366,6 +379,24 @@ mod tests {
         suggest.shown = vec!["Can you plan my week?".into()];
         let mixed = suggest.ideas(3);
         assert_eq!((mixed.len(), &mixed[0]), (WANTED, &(Kind::Yours, "Can you plan my week?".to_string())));
+    }
+
+    #[test]
+    fn nothing_is_thought_up_in_the_background_with_a_cloud_model() {
+        let mut state = OrrynState::ephemeral();
+        let model = Model { id: "large".into(), ..Model::default() };
+        let account = Account { models: vec![model], ..Account::new(Service::Groq, "", "key") };
+        state.use_model(model_id(&account.id, "large"));
+        state.clouds.push(account);
+        state.sync_engine_label();
+        assert!(state.engine_ready);
+        let state = Arc::new(RwLock::new(state));
+        let (mut ideas, mut next) = (Suggestions::default(), FollowUps::default());
+        ideas.want("chat", &state, Arc::new(|| {}));
+        ideas.refresh(&state, Arc::new(|| {}));
+        next.start(("chat", 1), "Why?", "Because.", &state, Arc::new(|| {}));
+        assert!(ideas.job.is_none() && next.job.is_none());
+        assert_eq!(ideas.ideas(3).len(), WANTED);
     }
 
     #[test]

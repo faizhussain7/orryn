@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use serde_json::Value;
 
 use super::*;
@@ -5,7 +7,6 @@ use crate::documents;
 use crate::llm::Shape;
 use crate::models::ModelInfo;
 
-const ROUNDS: usize = if PHONE { 8 } else { 16 };
 const PARTS: usize = if PHONE { 8 } else { 16 };
 const PART: usize = if PHONE { 4_500 } else { 9_000 };
 const NOTE: usize = if PHONE { 450 } else { 900 };
@@ -47,6 +48,7 @@ struct Desk<'a> {
     errand: &'a Errand<'a>,
     model: Option<ModelInfo>,
     seen: HashSet<String>,
+    held: BTreeSet<Kind>,
 }
 
 fn weight(c: char) -> usize {
@@ -127,8 +129,11 @@ impl Worker {
             p.helping = true;
         });
         let aside = llm::set_aside();
-        let mut desk = Desk { errand, model: self.other_model(), seen: HashSet::new() };
-        let found = self.work_on(&mut desk, read, cited, asked);
+        let mut desk = Desk { errand, model: self.other_model(), seen: HashSet::new(), held: BTreeSet::new() };
+        let mut found = self.work_on(&mut desk, read, cited, asked);
+        if found.is_ok() && !self.may_send_all(&desk.held, "What the helper found on this device") {
+            found = Err("The user did not allow what it found to be sent to you".into());
+        }
         if let Some(aside) = aside {
             aside.back(!self.cancelled());
         }
@@ -170,7 +175,7 @@ impl Worker {
         self.publish(|p| {
             p.steps.push(AgentStep::running(StepKind::Model, format!("Opening {name}…"), None));
         });
-        let opened = llm::build_helper_engine(&self.state, Some(&model), Shape::Free, None);
+        let opened = llm::build_helper_engine(&self.state, None, Some(&model), Shape::Free, None);
         self.publish(|p| {
             p.step(StepKind::Model, |step| {
                 step.elapsed_ms = Some(start.elapsed().as_millis() as u64);
@@ -198,7 +203,7 @@ impl Worker {
         (shape, context, most): (Shape, &str, usize),
     ) -> Result<String, String> {
         let think = desk.errand.think.filter(|_| shape == Shape::Free && !tools.is_empty());
-        let engine = llm::build_helper_engine(&self.state, desk.model.as_ref(), shape, think)?;
+        let engine = llm::build_helper_engine(&self.state, self.cloud(), desk.model.as_ref(), shape, think)?;
         let mut raw = String::new();
         let stats = engine.generate_stream(messages, tools, context, &self.turn.cancel, &mut |piece| {
             raw.push_str(piece);
@@ -235,8 +240,9 @@ impl Worker {
         let mut messages = vec![ChatMsg::user(first)];
         let mut work = screen::Work::toward(errand.job, self.turn.cancel.clone());
         let mut idle = 0;
-        for round in 1..=ROUNDS {
-            let last = round == ROUNDS || idle >= IDLE;
+        let mut pace = Pace::default();
+        loop {
+            let last = idle >= IDLE || pace.over();
             let shape = if last { Shape::Words } else { Shape::Free };
             let raw = self.say(desk, &messages, &schemas, (shape, &context, ANSWER))?;
             let calls = if last { Vec::new() } else { tools::extract_llm_tool_calls(reasoning::answer(&raw)) };
@@ -272,16 +278,19 @@ impl Worker {
                 results.push(ChatMsg::Tool { call_id: record.id.clone(), name: record.name.clone(), content });
                 records.push(record);
             }
-            idle = if desk.seen.len() > before { 0 } else { idle + 1 };
+            let moved = desk.seen.len() > before;
+            idle = if moved { 0 } else { idle + 1 };
+            pace.went(&records, &results, None, moved);
             messages.push(ChatMsg::Assistant {
                 thought: parts.thought.to_string(),
                 content: said.to_string(),
                 tool_calls: records,
             });
             messages.extend(results);
-            let room = llm::context().map_or(KEPT_RESULTS, |(_, size)| size as usize * 3 / 2);
-            trim_results(&mut messages, room.min(KEPT_RESULTS), &mut work);
-            if idle >= IDLE || round + 1 == ROUNDS {
+            let room = self.room();
+            trim_results(&mut messages, room, &mut work);
+            pace.fold(&mut messages, 1, room);
+            if idle >= IDLE || pace.over() {
                 add_to_result(&mut messages, ANSWER_NOW);
             }
             self.checkpoint();
@@ -303,6 +312,13 @@ impl Worker {
         }
         if !desk.seen.insert(format!("{call:?}")) {
             return Ok("You already did this and have its result above. Use it, or look somewhere else.".into());
+        }
+        if let Some(kind) = holds(call, on_web) {
+            if desk.model.is_some() {
+                desk.held.insert(kind);
+            } else if !self.may_send(kind, call.step_label().trim_end_matches('…')) {
+                return Ok(NOT_SENT.into());
+            }
         }
         if !self.agreed(call, on_web, false, read, asked) {
             return Ok(DECLINED.into());

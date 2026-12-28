@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
+use crate::cloud::{self, Account};
 use crate::crypto::VaultKey;
 use crate::device::DeviceProfile;
 use crate::models::{
@@ -47,6 +48,12 @@ pub struct AppSettings {
     pub helpers: bool,
     #[serde(default)]
     pub helper_model: Option<ModelId>,
+    #[serde(default)]
+    pub local_model: Option<ModelId>,
+    #[serde(default)]
+    pub cloud: cloud::Rules,
+    #[serde(default = "enabled")]
+    pub cloud_fallback: bool,
     #[serde(default)]
     pub thinking: Thinking,
     #[serde(default)]
@@ -135,6 +142,9 @@ impl Default for AppSettings {
             learn_tasks: true,
             helpers: true,
             helper_model: None,
+            local_model: None,
+            cloud: cloud::Rules::default(),
+            cloud_fallback: true,
             thinking: Thinking::Auto,
             thinking_limit: 0,
             show_usage: true,
@@ -189,6 +199,9 @@ impl AppSettings {
         }
         self.active_model = mine.active_model;
         self.helper_model = mine.helper_model;
+        self.local_model = mine.local_model;
+        self.cloud = mine.cloud;
+        self.cloud_fallback = mine.cloud_fallback;
         self.tool_ratings = mine.tool_ratings;
         self.access = mine.access;
         self.skills = mine.skills;
@@ -298,6 +311,7 @@ pub struct OrrynState {
     pub starters: Vec<Starters>,
     pub tasks: Vec<Task>,
     pub servers: Vec<Server>,
+    pub clouds: Vec<Account>,
     pub skills: Vec<Skill>,
     pub model_status: HashMap<ModelId, ModelStatus>,
     pub downloads: HashMap<ModelId, DownloadProgress>,
@@ -310,6 +324,7 @@ pub struct OrrynState {
     memories_locked: bool,
     sessions_locked: bool,
     servers_locked: bool,
+    clouds_locked: bool,
     pub storage_warning: Option<String>,
     pub graphics_failed: bool,
     ephemeral: bool,
@@ -359,12 +374,15 @@ impl OrrynState {
 
         let tasks = storage::load_vault::<Task>(&dir, storage::TASKS_ENC, storage::TASKS_PLAIN, &key);
         let servers = storage::load_vault::<Server>(&dir, storage::SERVERS_ENC, storage::SERVERS_PLAIN, &key);
+        let clouds = storage::load_vault::<Account>(&dir, storage::CLOUDS_ENC, storage::CLOUDS_PLAIN, &key);
 
         let mut state = Self {
             starters: starters.items,
             tasks: tasks.items,
             servers_locked: servers.locked,
             servers: servers.items,
+            clouds_locked: clouds.locked,
+            clouds: clouds.items,
             skills: crate::skills::all(),
             settings,
             storage_warning: memories.warning.or(sessions.warning),
@@ -402,6 +420,7 @@ impl OrrynState {
             starters: Vec::new(),
             tasks: Vec::new(),
             servers: Vec::new(),
+            clouds: Vec::new(),
             skills: Vec::new(),
             model_status: HashMap::new(),
             downloads: HashMap::new(),
@@ -414,6 +433,7 @@ impl OrrynState {
             memories_locked: false,
             sessions_locked: false,
             servers_locked: false,
+            clouds_locked: false,
             storage_warning: None,
             graphics_failed: false,
             ephemeral: true,
@@ -490,7 +510,35 @@ impl OrrynState {
         self.device = DeviceProfile::detect();
     }
 
+    pub fn saved_model(&self, id: &ModelId) -> bool {
+        self.model_status.get(id) == Some(&ModelStatus::Downloaded)
+    }
+
+    pub fn local_model(&self) -> Option<&ModelInfo> {
+        let chosen = [&self.settings.active_model, &self.settings.local_model];
+        let chosen = chosen.into_iter().flatten().find(|id| self.saved_model(id));
+        self.catalog.iter().find(|model| match chosen {
+            Some(id) => model.id == *id,
+            None => self.saved_model(&model.id),
+        })
+    }
+
+    pub fn use_model(&mut self, id: ModelId) {
+        if !cloud::is_cloud(&id) {
+            self.settings.local_model = Some(id.clone());
+        }
+        self.settings.active_model = Some(id);
+        self.sync_engine_label();
+        self.save_settings();
+    }
+
     pub fn sync_engine_label(&mut self) {
+        if let Some((account, model)) = self.in_cloud() {
+            let (ready, label) = (account.open(), format!("{} ready", cloud::tagged(&model.name)));
+            self.engine_ready = ready;
+            self.engine_label = label;
+            return;
+        }
         if let Some(active) = self.settings.active_model.clone()
             && self.model_status.get(&active) == Some(&ModelStatus::Downloaded)
         {
@@ -502,12 +550,7 @@ impl OrrynState {
             self.engine_label = "Model ready".into();
             return;
         }
-        if let Some(first) = self
-            .catalog
-            .iter()
-            .find(|m| self.model_status.get(&m.id) == Some(&ModelStatus::Downloaded))
-            .cloned()
-        {
+        if let Some(first) = self.local_model().cloned() {
             self.settings.active_model = Some(first.id);
             self.engine_ready = true;
             self.engine_label = format!("{} ready", first.name);
@@ -670,6 +713,49 @@ impl OrrynState {
     fn write_servers(&mut self) {
         if !self.ephemeral {
             let result = write_vault(self.servers_locked, storage::SERVERS_ENC, &self.servers);
+            self.note_save(&result);
+        }
+    }
+
+    pub fn add_cloud(&mut self, account: Account) -> String {
+        let same = |known: &Account| known.service == account.service && known.base == account.base;
+        if let Some(known) = self.clouds.iter_mut().find(|known| same(known)) {
+            let fresh = Account {
+                id: known.id.clone(),
+                picked: std::mem::take(&mut known.picked),
+                any_rules: known.any_rules,
+                ..account
+            };
+            *known = fresh;
+            let id = known.id.clone();
+            self.write_clouds();
+            return id;
+        }
+        let id = account.id.clone();
+        self.clouds.push(account);
+        self.write_clouds();
+        id
+    }
+
+    pub fn change_cloud(&mut self, id: &str, change: impl FnOnce(&mut Account)) {
+        let Some(account) = self.clouds.iter_mut().find(|account| account.id == id) else {
+            return;
+        };
+        let before = account.clone();
+        change(account);
+        if *account != before {
+            self.write_clouds();
+        }
+    }
+
+    pub fn drop_cloud(&mut self, id: &str) {
+        self.clouds.retain(|account| account.id != id);
+        self.write_clouds();
+    }
+
+    fn write_clouds(&mut self) {
+        if !self.ephemeral {
+            let result = write_vault(self.clouds_locked, storage::CLOUDS_ENC, &self.clouds);
             self.note_save(&result);
         }
     }
@@ -892,7 +978,7 @@ impl OrrynState {
     }
 
     pub fn find_model(&self, id: &ModelId) -> Option<ModelInfo> {
-        self.catalog.iter().find(|m| &m.id == id).cloned()
+        self.catalog.iter().find(|m| &m.id == id).cloned().or_else(|| self.cloud_info(id))
     }
 }
 

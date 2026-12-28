@@ -8,13 +8,16 @@ use rune_kit::{
 
 use super::logo::mark;
 use super::motion::{arrive, chevron, step as step_in, swap, unfold};
+use super::settings::Page;
 use super::surface;
 use super::theme::{Kind, Pal, button, display, icon_button, label, panel, pill};
 use super::{App, COLUMN, Layout, Sheet, Tab, cards, composer, downloaded, icons};
 use crate::agent::{AgentStep, Answer, StepKind, StepStatus};
 use crate::chat::Message;
+use crate::cloud::{self, Service};
 use crate::device::human_bytes;
 use crate::genui::{GenUiAction, Picture, SuggestionChip, UiBlock};
+use crate::models::ModelInfo;
 use crate::reasoning;
 use crate::surface::{Part, caption_pictures, live_links, places_pictures, split};
 use crate::tools::{Always, Approval};
@@ -1032,80 +1035,108 @@ pub fn message_menu(app: &App, kit: &Kit, shell: El, layer: &mut Vec<El>) -> El 
     menu.build(kit, layer).w_full().h_full()
 }
 
+fn choice(pal: &Pal, model: &ModelInfo, on: bool, mark: El, detail: String) -> El {
+    let id = model.id.clone();
+    let name = model.name.split(" · ").next().unwrap_or(&model.name).to_string();
+    row()
+        .key(format!("use-{}", model.id))
+        .role("button")
+        .a11y_selected(on)
+        .label(format!("{name}, {detail}"))
+        .focusable(true)
+        .w_full()
+        .shrink()
+        .min_h(64.0)
+        .px(14.0)
+        .py(10.0)
+        .gap(12.0)
+        .radius(18.0)
+        .center_y()
+        .fill(if on { pal.accent_soft } else { pal.card })
+        .hover(pal.raised)
+        .press_scale(0.98)
+        .on_press(move |app: &mut App, tx: &mut Tx| app.select_model(id.clone(), tx))
+        .child(mark)
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(3.0)
+                .child(label(name, 14.0, if on { pal.accent } else { pal.text }).w_full().truncate())
+                .child(label(detail, 11.5, pal.muted).w_full().truncate()),
+        )
+        .children(on.then(|| icon(&icons::CHECK, 18.0).color(pal.accent)))
+}
+
+fn cloud_choice(app: &App, pal: &Pal, model: &ModelInfo, on: bool) -> El {
+    let detail = {
+        let state = app.state.read();
+        match state.cloud(&model.id) {
+            Some((account, _)) if account.service == Service::ChatGpt => "Using ChatGPT plan".to_string(),
+            Some((account, model)) => {
+                let left = cloud::left(&account.id).filter(|left| model.free || !left.free_only);
+                match left.and_then(|left| left.words()) {
+                    Some(left) => format!("{} · {left}", account.name),
+                    None if account.here() => format!("{} · your own network", account.name),
+                    None => account.name.clone(),
+                }
+            }
+            None => model.author.clone(),
+        }
+    };
+    let mark = row()
+        .size(40.0, 40.0)
+        .radius(10.4)
+        .center()
+        .fill(pal.raised)
+        .child(icon(&icons::CLOUD, 20.0).color(pal.secondary));
+    choice(pal, model, on, mark, detail)
+}
+
 pub fn switcher(app: &App, pal: &Pal) -> El {
     let models = downloaded(app);
-    let active = app.state.read().settings.active_model.clone();
+    let several = models.len() > 1;
+    let (active, picks, on_plan) = {
+        let state = app.state.read();
+        let on_plan = state.in_cloud().is_some_and(|(account, _)| account.service == Service::ChatGpt);
+        (state.settings.active_model.clone(), state.cloud_picks(), on_plan)
+    };
     let mut list = col().w_full().gap(6.0);
     if models.is_empty() {
         list = list.child(label("No models on this device yet.", 12.5, pal.secondary));
     }
     for model in models {
         let on = active.as_ref() == Some(&model.id);
-        let id = model.id.clone();
-        let mut line = row()
-            .key(format!("use-{}", model.id))
-            .role("button")
-            .label(model.name.clone())
-            .focusable(true)
-            .w_full()
-            .shrink()
-            .min_h(64.0)
-            .px(14.0)
-            .py(10.0)
-            .gap(12.0)
-            .radius(18.0)
-            .center_y()
-            .fill(if on { pal.accent_soft } else { pal.card })
-            .hover(pal.raised)
-            .press_scale(0.98)
-            .on_press(move |app: &mut App, tx: &mut Tx| app.select_model(id.clone(), tx))
-            .child(super::models::maker_logo(app, pal, &model.repo, 40.0))
-            .child(
-                col()
-                    .grow(1.0)
-                    .min_w(0.0)
-                    .gap(3.0)
-                    .child(
-                        label(
-                            model
-                                .name
-                                .split(" · ")
-                                .next()
-                                .unwrap_or(&model.name)
-                                .to_string(),
-                            14.0,
-                            if on { pal.accent } else { pal.text },
-                        )
-                        .w_full()
-                        .truncate(),
-                    )
-                    .child(label(
-                        format!("{} · {}", model.size_label, model.quant),
-                        11.5,
-                        pal.muted,
-                    )),
-            );
-        if on {
-            line = line.child(icon(&icons::CHECK, 18.0).color(pal.accent));
-        }
-        list = list.child(line);
+        let mark = super::models::maker_logo(app, pal, &model.repo, 40.0);
+        list = list.child(choice(pal, &model, on, mark, format!("{} · {}", model.size_label, model.quant)));
     }
-    let several = downloaded(app).len() > 1;
-    let compare = button(pal, "switcher-compare", "Compare two", Kind::Secondary)
-        .grow(1.0)
-        .h(44.0)
-        .radius(22.0)
-        .on_press(|app: &mut App, tx: &mut Tx| app.open_compare(tx));
-    list.child(row().w_full().gap(8.0).children(several.then_some(compare)).child(
-        button(pal, "switcher-browse", "Browse models", Kind::Secondary)
-            .grow(1.0)
-            .h(44.0)
-            .radius(22.0)
-            .on_press(|app: &mut App, tx: &mut Tx| {
+    if !picks.is_empty() {
+        list = list.child(label("In the cloud", 12.5, pal.secondary).w_full().px(4.0).pt(10.0).pb(2.0));
+        list = list.children(picks.iter().map(|model| cloud_choice(app, pal, model, active.as_ref() == Some(&model.id))));
+    }
+    let wide = |key: &str, title: &str| button(pal, key, title, Kind::Secondary).grow(1.0).h(44.0).radius(22.0);
+    if on_plan {
+        list = list.child(row().w_full().child(
+            wide("switcher-usage", "Manage ChatGPT usage")
+                .on_press(|app: &mut App, tx: &mut Tx| app.visit(Service::ChatGpt.facts().keys, tx)),
+        ));
+    }
+    let compare = wide("switcher-compare", "Compare two").on_press(|app: &mut App, tx: &mut Tx| app.open_compare(tx));
+    list.child(
+        row()
+            .w_full()
+            .pt(4.0)
+            .gap(8.0)
+            .children(several.then_some(compare))
+            .child(wide("switcher-browse", "Browse models").on_press(|app: &mut App, tx: &mut Tx| {
                 app.sheet = None::<Sheet>;
                 app.go(Tab::Models, tx);
-            }),
-    ))
+            }))
+            .child(wide("switcher-cloud", "Cloud models").on_press(|app: &mut App, tx: &mut Tx| {
+                app.sheet = None::<Sheet>;
+                app.open_setting(Page::Cloud, tx);
+            })),
+    )
 }
 
 fn full_text(message: &crate::chat::Message) -> String {

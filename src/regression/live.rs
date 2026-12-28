@@ -153,7 +153,7 @@ fn ask(state: &SharedState, prompt: &str, spoken: bool) -> (Vec<String>, String,
         let settings = &state.read().settings;
         if spoken { None } else { settings.thinking.effort(prompt, false, false, settings.thinking_limit) }
     };
-    let engine = if spoken { llm::build_step_engine(state, None) } else { llm::build_engine(state, think, false) };
+    let engine = if spoken { llm::build_step_engine(state, None, None) } else { llm::build_engine(state, None, think, false) };
     let mut text = prompt.to_string();
     text.push_str(tools::example(prompt).filter(|_| !spoken).unwrap_or_default());
     if spoken {
@@ -167,7 +167,7 @@ fn ask(state: &SharedState, prompt: &str, spoken: bool) -> (Vec<String>, String,
     let mut first = 0.0;
     for round in 0..7 {
         let mut raw = String::new();
-        let closing = llm::build_closing_engine(state, None, false, true);
+        let closing = llm::build_closing_engine(state, None, None, false, true);
         let stats = if round < 6 { &engine } else { &closing }
             .generate_stream(&messages, &schemas, &context, &AtomicBool::new(false), &mut |chunk| {
                 if first == 0.0 {
@@ -215,7 +215,7 @@ fn a_real_model_chooses_the_right_tools() {
     let state = state();
     let ready = Instant::now();
     let (schemas, context) = agent::opening(&state);
-    llm::build_engine(&state, None, false).warm(&schemas, &context, &context);
+    llm::build_engine(&state, None, None, false).warm(&schemas, &context, &context);
     eprintln!("ready in {:.1}s", ready.elapsed().as_secs_f32());
     let number = |name: &str, usual: usize| std::env::var(name).ok().and_then(|n| n.parse().ok()).unwrap_or(usual);
     let (from, to, spoken) = (number("FROM", 0), number("TO", ASKS.len()), number("SPOKEN", 0) == 1);

@@ -1,3 +1,4 @@
+mod cloud;
 mod helpers;
 mod live;
 mod pages;

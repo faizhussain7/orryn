@@ -17,6 +17,11 @@ fn seeing(app: &App) -> Option<(ModelInfo, Eyes)> {
     let model = {
         let state = app.state.read();
         let id = state.settings.active_model.clone()?;
+        if state.in_cloud().is_some() {
+            let model = state.cloud_info(&id)?;
+            let eyes = if model.sees { Eyes::Ready } else { Eyes::Blind };
+            return Some((model, eyes));
+        }
         state.find_model(&id).filter(|model| state.model_status.get(&model.id) == Some(&ModelStatus::Downloaded))?
     };
     let card = app.hub.card(&model.repo);

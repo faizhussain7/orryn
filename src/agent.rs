@@ -1,4 +1,6 @@
 mod errand;
+mod gate;
+mod pace;
 #[cfg(test)]
 pub use errand::parts_in;
 
@@ -8,6 +10,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
+pub use gate::Past;
+use gate::{Gate, NOT_SENT, holds};
+use pace::Pace;
 use parking_lot::{Condvar, Mutex};
 use serde::{Deserialize, Serialize};
 
@@ -15,6 +20,7 @@ use crate::access::Access;
 use crate::background;
 use crate::browse;
 use crate::chat;
+use crate::cloud::Kind;
 use crate::genui::{Picture, SourceItem, UiBlock};
 use crate::llm::{self, ChatMsg, GenerationStats};
 use crate::mcp::Rule;
@@ -28,12 +34,12 @@ use crate::tools::{self, Approval, Check, DevicePerm, ToolCall, ToolOutput, adde
 use crate::web;
 
 const PHONE: bool = cfg!(any(target_os = "android", target_os = "ios"));
-const MAX_TOOL_ROUNDS: usize = if PHONE { 40 } else { 80 };
 const RETOLD: usize = if PHONE { 4 } else { 12 };
 const TRIES: usize = 2;
 const WEB_RESULTS: usize = if PHONE { 4 } else { 5 };
 const WEB_PAGES: usize = if PHONE { 2 } else { 4 };
 const KEPT_RESULTS: usize = if PHONE { 8_000 } else { 30_000 };
+const CLOUD_RESULTS: usize = 100_000;
 const CONTROL_WAIT: Duration = Duration::from_secs(120);
 const STEP_THOUGHT: usize = if PHONE { 80 } else { 200 };
 const MUSING: usize = if PHONE { 80 } else { 200 };
@@ -278,7 +284,7 @@ struct Read {
 
 pub struct Request {
     pub prompt: String,
-    pub history: Vec<ChatMsg>,
+    pub history: Vec<Past>,
     pub memory_context: String,
     pub memory_count: usize,
     pub slash_tool: Option<ToolCall>,
@@ -338,11 +344,14 @@ pub fn opening(state: &SharedState) -> (Vec<serde_json::Value>, String) {
 }
 
 pub fn prepare(state: &SharedState) {
+    if state.read().in_cloud().is_some() {
+        return;
+    }
     let state = state.clone();
     let _ = std::thread::Builder::new()
         .name("orryn-warmup".into())
         .spawn(move || {
-            let engine = crate::llm::build_engine(&state, None, false);
+            let engine = crate::llm::build_engine(&state, None, None, false);
             let (tools, context) = opening(&state);
             let common = {
                 let state = state.read();
@@ -413,6 +422,7 @@ impl Turn {
             progress.steps = request.steps.clone();
         }
         let worker = Worker {
+            gate: Gate::new(&state),
             turn: turn.clone(),
             state,
             wake,
@@ -466,6 +476,7 @@ struct Hands {
 }
 
 struct Worker {
+    gate: Gate,
     turn: Turn,
     state: SharedState,
     wake: Wake,
@@ -496,9 +507,9 @@ impl Worker {
         let _demand = llm::Demand::new();
         let Request {
             prompt,
-            history,
-            memory_context,
-            memory_count,
+            mut history,
+            mut memory_context,
+            mut memory_count,
             slash_tool,
             web: search_query,
             links,
@@ -512,11 +523,38 @@ impl Worker {
             photos,
             screen,
             partial,
-            spoken,
+            mut spoken,
             added,
             skill,
             ..
         } = request;
+        let here = || GenerationStats { model_name: "On-device tools".into(), ..GenerationStats::default() };
+        if let Some(call) = &slash_tool {
+            if self.cancelled() {
+                return None;
+            }
+            self.run_tool_step(call, None, true);
+            return Some(Ok(here()));
+        }
+        if ran && !self.may_send(Kind::Files, "What the code or command printed") {
+            self.publish(|p| p.text = "Nothing was sent.".into());
+            return Some(Ok(here()));
+        }
+        let mut material = String::new();
+        self.open_history(&mut history);
+        let attachment = self.open_file(attachment, &mut material);
+        if !self.may_send_memories(memory_count) {
+            memory_context.clear();
+            memory_count = 0;
+        }
+        if let Some(spoken) = spoken.as_mut().filter(|spoken| !spoken.facts.is_empty())
+            && !self.may_send(Kind::Device, "What was just read from this device")
+        {
+            spoken.facts.clear();
+        }
+        let screen = screen.filter(|_| history.iter().any(|past| past.screen.is_some()));
+        let photos = if history.last().is_some_and(|past| past.message.photos().is_empty()) { 0 } else { photos };
+        let history: Vec<ChatMsg> = history.into_iter().map(Past::told).collect();
         let offered = Arc::new(if added {
             crate::state::refresh_skills(&self.state);
             Added::of(&self.state.read())
@@ -544,7 +582,6 @@ impl Worker {
             };
             (think, quick)
         };
-        let mut material = String::new();
         let known = spoken.as_ref().is_some_and(|spoken| !spoken.facts.is_empty());
         if let Some(Spoken { facts, .. }) = spoken.as_ref().filter(|_| known) {
             append(
@@ -564,20 +601,6 @@ impl Worker {
                     Some(1),
                 ))
             });
-        }
-
-        if let Some(call) = &slash_tool {
-            if self.cancelled() {
-                return None;
-            }
-            self.run_tool_step(call, None, true);
-            return Some(Ok(GenerationStats {
-                model_name: "On-device tools".into(),
-                tokens: 0,
-                tok_per_sec: 0.0,
-                truncated: false,
-                looped: false,
-            }));
         }
 
         let guided = skill.and_then(|name| self.open_skill(&name, &prompt, &mut material));
@@ -648,16 +671,16 @@ impl Worker {
                 .retain(|s| !(s.kind == StepKind::Model && s.status == StepStatus::Running));
             p.steps.push(AgentStep::running(
                 StepKind::Model,
-                "Loading local model…",
+                if self.cloud().is_some() { "Connecting…" } else { "Loading local model…" },
                 None,
             ));
         });
         let translating = spoken.as_ref().is_some_and(|spoken| spoken.from.is_some());
         let writing = page || translating || spoken.as_ref().is_some_and(|spoken| spoken.reply);
         let engine = if spoken.is_some() && !writing {
-            llm::build_step_engine(&self.state, think)
+            llm::build_step_engine(&self.state, self.cloud(), think)
         } else {
-            llm::build_engine(&self.state, think, page)
+            llm::build_engine(&self.state, self.cloud(), think, page)
         };
         let load_ms = load_start.elapsed().as_millis() as u64;
         let label = engine.label().to_string();
@@ -778,6 +801,8 @@ impl Worker {
                 ));
             }
         }
+        let from = messages.len();
+        let mut pace = Pace::default();
         let mut total_tokens = 0usize;
         let mut rewriting = false;
         let mut tidied = false;
@@ -800,7 +825,8 @@ impl Worker {
         work.sees = engine.sees();
         let practised = (device_tools && !page && !contents)
             .then(|| self.state.read().practised(&prompt))
-            .flatten();
+            .flatten()
+            .filter(|_| self.may_send(Kind::Device, "What the screen shows during the steps"));
         let mut stepping = false;
         let mut declined = false;
         let mut turned_down: HashSet<String> = HashSet::new();
@@ -826,6 +852,7 @@ impl Worker {
             .iter()
             .any(|m| matches!(m, ChatMsg::User { text, .. } if text.starts_with(tools::RAN)));
         let mut truncated = false;
+        let mut handed_over = false;
         let mut acted = false;
         let mut worked = false;
         let mut pressed = 0usize;
@@ -882,12 +909,11 @@ impl Worker {
             });
         }
 
-        for round in 0..MAX_TOOL_ROUNDS {
+        for round in 0usize.. {
             if self.cancelled() {
                 break;
             }
-            let last_round = force_synthesis || round + 1 == MAX_TOOL_ROUNDS;
-            let allow_tools = !schemas.is_empty() && !last_round;
+            let allow_tools = !schemas.is_empty() && !force_synthesis;
 
             let opening = if allow_tools { "" } else { partial.as_str() };
             if !opening.is_empty() {
@@ -919,19 +945,20 @@ impl Worker {
             let mut last_wake = Instant::now();
             let mut last_save = Instant::now();
             let stepper = if std::mem::take(&mut must_call) && allow_tools {
-                Some(llm::build_shaped_engine(&self.state, llm::Shape::Call))
+                Some(llm::build_shaped_engine(&self.state, self.cloud(), llm::Shape::Call))
             } else if !allow_tools && !schemas.is_empty() {
                 let think = if stepping { quick } else { think };
                 let steady = stepping || force_synthesis || spoken.is_some() && !writing;
                 Some(llm::build_closing_engine(
                     &self.state,
+                    self.cloud(),
                     think.filter(|_| !force_synthesis),
                     page,
                     steady,
                 ))
             } else {
                 (stepping || force_synthesis).then(|| {
-                    llm::build_step_engine(&self.state, quick.filter(|_| !force_synthesis))
+                    llm::build_step_engine(&self.state, self.cloud(), quick.filter(|_| !force_synthesis))
                 })
             };
             let before = screen::items();
@@ -939,6 +966,7 @@ impl Worker {
             let early = allow_tools
                 && device_tools
                 && !screen::on_web()
+                && self.sends_freely(Kind::Device)
                 && !(opened.is_some() && work.apps.is_empty());
             let (hand_over, handed) = mpsc::channel::<Step>();
             let mut hand_over = early.then_some(hand_over);
@@ -1040,6 +1068,9 @@ impl Worker {
                     }
                     if !stats.model_name.is_empty() {
                         model_name = stats.model_name;
+                    }
+                    if let Some(notice) = stats.notice.filter(|_| !std::mem::replace(&mut handed_over, true)) {
+                        self.publish(|p| p.steps.push(AgentStep::told(StepKind::Note, "Orryn".into(), &notice, None)));
                     }
                 }
                 Err(_) if !recovered && !self.cancelled() && round > 0 => {
@@ -1181,7 +1212,8 @@ impl Worker {
                     let (check, order) = if worked { (GOING_ON, NEXT_STEP) } else { (ANNOUNCED, DO_IT) };
                     let names_site = prompt.split_whitespace().any(|word| browse::address(word).is_some());
                     let judged = |check| self.verdict(&messages, answer, check, &schemas, &context);
-                    only_talk = !writing
+                    only_talk = self.cloud().is_none()
+                        && !writing
                         && !declined
                         && turned_down.is_empty()
                         && (pressed < PRESSES || !worked)
@@ -1254,6 +1286,7 @@ impl Worker {
                 .iter()
                 .all(|(_, call)| matches!(call, Ok(ToolCall::Plan { .. })));
             let mut fresh = false;
+            let mut went_well = false;
             for (record, call) in calls {
                 if self.cancelled() {
                     break;
@@ -1325,6 +1358,10 @@ impl Worker {
                     Some("Only a link the user gave or a search returned can be read.")
                 } else if !helpers && matches!(call, ToolCall::AskHelper { .. }) {
                     Some("There is no helper here. Do the job yourself with your own tools.")
+                } else if let Some(kind) = holds(&call, on_web)
+                    && !self.may_send(kind, call.step_label().trim_end_matches('…'))
+                {
+                    Some(NOT_SENT)
                 } else {
                     let mut read = Read { contents, web: web_read, private, secret, allowed: web_allowed };
                     let sure = self.agreed(&call, on_web, shown && opens_map, &mut read, &mut asked);
@@ -1362,6 +1399,7 @@ impl Worker {
                     web_read = true;
                     elsewhere = true;
                     worked = true;
+                    went_well = true;
                     self.remember(&record);
                     results.push(ChatMsg::Tool {
                         call_id: record.id.clone(),
@@ -1473,6 +1511,7 @@ impl Worker {
                     }
                 }
                 worked |= out.ok;
+                went_well |= out.ok;
                 acted |= out.ok
                     && (acts
                         || on_web
@@ -1510,20 +1549,26 @@ impl Worker {
                 });
                 records.push(record);
             }
+            let picture = work.take_picture().filter(|_| {
+                work.sees = self.may_send(Kind::Photos, "A picture of the screen");
+                work.sees
+            });
+            pace.went(&records, &results, picture.as_deref(), went_well);
             messages.push(ChatMsg::Assistant {
                 thought,
                 content: reasoning::answer(&cleaned).to_string(),
                 tool_calls: records,
             });
             messages.extend(results);
-            if let Some(picture) = work.take_picture() {
+            if let Some(picture) = picture {
                 show_picture(&mut messages, picture, &prompt);
             }
             stepping = if only_plans { stepping } else { screens };
             repeats = if fresh { 0 } else { repeats + 1 };
-            let room = llm::context().map_or(KEPT_RESULTS, |(_, size)| size as usize * 3 / 2);
-            trim_results(&mut messages, room.min(KEPT_RESULTS), &mut work);
-            let over = repeats >= REPEATS || stuck >= STUCK || round + 2 >= MAX_TOOL_ROUNDS;
+            let room = self.room();
+            trim_results(&mut messages, room, &mut work);
+            pace.fold(&mut messages, from, room);
+            let over = repeats >= REPEATS || stuck >= STUCK || pace.over();
             if over && !force_synthesis {
                 force_synthesis = true;
                 add_to_result(&mut messages, NO_MORE_STEPS);
@@ -1599,8 +1644,14 @@ impl Worker {
                 tok_per_sec,
                 truncated,
                 looped: false,
+                notice: None,
             }),
         })
+    }
+
+    fn room(&self) -> usize {
+        let most = if self.cloud().is_some() { CLOUD_RESULTS } else { KEPT_RESULTS };
+        llm::context().map_or(most, |(_, size)| size as usize * 3 / 2).min(most)
     }
 
     fn verdict(
@@ -1619,7 +1670,7 @@ impl Worker {
         });
         asked.push(ChatMsg::user(check));
         let mut verdict = String::new();
-        llm::build_shaped_engine(&self.state, llm::Shape::Verdict)
+        llm::build_shaped_engine(&self.state, None, llm::Shape::Verdict)
             .generate_stream(&asked, schemas, context, &self.turn.cancel, &mut |piece| {
                 verdict.push_str(piece);
                 true

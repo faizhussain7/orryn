@@ -1251,6 +1251,7 @@ impl InferenceEngine for LlamaEngine {
                 tok_per_sec: 0.0,
                 truncated: false,
                 looped: false,
+                notice: None,
             });
         }
         let mut pos = prompt.tokens.len() as i32;
@@ -1421,6 +1422,7 @@ impl InferenceEngine for LlamaEngine {
             tok_per_sec: generated as f32 / elapsed,
             truncated: !finished,
             looped,
+            notice: None,
         })
     }
 }

@@ -302,7 +302,7 @@ fn setup(app: &App, pal: &Pal, state: &Setup, width: f32) -> El {
             let line = match state {
                 Setup::Failed(problem) => problem.clone(),
                 _ => format!(
-                    "Orryn needs its hearing and voice files once, {size}. After that you can talk without internet, and what you say stays on this device."
+                    "Orryn needs its hearing and voice files once, {size}. After that you can talk without internet, and your voice stays on this device."
                 ),
             };
             body.child(display("Talk with Orryn", 26.0, pal.text))

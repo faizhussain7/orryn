@@ -62,12 +62,14 @@ fn entries(app: &App) -> Vec<Entry> {
             .map(|tab| entry(tab.title(), "Go to", Command::Go(tab))),
     );
     all.extend(
-        [Page::Routines, Page::Mcp, Page::Skills, Page::Activity, Page::Voice]
+        [Page::Routines, Page::Cloud, Page::Mcp, Page::Skills, Page::Activity, Page::Voice]
             .map(|page| entry(page.title(), "Go to", Command::Setting(page))),
     );
+    let picks = app.state.read().cloud_picks();
     all.extend(
         downloaded(app)
             .into_iter()
+            .chain(picks)
             .map(|m| entry(&m.name, "Use model", Command::UseModel(m.id))),
     );
     all.extend(

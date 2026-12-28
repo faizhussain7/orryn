@@ -84,13 +84,15 @@ pub fn install(state: &SharedState, replies: &[&str]) -> Install {
 
 pub fn engine(state: &SharedState, shape: Shape, model: &str) -> Option<Box<dyn InferenceEngine>> {
     let script = SCRIPTS.lock().unwrap().as_ref()?.get(&key(state))?.clone();
-    Some(Box::new(Scripted { script, shape, model: model.to_string() }))
+    let cloud = state.read().in_cloud().is_some();
+    Some(Box::new(Scripted { script, shape, model: model.to_string(), cloud }))
 }
 
 struct Scripted {
     script: Arc<Script>,
     shape: Shape,
     model: String,
+    cloud: bool,
 }
 
 impl InferenceEngine for Scripted {
@@ -158,11 +160,12 @@ impl InferenceEngine for Scripted {
             }
         }
         Ok(GenerationStats {
-            model_name: "Scripted model".into(),
+            model_name: if self.cloud { crate::cloud::tagged("Scripted model") } else { "Scripted model".into() },
             tokens: chars.len(),
             tok_per_sec: 0.0,
             truncated: false,
             looped: false,
+            notice: None,
         })
     }
 }

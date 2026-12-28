@@ -6,7 +6,7 @@ use rune_kit::{Kit, Switch};
 use super::super::theme::{Kind, Pal, button, display, label, pill, strong};
 use super::super::{App, MOBILE, Sheet, icons, logo};
 use super::rows::{choice, fact, fold, group, leads, line, pressable, switch, system};
-use super::{Page, about, activity, backup, mcp, mobile, routines, skills};
+use super::{Page, about, activity, backup, cloud, mcp, mobile, routines, skills};
 use crate::access::Access;
 use crate::device::human_bytes;
 use crate::chat::short_model_name;
@@ -25,6 +25,7 @@ pub fn page(app: &App, pal: &Pal, kit: &Kit, page: Page, width: f32) -> El {
         Page::Assistant => assistant(app, pal, kit, &settings),
         Page::Voice => voice(app, pal, kit, &settings, width),
         Page::Routines => routines::page(app, pal, kit),
+        Page::Cloud => cloud::page(app, pal, kit),
         Page::Mcp => mcp::page(app, pal, kit),
         Page::Skills => skills::page(app, pal, kit),
         Page::Activity => activity::page(app, pal, kit),
@@ -160,7 +161,12 @@ fn voice(app: &App, pal: &Pal, kit: &Kit, settings: &AppSettings, width: f32) ->
     let (title, hint, control) = match files {
         Setup::Ready => (
             "Talk with Orryn",
-            "What you say stays on this device".to_string(),
+            if app.state.read().in_cloud().is_some() {
+                "Your voice stays on this device. Your words go to the cloud model you chose"
+            } else {
+                "What you say stays on this device"
+            }
+            .to_string(),
             button(pal, "voice-try", "Talk", Kind::Primary)
                 .on_press(|app: &mut App, tx: &mut Tx| app.voice_talk(tx)),
         ),
@@ -516,7 +522,7 @@ fn web(pal: &Pal, kit: &Kit, settings: &AppSettings) -> Vec<El> {
     let mut parts = vec![group(
         pal,
         "",
-        "The model searches only when it needs to. With this off, Orryn stays offline in chat.",
+        "The model searches only when it needs to. With this off, Orryn never searches in chat.",
         [switch(pal, kit, "Web search", "", settings.web_search, |s| s.web_search = !s.web_search)],
     )];
     parts.push(group(
@@ -777,21 +783,26 @@ fn alerts(pal: &Pal, kit: &Kit, settings: &AppSettings) -> Vec<El> {
 
 fn permissions(app: &App, pal: &Pal) -> Vec<El> {
     let (allowed, waiting): (Vec<_>, Vec<_>) = app.permissions.iter().partition(|(_, ok)| *ok);
+    let kept = if app.state.read().in_cloud().is_some() {
+        "The cloud model you chose sees only what you allow in Cloud models."
+    } else {
+        "Your data stays on this device."
+    };
     let mut parts = Vec::new();
     if waiting.is_empty() {
         parts.push(group(
             pal,
             "",
-            "Your data stays on this device.",
+            kept,
             [line(pal, "Everything is allowed", "", icon(&icons::CHECK, 18.0).color(pal.success))],
         ));
     } else {
         let asks = if cfg!(target_os = "windows") {
-            "Windows asks once. Your data stays on this device."
+            "Windows asks once."
         } else if MOBILE {
-            "Android asks for each one. Your data stays on this device."
+            "Android asks for each one."
         } else {
-            "macOS asks for each one. Your data stays on this device."
+            "macOS asks for each one."
         };
         let lines = waiting.iter().map(|&&(perm, _)| {
             pressable(
@@ -801,7 +812,7 @@ fn permissions(app: &App, pal: &Pal) -> Vec<El> {
             )
             .on_press(move |app: &mut App, tx: &mut Tx| app.grant(perm, tx))
         });
-        parts.push(group(pal, "Not allowed yet", asks, lines));
+        parts.push(group(pal, "Not allowed yet", &format!("{asks} {kept}"), lines));
         parts.push(
             button(pal, "perm-all", "Allow all", Kind::Primary)
                 .w_full()

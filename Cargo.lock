@@ -3386,7 +3386,7 @@ dependencies = [
 
 [[package]]
 name = "orryn"
-version = "6.1.1"
+version = "7.0.0"
 dependencies = [
  "argon2",
  "base64 0.22.1",
@@ -3425,6 +3425,7 @@ dependencies = [
  "percent-encoding",
  "pulldown-cmark",
  "qrcodegen",
+ "ring",
  "roxmltree",
  "rune",
  "rune-kit",

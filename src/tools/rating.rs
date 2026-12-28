@@ -74,7 +74,7 @@ mod tests {
     fn rated(replies: &[&str]) -> Option<bool> {
         let state: SharedState = Arc::new(RwLock::new(OrrynState::ephemeral()));
         let _model = scripted::install(&state, replies);
-        let engine = crate::llm::build_engine(&state, None, false);
+        let engine = crate::llm::build_engine(&state, None, None, false);
         rate(engine.as_ref(), &[], "", &|| false)
     }
 
@@ -96,7 +96,7 @@ mod tests {
     fn the_check_stops_when_the_user_needs_the_model() {
         let state: SharedState = Arc::new(RwLock::new(OrrynState::ephemeral()));
         let model = scripted::install(&state, &RIGHT);
-        let engine = crate::llm::build_engine(&state, None, false);
+        let engine = crate::llm::build_engine(&state, None, None, false);
         assert_eq!(rate(engine.as_ref(), &[], "", &|| true), None);
         assert_eq!(model.script.calls(), 0);
     }

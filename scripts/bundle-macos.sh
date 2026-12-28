@@ -45,13 +45,13 @@ cat >"$APP/Contents/Info.plist" <<PLIST
   <key>NSDocumentsFolderUsageDescription</key><string>Orryn opens files in Documents that you attach, add as a model or ask about.</string>
   <key>NSDownloadsFolderUsageDescription</key><string>Orryn opens files in Downloads that you attach, add as a model or ask about.</string>
   <key>NSRemovableVolumesUsageDescription</key><string>Orryn opens files on external drives that you attach, add as a model or ask about.</string>
-  <key>NSContactsUsageDescription</key><string>Orryn looks up people when you ask. Contacts stay on this Mac.</string>
-  <key>NSCalendarsUsageDescription</key><string>Orryn reads your schedule and adds events when you ask. It stays on this Mac.</string>
-  <key>NSCalendarsFullAccessUsageDescription</key><string>Orryn reads your schedule and adds events when you ask. It stays on this Mac.</string>
+  <key>NSContactsUsageDescription</key><string>Orryn looks up people when you ask. They stay on this Mac unless you let a cloud model see them.</string>
+  <key>NSCalendarsUsageDescription</key><string>Orryn reads your schedule and adds events when you ask. It stays on this Mac unless you let a cloud model see it.</string>
+  <key>NSCalendarsFullAccessUsageDescription</key><string>Orryn reads your schedule and adds events when you ask. It stays on this Mac unless you let a cloud model see it.</string>
   <key>NSLocationUsageDescription</key><string>Orryn reads where you are when you ask.</string>
   <key>NSLocationWhenInUseUsageDescription</key><string>Orryn reads where you are when you ask.</string>
-  <key>NSPhotoLibraryUsageDescription</key><string>Orryn lists your recent photos when you ask. Photos stay on this Mac.</string>
-  <key>NSMicrophoneUsageDescription</key><string>Orryn listens when you talk to it. What you say stays on this Mac.</string>
+  <key>NSPhotoLibraryUsageDescription</key><string>Orryn lists your recent photos when you ask. They stay on this Mac unless you let a cloud model see them.</string>
+  <key>NSMicrophoneUsageDescription</key><string>Orryn listens when you talk to it. Your voice stays on this Mac.</string>
   <key>NSBluetoothAlwaysUsageDescription</key><string>Orryn turns Bluetooth on or off when you ask it to.</string>
   <key>NSAppleEventsUsageDescription</key><string>Commands you approve in Orryn can control other apps.</string>
   <key>UTImportedTypeDeclarations</key>
