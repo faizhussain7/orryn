@@ -17,9 +17,13 @@ Only the latest release on `main` receives security fixes.
 
 ## How Orryn handles data
 
-- Chats and memories are encrypted at rest with ChaCha20-Poly1305.
+- Chats and the photos in them, memories, saved pages, connected services, keys
+  and sign-ins, learned tasks, suggestions and the search index are encrypted at
+  rest with ChaCha20-Poly1305. Settings, skills, the model list, downloaded
+  models, browsing data and your own files are not.
 - The vault key is protected by Android Keystore, macOS Keychain or Windows
-  Credential Manager.
+  Credential Manager. A backup is encrypted with a key made from your password
+  with Argon2id, so choose a strong one.
 - Inference runs on the device unless you connect and choose a cloud model. Then
   what you type, the web pages it reads, the skills it uses and the names and
   descriptions of tools go to that service. Memories, files and command output,
