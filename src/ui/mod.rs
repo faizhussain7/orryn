@@ -12,11 +12,15 @@ mod logo;
 mod memory;
 mod models;
 mod motion;
+mod notes;
 mod offers;
 mod pages;
 mod palette;
 mod photos;
+mod projects;
 mod recall;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+mod float;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub mod panel;
 mod scenes;
@@ -83,7 +87,12 @@ const FONTS: &[&[u8]] = &[
     include_bytes!("../../assets/fonts/Marcellus-Regular.ttf"),
 ];
 type Ran = Arc<Mutex<Option<(String, String)>>>;
-type Picked = Arc<Mutex<Vec<(String, Result<Attached, String>)>>>;
+struct Picked {
+    project: Option<String>,
+    name: String,
+    found: Result<Attached, String>,
+}
+
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
@@ -132,8 +141,9 @@ pub enum Sheet {
     Filters,
     Pages,
     Translate,
+    Notes,
     Chat(String),
-    Folder(String),
+    Project(String),
     Model(Box<ModelInfo>),
     DeleteModel(Box<ModelInfo>),
     Rival(usize),
@@ -172,6 +182,7 @@ pub struct App {
     pub history_swipe: SwipeState<String>,
     pub history_search: rune::TextEdit,
     pub naming: chats::Naming,
+    pub project: projects::Page,
     pub folded: HashSet<String>,
     pub rewriting: TextEdit,
     pub editing: Option<u64>,
@@ -186,6 +197,7 @@ pub struct App {
     awaited: Mutex<Vec<Image>>,
     settled: bool,
     writing: bool,
+    pub notes: notes::Notes,
     pub suggest: Suggestions,
     pub ahead: Lookout,
     pub follow: FollowUps,
@@ -213,6 +225,7 @@ pub struct App {
     pub services: settings::Services,
     pub shelf: settings::Shelf,
     pub clouds: settings::Clouds,
+    pub devices: settings::Devices,
     #[cfg(target_os = "android")]
     pub standing: crate::platform::assist::Standing,
     #[cfg(target_os = "android")]
@@ -233,7 +246,7 @@ pub struct App {
     splash: Option<Instant>,
     side: f32,
     placed: Option<(desktop::Frame, Instant)>,
-    picked: Picked,
+    picked: Arc<Mutex<Vec<Picked>>>,
     ran: Ran,
     running: Arc<AtomicBool>,
 }
@@ -262,6 +275,7 @@ impl App {
             history_swipe: SwipeState::new(),
             history_search: rune::TextEdit::default(),
             naming: Default::default(),
+            project: Default::default(),
             folded: HashSet::new(),
             rewriting: TextEdit::new(""),
             editing: None,
@@ -276,6 +290,7 @@ impl App {
             awaited: Mutex::default(),
             writing: false,
             settled: false,
+            notes: notes::Notes::default(),
             suggest: Suggestions::default(),
             ahead: Lookout::default(),
             follow: FollowUps::default(),
@@ -303,6 +318,7 @@ impl App {
             services: Default::default(),
             shelf: Default::default(),
             clouds: Default::default(),
+            devices: Default::default(),
             #[cfg(target_os = "android")]
             standing: Default::default(),
             #[cfg(target_os = "android")]
@@ -323,7 +339,7 @@ impl App {
             side: 1.0,
             splash: (!MOBILE && !frozen).then(|| Instant::now() + SPLASH),
             placed: None,
-            picked: Picked::default(),
+            picked: Arc::default(),
             ran: Ran::default(),
             running: Arc::default(),
         };
@@ -334,6 +350,8 @@ impl App {
             crate::browse::listen(app.wake());
             crate::mcp::listen(app.wake());
             crate::cloud::listen(app.wake());
+            crate::link::listen(app.wake());
+            let _ = crate::link::host::sync(&app.state);
         }
         app
     }
@@ -556,6 +574,9 @@ impl App {
 
     pub fn attach_files(&mut self, paths: &[PathBuf], tx: &mut Tx) {
         self.dropping = false;
+        if let Some(project) = self.open_page() {
+            return self.add_papers(&project, paths.to_vec(), tx);
+        }
         let photos: Vec<&PathBuf> = paths.iter().filter(|path| crate::photo::is_photo_file(path)).collect();
         if !photos.is_empty() {
             for path in photos.into_iter().take(crate::photo::MOST) {
@@ -593,11 +614,31 @@ impl App {
         tx: &mut Tx,
         read: impl FnOnce() -> Result<Attached, String> + Send + 'static,
     ) {
+        self.read_file(None, name, tx, read);
+    }
+
+    fn read_paper(
+        &mut self,
+        project: &str,
+        name: String,
+        tx: &mut Tx,
+        read: impl FnOnce() -> Result<Attached, String> + Send + 'static,
+    ) {
+        self.read_file(Some(project.to_string()), name, tx, read);
+    }
+
+    fn read_file(
+        &mut self,
+        project: Option<String>,
+        name: String,
+        tx: &mut Tx,
+        read: impl FnOnce() -> Result<Attached, String> + Send + 'static,
+    ) {
         self.say(format!("Reading {name}…"), tx);
         let (picked, wake) = (self.picked.clone(), self.wake());
         std::thread::spawn(move || {
             let found = read();
-            picked.lock().push((name, found));
+            picked.lock().push(Picked { project, name, found });
             wake();
         });
     }
@@ -636,8 +677,24 @@ impl App {
     }
 
     pub fn send(&mut self, prompt: String, tx: &mut Tx) {
+        self.sent(prompt, tx);
+    }
+
+    fn sent(&mut self, prompt: String, tx: &mut Tx) -> bool {
+        if self.chat.pending() {
+            let wake = self.wake();
+            let sent = self.chat.send(&prompt, &self.state, wake);
+            if sent {
+                self.tap(tx);
+                tx.scroll_to_bottom("transcript");
+            } else {
+                self.say("Send this when Orryn is done, or stop it first", tx);
+            }
+            return sent;
+        }
         if let Some(why) = self.unseen() {
-            return self.say(why, tx);
+            self.say(why, tx);
+            return false;
         }
         let routine = crate::routines::called(&self.state.read().settings.routines, &prompt).map(|one| one.ask.clone());
         let prompt = routine.unwrap_or(prompt);
@@ -656,26 +713,30 @@ impl App {
             self.chat.look(name, text);
         }
         let wake = self.wake();
-        if self.chat.send(&prompt, &self.state, wake) {
+        let sent = self.chat.send(&prompt, &self.state, wake);
+        if sent {
             self.tap(tx);
             tx.scroll_to_bottom("transcript");
         }
+        sent
     }
 
     pub fn send_composer(&mut self, tx: &mut Tx) {
-        if self.chat.pending() || self.composer.text.trim().is_empty() && self.chat.photos.is_empty() {
+        if self.composer.text.trim().is_empty() && self.chat.photos.is_empty() {
             return;
         }
         if let Some(why) = self.unseen() {
             return self.say(why, tx);
         }
         let prompt = self.composer.text.clone();
+        if !self.sent(prompt, tx) {
+            return;
+        }
         self.composer.clear();
         self.extras = composer::Extras::default();
         if MOBILE {
             tx.blur();
         }
-        self.send(prompt, tx);
     }
 
     pub fn new_chat(&mut self, tx: &mut Tx) {
@@ -965,6 +1026,7 @@ impl App {
             }
             crate::update::ready(self.wake());
             self.learn_chats();
+            self.recover_notes(tx);
             self.graphics_gave_up(tx);
         }
         if !self.frozen && crate::update::wanted() {
@@ -996,10 +1058,12 @@ impl App {
         changed |= self.math.changed();
         changed |= self.pictures_arrived();
         changed |= self.drive_voice(tx);
+        changed |= !self.frozen && self.follow_notes(tx);
         if streaming && !self.chat.pending() {
             tx.haptic(Haptic::Notify(rune::HapticOutcome::Success));
             self.suggest_follow_ups();
             self.learn_chats();
+            crate::link::share::hurry();
         }
         changed |= self.follow.changed();
         changed |= self.ring_timers(tx);
@@ -1057,7 +1121,14 @@ impl App {
                 self.refresh_disk();
             }
         }
+        changed |= self.keep_notes(false);
         changed |= self.watch_clouds();
+        changed |= self.watch_devices(tx);
+        if !self.frozen
+            && let Some(left) = crate::link::share::tend(&self.state)
+        {
+            tx.wake_after(left);
+        }
         changed |= crate::mcp::changed() | self.services.found.changed() | self.shelf.changed();
 
         self.save_frame(tx);
@@ -1072,11 +1143,12 @@ impl App {
         }
 
         let picked = std::mem::take(&mut *self.picked.lock());
-        for (name, found) in picked {
-            match found {
-                Ok(Attached::Text(text)) => self.attach_text(name, text, tx),
-                Ok(Attached::Photo(bytes)) => self.attach_photo(name, bytes, tx),
-                Err(error) => self.say(error, tx),
+        for Picked { project, name, found } in picked {
+            match (found, project) {
+                (Ok(found), Some(project)) => self.keep_paper(&project, &name, found, tx),
+                (Ok(Attached::Text(text)), None) => self.attach_text(name, text, tx),
+                (Ok(Attached::Photo(bytes)), None) => self.attach_photo(name, bytes, tx),
+                (Err(error), _) => self.say(error, tx),
             }
             changed = true;
         }
@@ -1250,8 +1322,9 @@ fn view(app: &App, cx: &mut Cx<App>) -> El {
     }
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     if app.frozen && app.voice.floating {
-        let card = panel::still(app, &pal, &kit);
-        return col().w_full().h_full().fill(pal.border).items_center().pt(24.0).child(card);
+        let card = panel::still(app);
+        let above = if cfg!(target_os = "macos") { 0.0 } else { 24.0 };
+        return col().w_full().h_full().fill(pal.border).items_center().pt(above).child(card);
     }
     app.zoom(cx);
     let (width, full_height) = cx.window_size();
@@ -1279,7 +1352,8 @@ fn view(app: &App, cx: &mut Cx<App>) -> El {
     let typing = rail && keyboard > 0.0;
     let warning = app.state.read().storage_warning.clone();
     let over = browser == browse::Place::Over;
-    let glass = !wide && !typing && warning.is_none() && !over;
+    let noting = notes::strip(app, &pal).filter(|_| !typing);
+    let glass = !wide && !typing && warning.is_none() && noting.is_none() && !over;
     let layout = Layout {
         wide,
         width: width - left - right,
@@ -1311,6 +1385,7 @@ fn view(app: &App, cx: &mut Cx<App>) -> El {
             main = main.child(top_bar(app, &pal));
         }
     }
+    main = main.children(noting);
     if let Some(warning) = warning {
         main = main.child(
             col()
@@ -1571,10 +1646,10 @@ fn view(app: &App, cx: &mut Cx<App>) -> El {
 fn engine_chip(app: &App, pal: &Pal) -> El {
     let (ready, cloud) = {
         let state = app.state.read();
-        (state.engine_ready, state.in_cloud().is_some())
+        (state.engine_ready, state.in_cloud().map(|(account, _)| if account.mine() { &icons::DEVICES } else { &icons::CLOUD }))
     };
-    let mark = if cloud {
-        icon(&icons::CLOUD, 14.0).color(pal.accent)
+    let mark = if let Some(cloud) = cloud {
+        icon(cloud, 14.0).color(pal.accent)
     } else {
         el().size(7.0, 7.0).radius(3.5).fill(if ready { pal.success } else { pal.muted })
     };
@@ -1753,6 +1828,12 @@ fn sidebar(app: &App, pal: &Pal) -> El {
             .pl(14.0)
             .center_y()
             .child(display("Chats", 15.0, pal.muted).grow(1.0))
+            .child(
+                theme::icon_button(pal, "new-project", &icons::FOLDER_ADD, "New project")
+                    .size(28.0, 28.0)
+                    .radius(10.0)
+                    .on_press(|app: &mut App, tx: &mut Tx| app.new_project(tx)),
+            )
             .child(history.size(28.0, 28.0).radius(10.0)),
     )
     .child(recent.grow(1.0).min_h(0.0).transition(fade()))
@@ -1932,9 +2013,13 @@ fn sheets(
         ),
         Sheet::History => ("history", "Chats".into(), chats::history(app, pal, kit)),
         Sheet::Chat(id) => ("chat-options", "Chat options".into(), chats::options(app, pal, kit, id)),
-        Sheet::Folder(name) => ("folder-options", "Folder".into(), chats::folder(app, pal, kit, name)),
+        Sheet::Project(name) => {
+            let title = if name.is_empty() { "New project" } else { "Project" };
+            ("project", title.into(), projects::view(app, pal, kit, name))
+        }
         Sheet::Pages => ("pages", "Saved pages".into(), pages::library(app, pal)),
         Sheet::Translate => ("translate", "Live translation".into(), home::translate(app, pal)),
+        Sheet::Notes => ("notes", notes::title(app), notes::view(app, pal, width - 32.0)),
         Sheet::Switcher => (
             "switcher",
             "Choose a model".into(),

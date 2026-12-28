@@ -8,8 +8,8 @@ use parking_lot::Mutex;
 
 const SEARCH_TIME: Duration = Duration::from_secs(5);
 const MAX_VISITED: usize = 250_000;
-const MAX_FOUND: usize = 20;
-const MAX_LISTED: usize = 60;
+pub const MAX_FOUND: usize = 20;
+pub const MAX_LISTED: usize = 60;
 const READ_BYTES: u64 = 256 * 1024;
 const WHOLE_CHARS: usize = 1_000_000;
 const READ_CHARS: usize = if cfg!(target_os = "android") {
@@ -158,7 +158,7 @@ fn named(root: &Path, asked: &str, folder: Option<bool>) -> Result<PathBuf, Stri
     if name.trim().is_empty() {
         return Err(missing());
     }
-    let mut found = find(name)?;
+    let mut found = find(name, MAX_FOUND)?;
     if let Some(folder) = folder
         && found.iter().any(|hit| hit.folder == folder)
     {
@@ -201,7 +201,7 @@ fn entry(root: &Path, item: &std::fs::DirEntry) -> Option<Entry> {
     })
 }
 
-pub fn list(asked: &str) -> Result<(String, Vec<Entry>, usize), String> {
+pub fn list(asked: &str, most: usize) -> Result<(String, Vec<Entry>, usize), String> {
     let root = root()?;
     let folder = resolve(&root, asked, Some(true))?;
     let mut found: Vec<Entry> = std::fs::read_dir(&folder)
@@ -215,11 +215,11 @@ pub fn list(asked: &str) -> Result<(String, Vec<Entry>, usize), String> {
             .then_with(|| b.changed.cmp(&a.changed))
     });
     let total = found.len();
-    found.truncate(MAX_LISTED);
+    found.truncate(most);
     Ok((shown(&root, &folder), found, total))
 }
 
-pub fn find(query: &str) -> Result<Vec<Entry>, String> {
+pub fn find(query: &str, most: usize) -> Result<Vec<Entry>, String> {
     let root = root()?;
     std::fs::read_dir(&root).map_err(|e| format!("Could not open your files: {e}"))?;
     let query = query.to_lowercase();
@@ -275,7 +275,7 @@ pub fn find(query: &str) -> Result<Vec<Entry>, String> {
         found = similar;
     }
     found.sort_by_key(|hit| std::cmp::Reverse(hit.changed));
-    found.truncate(MAX_FOUND);
+    found.truncate(most);
     Ok(found)
 }
 

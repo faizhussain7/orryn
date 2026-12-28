@@ -23,6 +23,7 @@ use crate::models::{ModelId, ModelInfo};
 use crate::reader::is_public;
 use crate::state::{OrrynState, SharedState};
 
+pub(crate) use engine::go_local;
 pub use engine::{CloudEngine, Local};
 pub use limits::{Limits, keep, left};
 pub use signin::Plan;
@@ -40,6 +41,7 @@ pub enum Service {
     Gemini,
     Groq,
     Other,
+    Computer,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -128,6 +130,15 @@ impl Service {
                 data: "Whoever runs that address can read what you send",
                 wire: Wire::Chat,
             },
+            Self::Computer => &Facts {
+                name: "Your computer",
+                about: "The model on a computer of yours that runs Orryn",
+                base: "",
+                keys: "",
+                free: "",
+                data: "What you send goes straight to your own computer, encrypted",
+                wire: Wire::Chat,
+            },
         }
     }
 
@@ -136,7 +147,7 @@ impl Service {
     }
 
     pub fn takes_key(self) -> bool {
-        self != Self::ChatGpt
+        !matches!(self, Self::ChatGpt | Self::Computer)
     }
 }
 
@@ -175,6 +186,10 @@ pub struct Account {
     pub picked: Vec<String>,
     #[serde(default)]
     pub any_rules: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub tasks: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sync: bool,
 }
 
 impl Account {
@@ -193,6 +208,8 @@ impl Account {
             models: Vec::new(),
             picked: Vec::new(),
             any_rules: false,
+            tasks: false,
+            sync: false,
         }
     }
 
@@ -208,8 +225,16 @@ impl Account {
         self.models.iter().find(|model| model.id == id)
     }
 
+    pub fn mine(&self) -> bool {
+        self.service == Service::Computer
+    }
+
     pub fn here(&self) -> bool {
-        self.service == Service::Other && !is_public(&self.base)
+        self.mine() || self.service == Service::Other && !is_public(&self.base)
+    }
+
+    pub fn tag(&self, model: &Model) -> String {
+        if self.mine() { format!("{} on {}", model.name, self.name) } else { tagged(&model.name) }
     }
 
     pub fn open(&self) -> bool {
@@ -341,6 +366,18 @@ impl OrrynState {
         self.cloud(self.settings.active_model.as_ref()?)
     }
 
+    pub fn outside(&self) -> bool {
+        self.in_cloud().is_some_and(|(account, _)| !account.mine())
+    }
+
+    pub fn computers(&self) -> impl Iterator<Item = &Account> {
+        self.clouds.iter().filter(|account| account.mine())
+    }
+
+    pub fn accounts(&self) -> impl Iterator<Item = &Account> {
+        self.clouds.iter().filter(|account| !account.mine())
+    }
+
     pub fn cloud_info(&self, id: &str) -> Option<ModelInfo> {
         self.cloud(id).map(|(account, model)| info(account, model))
     }
@@ -424,6 +461,9 @@ fn turn(id: &str, stop: &Arc<AtomicBool>, phase: Phase) {
 fn learn(id: &str, state: &SharedState) -> Result<(), String> {
     let gone = || "This account was removed".to_string();
     let mut account = state.read().clouds.iter().find(|one| one.id == id).cloned().ok_or_else(gone)?;
+    if account.mine() {
+        return crate::link::guest::learn(&account, state);
+    }
     signin::refresh(&mut account, state)?;
     let models = list::models(&account)?;
     if models.is_empty() {

@@ -170,6 +170,10 @@ public final class OrrynBridge {
                 return OrrynControlService.act(args.getString("id"), args.getJSONObject("act"));
             case "screenPicture":
                 return OrrynControlService.picture(args.getString("id"), args.getString("path"));
+            case "screenKeep":
+                return OrrynControlService.keep(args.getString("from"), args.getString("name"));
+            case "screenHand":
+                return OrrynControlService.hand(args.getString("id"), args.getString("link"));
             case "screenAim": return OrrynControlService.aim(args.getJSONArray("place"));
             case "screenShow": return OrrynControlService.show();
             case "screenBusy": return OrrynControlService.busy();
@@ -212,6 +216,7 @@ public final class OrrynBridge {
             case "assistChoose": return OrrynAssist.choose();
             case "assistTile": return OrrynAssist.tile(app);
             case "assistListen": return OrrynAssist.listen(app, args.getBoolean("on"));
+            case "notesKeep": return OrrynNotesService.keep(app, args.getBoolean("on"));
             case "dictated":
                 return OrrynDictation.heard(args.getLong("id"), args.getString("kind"), args.getString("text"));
             case "insert": return OrrynControlService.insert(args.getString("text"));
@@ -356,6 +361,10 @@ public final class OrrynBridge {
         }
         pendingReturn = null;
         return granted(key);
+    }
+
+    static void talk() {
+        start(OrrynAssist.talk(app));
     }
 
     static boolean start(Intent intent) {

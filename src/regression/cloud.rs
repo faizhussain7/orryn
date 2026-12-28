@@ -18,11 +18,11 @@ fn at(mut run: Run, service: Service, base: &str) -> Run {
     run
 }
 
-fn far(replies: &[&str]) -> Run {
+pub(super) fn far(replies: &[&str]) -> Run {
     at(Run::with(replies), Service::OpenRouter, "")
 }
 
-fn everything(run: &Run) -> String {
+pub(super) fn everything(run: &Run) -> String {
     let seen = run.model.script.seen.lock().unwrap();
     seen.iter().map(|one| format!("{} {:?} {:?}\n", one.context, one.users, one.results)).collect()
 }
@@ -67,6 +67,22 @@ fn a_file_that_was_not_allowed_never_leaves() {
     assert_eq!(run.asked[0].text, "lease.txt");
     let sent = everything(&run);
     assert!(!sent.contains("900") && !sent.contains("lease.txt") && sent.contains("did not allow"), "{sent}");
+}
+
+#[test]
+fn the_files_of_a_project_stay_here_after_a_no_and_it_is_asked_once() {
+    let mut run = far(&["I cannot see them.", "Still not."]);
+    run.state.write().change_project("Home", |project| {
+        project.instruct("Be brief");
+        project.add(crate::projects::File::new("lease.txt", "The rent is 900 a month.")).unwrap();
+    });
+    run.chat.project = Some("Home".into());
+    run.answers = vec![Answer::No, Answer::No];
+    run.ask("What is the rent?");
+    run.ask("Please look again");
+    assert_eq!(run.asked.len(), 1, "{:?}", run.asked);
+    let sent = everything(&run);
+    assert!(!sent.contains("900") && sent.contains("Be brief") && sent.contains("did not allow"), "{sent}");
 }
 
 #[test]

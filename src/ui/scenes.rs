@@ -1,5 +1,3 @@
-use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
 
 use super::settings::Page;
 use super::{App, Sheet, Tab};
@@ -8,6 +6,9 @@ use crate::chat::Message;
 use crate::cloud::{Account, Limits, Model, Plan, Service};
 use crate::compare::{Side, Stage};
 use crate::genui::{ChartBar, ChecklistItem, MetricItem, UiBlock};
+use crate::link::Device;
+use crate::link::find::Found;
+use crate::link::meet::Stage as Meeting;
 use crate::models::{ModelStatus, RepoFacts};
 use crate::screen::show;
 
@@ -79,10 +80,27 @@ pub const SCENES: &[Scene] = &[
         shelf(app);
         app.open_options("2");
     }),
-    ("chat-folder", |app| {
+    ("project", |app| {
         conversation(app);
         shelf(app);
-        app.open_folder("Work");
+        work(app);
+        app.open_project("Work");
+    }),
+    ("project-empty", |app| {
+        conversation(app);
+        shelf(app);
+        app.open_project("Travel");
+    }),
+    ("project-new", |app| {
+        conversation(app);
+        shelf(app);
+        app.open_project("");
+    }),
+    ("project-home", |app| {
+        home(app);
+        shelf(app);
+        work(app);
+        app.chat.project = Some("Work".into());
     }),
     ("chat-edit", |app| {
         versions(app);
@@ -100,6 +118,19 @@ pub const SCENES: &[Scene] = &[
         home(app);
         let length = std::time::Duration::from_secs(600);
         app.timers.start("voice-1", "Tea", length, crate::timers::now());
+    }),
+    ("notes-start", |app| {
+        home(app);
+        app.sheet = Some(Sheet::Notes);
+    }),
+    ("notes", |app| {
+        home(app);
+        app.sample_notes(crate::notes::Stage::Listening);
+        app.sheet = Some(Sheet::Notes);
+    }),
+    ("notes-strip", |app| {
+        conversation(app);
+        app.sample_notes(crate::notes::Stage::Listening);
     }),
     ("translate", |app| {
         home(app);
@@ -150,6 +181,51 @@ pub const SCENES: &[Scene] = &[
         setting(app, Page::Cloud);
         app.clouds.open = Some("plan".into());
         app.clouds.welcome = true;
+    }),
+    ("set-devices", |app| {
+        devices(app);
+        setting(app, Page::Devices);
+        app.devices.open = Some("desk".into());
+    }),
+    ("set-devices-phone", |app| {
+        devices(app);
+        setting(app, Page::Devices);
+        app.devices.open = Some("phone".into());
+    }),
+    ("set-devices-new", |app| {
+        devices(app);
+        setting(app, Page::Devices);
+        app.devices.hosting = true;
+        app.devices.stage = Meeting::Open;
+    }),
+    ("set-devices-code", |app| {
+        devices(app);
+        setting(app, Page::Devices);
+        app.devices.hosting = true;
+        app.devices.stage = Meeting::Compare { name: "Pixel".into(), code: "482 913".into(), sure: false };
+    }),
+    ("set-devices-find", |app| {
+        setting(app, Page::Devices);
+        let found = |name: &str, system: &str, last: u8| Found {
+            name: name.into(),
+            system: system.into(),
+            at: ([192, 168, 1, last], crate::link::PORT).into(),
+        };
+        app.devices.stage = Meeting::Looking {
+            found: vec![found("Studio Mac", "Mac", 20), found("Gaming PC", "Windows computer", 31)],
+            over: false,
+        };
+    }),
+    ("set-devices-lost", |app| {
+        setting(app, Page::Devices);
+        app.devices.stage = Meeting::Looking { found: Vec::new(), over: true };
+    }),
+    ("devices-pick", |app| {
+        rivals(app);
+        clouds(app);
+        devices(app);
+        app.tab = Tab::Chat;
+        app.sheet = Some(Sheet::Switcher);
     }),
     ("cloud-pick", |app| {
         rivals(app);
@@ -385,6 +461,17 @@ pub const SCENES: &[Scene] = &[
         conversation(app);
         page(Some(true));
     }),
+    ("chat-steer", |app| {
+        steered(app);
+        let message = &mut app.chat.messages[1];
+        message.streaming = true;
+        message.body.clear();
+        message.steps.push(AgentStep::running(StepKind::Tool, "Attaching invoice.pdf in Mail", None));
+        message.steps.push(AgentStep::running(StepKind::Said, "And ask him to answer by Friday", None));
+        app.chat.busy_sample();
+        app.composer = rune::TextEdit::new("Copy me in too");
+    }),
+    ("chat-steered", steered),
     ("chat-helper", |app| {
         conversation(app);
         let step = |kind, label: &str, detail: &str| AgentStep::finished(kind, label, Some(detail.into()), true, Some(4_200));
@@ -505,6 +592,24 @@ pub const SCENES: &[Scene] = &[
         show::point("Press this to send your answer to everyone in the thread");
         std::mem::forget(work);
     }),
+    ("work-heard", |_| {
+        let work = at_work();
+        show::can_hear(true);
+        show::hear(Some("send it to Omar, not to"));
+        std::mem::forget(work);
+    }),
+    ("work-talk", |_| {
+        let work = at_work();
+        show::can_hear(true);
+        show::talk(true);
+        show::hear(Some("send it to Omar, not to"));
+        std::mem::forget(work);
+    }),
+    ("work-write", |_| {
+        let work = at_work();
+        show::talk(true);
+        std::mem::forget(work);
+    }),
     ("work-yours", |_| {
         let work = at_work();
         show::yours(true);
@@ -540,10 +645,6 @@ pub const SCENES: &[Scene] = &[
     ("panel-watch", |app| {
         float(app, crate::voice::Stage::Speaking);
         app.voice.screen = Some("Safari".into());
-    }),
-    ("panel-light", |app| {
-        float(app, crate::voice::Stage::Speaking);
-        bright(app);
     }),
     ("panel-ask", |app| {
         float(app, crate::voice::Stage::Waiting);
@@ -688,6 +789,15 @@ fn shelf(app: &mut App) {
     ];
 }
 
+fn work(app: &mut App) {
+    app.state.write().change_project("Work", |project| {
+        project.instruct("Answer in short points. The spring update ships on 12 March and prices are in euros.");
+        for (name, words) in [("Spring plan.docx", 1_840), ("Price list.xlsx", 420), ("Interview notes.md", 2_310)] {
+            let _ = project.add(crate::projects::File::new(name, &"word ".repeat(words)));
+        }
+    });
+}
+
 fn ahead(app: &mut App) {
     use crate::ahead::{Act, Kind, Offer};
     home(app);
@@ -826,6 +936,41 @@ fn clouds(app: &mut App) {
     state.sync_engine_label();
 }
 
+fn devices(app: &mut App) {
+    let model = Model {
+        id: "now".into(),
+        name: "Large Open 30B".into(),
+        context: 32_768,
+        sees: true,
+        tools: true,
+        ..Model::default()
+    };
+    let desk = Account {
+        id: "desk".into(),
+        name: "Studio Mac".into(),
+        models: vec![model],
+        picked: vec!["now".into()],
+        tasks: true,
+        sync: true,
+        ..Account::new(Service::Computer, "192.168.1.20:47632", "sample")
+    };
+    let mut state = app.state.write();
+    state.settings.share = true;
+    state.settings.active_model = Some(crate::link::guest::model_of(&desk));
+    state.clouds.push(desk);
+    state.devices = vec![Device {
+        id: "phone".into(),
+        key: String::new(),
+        name: "Pixel".into(),
+        system: "Android phone".into(),
+        since: 0,
+        seen: 0,
+        tasks: true,
+        sync: true,
+    }];
+    state.sync_engine_label();
+}
+
 fn services(app: &mut App) {
     use crate::mcp::{Phase, Rule, Server, Tool, Way, set};
     let tool = |name: &str, about: &str, reads| Tool {
@@ -927,8 +1072,8 @@ fn talk(app: &mut App, stage: crate::voice::Stage) {
     }
 }
 
-fn at_work() -> (Arc<AtomicBool>, show::Turn) {
-    let stop = Arc::default();
+fn at_work() -> (crate::agent::Stop, show::Turn) {
+    let stop = crate::agent::Stop::default();
     let turn = show::begin(&stop);
     show::say("Pressing “Send” in Mail…");
     let place = show::Place { display: 0, area: [900.0, 520.0, 96.0, 36.0], room: [1280.0, 800.0] };
@@ -1093,6 +1238,21 @@ fn page(shown: Option<bool>) {
         view.title = "Tram 28: times and stops".into();
         view.doing = "Reading the page".into();
     });
+}
+
+fn steered(app: &mut App) {
+    conversation(app);
+    let step = |label: &str, detail: &str| AgentStep::finished(StepKind::Tool, label, Some(detail.into()), true, Some(1_400));
+    app.chat.messages[0].body = "Send the March invoice to Sara".into();
+    let message = &mut app.chat.messages[1];
+    message.blocks.clear();
+    message.body = "The March invoice went to Omar, with the file attached.".into();
+    message.steps = vec![
+        step("Found invoice.pdf", "Documents"),
+        step("Opened Mail", "A new message to Sara"),
+        AgentStep::finished(StepKind::Said, "No, to Omar. Sara has it already", None, true, None),
+        step("Changed the address to Omar", "Mail"),
+    ];
 }
 
 fn conversation(app: &mut App) {

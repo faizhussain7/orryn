@@ -1,10 +1,16 @@
 use std::sync::OnceLock;
 
-use jni::objects::{GlobalRef, JClass, JObject, JString, JValue};
+use jni::objects::{GlobalRef, JClass, JFloatArray, JObject, JString, JValue};
 use jni::sys::{jfloat, jfloatArray, jint, jlong, jstring};
 use jni::{JNIEnv, JavaVM};
+use parking_lot::Mutex;
 
+use crate::screen::pointer::{Area, Spot};
 use crate::screen::show;
+use crate::screen::spot::{self, Share};
+
+const TOP: Share = [0.5, 0.0];
+const NEAR: f32 = 28.0;
 
 struct Listener {
     key: String,
@@ -12,7 +18,7 @@ struct Listener {
     heard: Vec<(String, String)>,
 }
 
-static PAGE: parking_lot::Mutex<Option<Listener>> = parking_lot::Mutex::new(None);
+static PAGE: Mutex<Option<Listener>> = Mutex::new(None);
 
 pub fn listen(key: &str, wake: crate::agent::Wake) {
     *PAGE.lock() = Some(Listener {
@@ -51,10 +57,10 @@ pub extern "system" fn Java_com_mfhapps_orryn_OrrynBridge_nativePage(
 
 type Seen = (String, Vec<u8>);
 
-static PREVIEW: parking_lot::Mutex<Option<crate::agent::Wake>> = parking_lot::Mutex::new(None);
-static SAID: parking_lot::Mutex<Vec<(String, String)>> = parking_lot::Mutex::new(Vec::new());
-static ANSWERED: parking_lot::Mutex<Vec<(u64, u8)>> = parking_lot::Mutex::new(Vec::new());
-static SEEN: parking_lot::Mutex<Vec<Seen>> = parking_lot::Mutex::new(Vec::new());
+static PREVIEW: Mutex<Option<crate::agent::Wake>> = Mutex::new(None);
+static SAID: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+static ANSWERED: Mutex<Vec<(u64, u8)>> = Mutex::new(Vec::new());
+static SEEN: Mutex<Vec<Seen>> = Mutex::new(Vec::new());
 
 pub fn watch(wake: crate::agent::Wake) {
     *PREVIEW.lock() = Some(wake);
@@ -168,6 +174,65 @@ pub extern "system" fn Java_com_mfhapps_orryn_OrrynOverlay_nativePicture(
         .unwrap_or(std::ptr::null_mut())
 }
 
+static STANDS: Mutex<Option<Spot>> = Mutex::new(None);
+
+fn free(env: &JNIEnv, room: &JFloatArray) -> Area {
+    let mut free = [0.0; 4];
+    let _ = env.get_float_array_region(room, 0, &mut free);
+    free
+}
+
+fn stands(free: Area, size: Spot) -> Spot {
+    spot::placed(free, size, show::place().unwrap_or(TOP))
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_mfhapps_orryn_OrrynOverlay_nativePlace(
+    env: JNIEnv,
+    _class: JClass,
+    room: JFloatArray,
+    wide: jfloat,
+    high: jfloat,
+) -> jfloatArray {
+    let (free, size) = (free(&env, &room), [wide, high]);
+    let [x, y] = stands(free, size);
+    let mut aside = STANDS.lock();
+    *aside = spot::clear(free, size, [x, y, wide, high], *aside, &show::avoid());
+    let at = aside.unwrap_or([x, y]);
+    env.new_float_array(2)
+        .and_then(|made| env.set_float_array_region(&made, 0, &at).map(|()| made.into_raw()))
+        .unwrap_or(std::ptr::null_mut())
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_mfhapps_orryn_OrrynOverlay_nativeMoved(
+    env: JNIEnv,
+    _class: JClass,
+    room: JFloatArray,
+    wide: jfloat,
+    high: jfloat,
+    x: jfloat,
+    y: jfloat,
+) {
+    let (free, size) = (free(&env, &room), [wide, high]);
+    let home = spot::placed(free, size, TOP);
+    let near = (x - home[0]).abs() < NEAR && (y - home[1]).abs() < NEAR;
+    *STANDS.lock() = None;
+    show::keep_place((!near).then(|| spot::share(free, size, [x, y])));
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_mfhapps_orryn_OrrynOverlay_nativeAsked(
+    _env: JNIEnv,
+    _class: JClass,
+    x: jfloat,
+    y: jfloat,
+    wide: jfloat,
+    high: jfloat,
+) {
+    show::asks_at([x, y, wide, high]);
+}
+
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_mfhapps_orryn_OrrynOverlay_nativeDo(mut env: JNIEnv, _class: JClass, what: JString) {
     match env.get_string(&what).map(String::from).as_deref() {
@@ -178,7 +243,29 @@ pub extern "system" fn Java_com_mfhapps_orryn_OrrynOverlay_nativeDo(mut env: JNI
         Ok("on") => show::go_on(),
         Ok("close") => show::close(),
         Ok("undo") => show::undo(),
+        Ok("talk") => {
+            show::talk(true);
+            crate::helper::interject(true);
+        }
+        Ok("listen") => crate::helper::interject(true),
+        Ok("hush") => {
+            show::waits();
+            crate::helper::interject(false);
+        }
+        Ok("waits") => show::waits(),
+        Ok("quiet") => {
+            show::talk(false);
+            crate::helper::interject(false);
+        }
         _ => {}
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_mfhapps_orryn_OrrynOverlay_nativeTell(mut env: JNIEnv, _class: JClass, words: JString) {
+    show::talk(false);
+    if let Ok(words) = env.get_string(&words) {
+        crate::helper::tell(words.into());
     }
 }
 
@@ -210,6 +297,11 @@ pub extern "system" fn Java_com_mfhapps_orryn_OrrynReplyService_nativeAnswer(
     if let Ok(token) = env.get_string(&token).map(String::from) {
         crate::background::answer(&token, yes != 0);
     }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_mfhapps_orryn_OrrynNotesService_nativeStop(_env: JNIEnv, _class: JClass) {
+    crate::notes::stop();
 }
 
 #[unsafe(no_mangle)]

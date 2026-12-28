@@ -14,11 +14,14 @@ enum Command {
     NewChat,
     Talk,
     Translate,
+    Notes,
     Compare,
     Go(Tab),
     Setting(Page),
     History,
     SavedPages,
+    NewProject,
+    Project(String),
     ToggleTheme,
     ToggleWeb,
     CopyChat,
@@ -45,9 +48,11 @@ fn entries(app: &App) -> Vec<Entry> {
         entry("New chat", "Action", Command::NewChat),
         entry("Talk with Orryn", "Action", Command::Talk),
         entry("Live translation", "Action", Command::Translate),
+        entry("Take meeting notes", "Action", Command::Notes),
         entry("Chat history", "Action", Command::History),
         entry("Compare two models", "Action", Command::Compare),
         entry("Saved pages", "Action", Command::SavedPages),
+        entry("New project", "Action", Command::NewProject),
         entry("Copy this chat as Markdown", "Action", Command::CopyChat),
         entry(
             "Switch between light and dark",
@@ -62,15 +67,27 @@ fn entries(app: &App) -> Vec<Entry> {
             .map(|tab| entry(tab.title(), "Go to", Command::Go(tab))),
     );
     all.extend(
-        [Page::Routines, Page::Cloud, Page::Mcp, Page::Skills, Page::Activity, Page::Voice]
+        [Page::Routines, Page::Cloud, Page::Devices, Page::Mcp, Page::Skills, Page::Activity, Page::Voice]
             .map(|page| entry(page.title(), "Go to", Command::Setting(page))),
     );
-    let picks = app.state.read().cloud_picks();
+    let picks = {
+        let state = app.state.read();
+        let named = |mut model: crate::models::ModelInfo| {
+            if let Some((account, one)) = state.cloud(&model.id).filter(|(account, _)| account.mine()) {
+                model.name = account.tag(one);
+            }
+            model
+        };
+        state.cloud_picks().into_iter().map(named).collect::<Vec<_>>()
+    };
     all.extend(
         downloaded(app)
             .into_iter()
             .chain(picks)
             .map(|m| entry(&m.name, "Use model", Command::UseModel(m.id))),
+    );
+    all.extend(
+        app.state.read().folders().into_iter().map(|name| entry(&name, "Project", Command::Project(name.clone()))),
     );
     all.extend(
         app.state
@@ -158,11 +175,14 @@ fn run(app: &mut App, command: Command, tx: &mut Tx) {
         Command::NewChat => app.new_chat(tx),
         Command::Talk => app.voice_talk(tx),
         Command::Translate => app.sheet = Some(Sheet::Translate),
+        Command::Notes => app.open_notes(tx),
         Command::Compare => app.open_compare(tx),
         Command::Go(tab) => app.go(tab, tx),
         Command::Setting(page) => app.open_setting(page, tx),
         Command::History => app.sheet = Some(Sheet::History),
         Command::SavedPages => app.sheet = Some(Sheet::Pages),
+        Command::NewProject => app.new_project(tx),
+        Command::Project(name) => app.open_project(&name),
         Command::CopyChat => {
             tx.copy(app.chat.to_markdown());
             app.say("Chat copied", tx);

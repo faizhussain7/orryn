@@ -2,6 +2,7 @@ mod about;
 mod activity;
 mod backup;
 mod cloud;
+mod devices;
 mod fetch;
 mod mcp;
 mod own;
@@ -22,6 +23,7 @@ use crate::update::supported;
 use crate::voice::Setup;
 pub use backup::Safe;
 pub use cloud::Clouds;
+pub use devices::Devices;
 pub use mcp::Services;
 pub use own::{Own, Sort};
 pub use routines::Draft;
@@ -37,6 +39,7 @@ pub enum Page {
     Voice,
     Routines,
     Cloud,
+    Devices,
     Mcp,
     Skills,
     Activity,
@@ -59,6 +62,7 @@ const GROUPS: [&[Page]; 3] = [
         Page::Voice,
         Page::Routines,
         Page::Cloud,
+        Page::Devices,
         Page::Mcp,
         Page::Skills,
         Page::Activity,
@@ -76,6 +80,7 @@ impl Page {
             Page::Voice => "Voice",
             Page::Routines => "Routines",
             Page::Cloud => "Cloud models",
+            Page::Devices => "Your devices",
             Page::Mcp => "MCP",
             Page::Skills => "Skills",
             Page::Activity => "Activity",
@@ -99,6 +104,7 @@ impl Page {
             Page::Voice => &icons::MIC,
             Page::Routines => &icons::ROUTINE,
             Page::Cloud => &icons::CLOUD,
+            Page::Devices => &icons::DEVICES,
             Page::Mcp => &icons::PLUG,
             Page::Skills => &icons::BOOK,
             Page::Activity => &icons::ACTIVITY,
@@ -132,7 +138,8 @@ impl Page {
                 _ => "Off".into(),
             },
             Page::Routines => counted(settings.routines.len()),
-            Page::Cloud => counted(state.clouds.iter().filter(|account| account.open()).count()),
+            Page::Cloud => counted(state.accounts().filter(|account| account.open()).count()),
+            Page::Devices => counted(state.computers().count() + if settings.share { state.devices.len() } else { 0 }),
             Page::Mcp => counted(state.servers.iter().filter(|server| server.on).count()),
             Page::Skills => counted(state.skills.iter().filter(|skill| state.skill_on(skill)).count()),
             Page::Activity => match activity::today(app) {
@@ -184,6 +191,9 @@ const FIND: &[(&str, Page, &str)] = &[
     ("Free models", Page::Cloud, "no cost limits training openrouter gemini groq"),
     ("What a cloud model may see", Page::Cloud, "privacy private send allow ask off memories files photos"),
     ("Carry on with a model on this device", Page::Cloud, "limit offline fallback switch local"),
+    ("Your devices", Page::Devices, "phone computer mac windows link connect pair share remote local network wifi lan"),
+    ("Use a computer's model", Page::Devices, "bigger model from phone borrow remote"),
+    ("Give a computer tasks", Page::Devices, "remote control work from phone errand"),
     ("MCP services", Page::Mcp, "connect server tools link notion github linear connector app sign in key"),
     ("Tool permissions of a service", Page::Mcp, "allow ask off approve"),
     ("Skills", Page::Skills, "add skill file folder link github slash teach instructions"),
@@ -237,6 +247,9 @@ impl App {
         self.setting = Some(page);
         self.leave_pages();
         self.draft = None;
+        if page == Page::Devices && !self.frozen {
+            self.ask_computers();
+        }
         if page == Page::Skills && !self.frozen {
             let (state, wake) = (self.state.clone(), self.wake());
             std::thread::spawn(move || {
@@ -253,6 +266,7 @@ impl App {
         self.services.leave();
         self.shelf.leave();
         self.clouds.leave();
+        self.devices.leave();
     }
 
     pub fn close_setting(&mut self) -> bool {

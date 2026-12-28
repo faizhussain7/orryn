@@ -3,11 +3,14 @@ mod helpers;
 mod live;
 mod pages;
 mod phone;
+mod programs;
+mod projects;
 mod prompts;
 mod reading;
 mod screens;
 mod services;
 pub mod stage;
+mod steering;
 mod surfaces;
 mod turns;
 

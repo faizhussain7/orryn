@@ -13,7 +13,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{PCWSTR, Result as Outcome, w};
 
 use super::controls::Set;
-use super::windows::{battery, level, powershell, volume};
+use super::windows::{battery, level, media, powershell, volume};
 
 const LOOKS: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize");
 const LIGHT: [PCWSTR; 2] = [w!("AppsUseLightTheme"), w!("SystemUsesLightTheme")];
@@ -134,6 +134,7 @@ pub fn set(name: &str, value: &str) -> Result<Set, String> {
             Ok(level) => volume("to", level),
             Err(_) => volume(value, 0),
         },
+        "music" => media(value),
         "brightness" => value.parse().is_ok_and(set_brightness),
         "wifi" => set_radio(RadioKind::WiFi, value == "on"),
         "bluetooth" => set_radio(RadioKind::Bluetooth, value == "on"),

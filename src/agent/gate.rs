@@ -8,6 +8,7 @@ use crate::models::ModelId;
 
 pub(super) const NOT_SENT: &str = "NOT DONE. The user did not allow this to be sent to you. Do not ask for it again. Go on without it if you can, and tell them what you could not see.";
 const NO_FILE: &str = "The user attached a file, but did not allow it to be sent to you. Say so if the question is about it.";
+const NO_PROJECT: &str = "This project has files, but the user did not allow them to be sent to you. Say so if the question is about them.";
 const NO_PHOTO: &str = "\n\n(A photo is attached here, but the user did not allow it to be sent to you.)";
 const FIRST_ASK: u64 = 1 << 32;
 
@@ -74,9 +75,16 @@ impl Gate {
     }
 }
 
+impl Gate {
+    pub fn outside(&self) -> bool {
+        self.to.is_some()
+    }
+}
+
 pub(super) fn holds(call: &ToolCall, on_web: bool) -> Option<Kind> {
     match call {
         _ if on_web => None,
+        ToolCall::Screenshot { to } => (!to.is_empty()).then_some(Kind::Device),
         ToolCall::ListMemories => Some(Kind::Memories),
         ToolCall::SearchChats { .. } => Some(Kind::Chats),
         ToolCall::ListPhotos { .. } => Some(Kind::Photos),
@@ -94,6 +102,7 @@ pub(super) fn holds(call: &ToolCall, on_web: bool) -> Option<Kind> {
         | ToolCall::Control { .. }
         | ToolCall::Step(_)
         | ToolCall::Browser { .. }
+        | ToolCall::AskComputer { .. }
         | ToolCall::Service(_) => Some(Kind::Device),
         ToolCall::DeviceStatus
         | ToolCall::DraftCalendarEvent { .. }
@@ -116,6 +125,7 @@ pub(super) fn holds(call: &ToolCall, on_web: bool) -> Option<Kind> {
         | ToolCall::ReadPage { .. }
         | ToolCall::FindPictures { .. }
         | ToolCall::FindTools { .. }
+        | ToolCall::Code { .. }
         | ToolCall::Skill { .. } => None,
     }
 }
@@ -163,13 +173,13 @@ impl Worker {
         if sure {
             KEPT.lock().remove(&talk);
             AGREED.lock().insert(talk);
-        } else if !self.cancelled() {
+        } else if !self.turn.stop.now() {
             KEPT.lock().insert(talk);
             self.gate.refused.lock().insert(kind);
         }
         self.publish(|p| {
             p.steps.retain(|step| !(step.kind == StepKind::Tool && step.status == StepStatus::Running));
-            if !sure {
+            if !sure && !self.turn.stop.paused() {
                 let label = format!("Not sent to {}", to.place);
                 p.steps.push(AgentStep::finished(StepKind::Tool, label, Some(about.to_string()), true, None));
             }
@@ -201,6 +211,14 @@ impl Worker {
         }
         append(material, NO_FILE);
         None
+    }
+
+    pub(super) fn open_project(&self, project: &mut Project, material: &mut String) {
+        let about = format!("The files of the project {}", project.name);
+        if !project.files.is_empty() && !self.may_still_send(Kind::Files, &about) {
+            project.files.clear();
+            append(material, NO_PROJECT);
+        }
     }
 
     pub(super) fn open_history(&self, history: &mut Vec<Past>) {

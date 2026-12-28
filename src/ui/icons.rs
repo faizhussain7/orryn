@@ -76,6 +76,7 @@ icon!(
     "o-keyboard",
     r#"<rect x="3" y="6" width="18" height="12" rx="2.500"/><path d="M7 10h.01M10.300 10h.01M13.700 10h.01M17 10h.01M8.500 14h7"/>"#
 );
+icon!(NOTES, "o-notes", r#"<path d="M4 6h12M4 11h8M4 16h5M20 10l-7.500 7.500-3 .700.700-3L17.700 7.700z"/>"#);
 icon!(PLUS, "o-plus", r#"<path d="M12 5v14M5 12h14"/>"#);
 icon!(
     HISTORY,
@@ -180,12 +181,15 @@ icon!(SUN, "o-sun", r#"<circle cx="12" cy="12" r="4"/><path d="M12 3v2M12 19v2M3
 icon!(ROUTINE, "o-routine", r#"<circle cx="12" cy="12" r="8.500"/><path d="M12 7.500V12l3 2"/>"#);
 icon!(PLUG, "o-plug", r#"<path d="M9 3.500v5M15 3.500v5M6.500 8.500h11v3a5.500 5.500 0 0 1-11 0zM12 17v3.500"/>"#);
 icon!(CLOUD, "o-cloud", r#"<path d="M7.500 18.500a4 4 0 0 1-.600-7.950 5.500 5.500 0 0 1 10.650 1A3.500 3.500 0 0 1 17 18.500z"/>"#);
+icon!(DEVICES, "o-devices", r#"<path d="M4.500 15V7A1.500 1.500 0 0 1 6 5.500h11A1.500 1.500 0 0 1 18.500 7v1.500M3 18.500h9"/><rect x="15" y="11" width="6" height="9.500" rx="1.500"/>"#);
 icon!(BOOK, "o-book", r#"<path d="M5 18.500V6a2.500 2.500 0 0 1 2.500-2.500H19v17H7a2 2 0 0 1 0-4h12M9 8h6"/>"#);
 icon!(HELPER, "o-helper", r#"<circle cx="9" cy="8" r="3.500"/><path d="M3 19.500c0-3.300 2.700-5.500 6-5.500s6 2.200 6 5.500M15.500 5a3.500 3.500 0 0 1 0 6.500M17.500 14.500c2.100.700 3.500 2.500 3.500 5"/>"#);
+icon!(CODE, "o-code", r#"<path d="M8.500 8l-4 4 4 4M15.500 8l4 4-4 4M13.500 6l-3 12"/>"#);
 icon!(ACTIVITY, "o-activity", r#"<path d="M9.500 6.500H20M9.500 12H20M9.500 17.500H20M4 6.500l1 1 1.800-2M4 12l1 1 1.800-2M4 17.500l1 1 1.800-2"/>"#);
 icon!(MORE, "o-more", r#"<path d="M6 12h.01M12 12h.01M18 12h.01" stroke-width="2.600"/>"#);
 icon!(PIN, "o-pin", r#"<path d="M9 4h6l-.700 6 2.700 3H7l2.700-3zM12 13v7"/>"#);
 icon!(FOLDER, "o-folder", r#"<path d="M3.500 18V6.500a1 1 0 0 1 1-1H9l2 2.500h8.500a1 1 0 0 1 1 1V18a1 1 0 0 1-1 1h-15a1 1 0 0 1-1-1z"/>"#);
+icon!(FOLDER_ADD, "o-folder-add", r#"<path d="M3.500 18V6.500a1 1 0 0 1 1-1H9l2 2.500h8.500a1 1 0 0 1 1 1V18a1 1 0 0 1-1 1h-15a1 1 0 0 1-1-1zM12 11v5M9.500 13.500h5"/>"#);
 icon!(HEAT, "o-heat", r#"<path d="M10 13.500V6a2 2 0 0 1 4 0v7.500a4 4 0 1 1-4 0zM12 10v6.500"/>"#);
 icon!(COMPARE, "o-compare", r#"<rect x="3.500" y="5" width="7" height="14" rx="1.500"/><rect x="13.500" y="5" width="7" height="14" rx="1.500"/>"#);
 icon!(LOCK, "o-lock", r#"<rect x="5.500" y="10.500" width="13" height="9.500" rx="2"/><path d="M8.500 10.500V8a3.500 3.500 0 0 1 7 0v2.500M12 14.500v1.500"/>"#);

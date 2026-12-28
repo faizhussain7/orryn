@@ -15,6 +15,7 @@ use crate::state::SharedState;
 
 pub mod added;
 mod calls;
+pub mod code;
 pub mod rating;
 #[cfg(test)]
 mod regression;
@@ -418,6 +419,9 @@ pub enum ToolCall {
         task: String,
         link: String,
     },
+    Screenshot {
+        to: String,
+    },
     Control {
         steps: Vec<Step>,
         problem: String,
@@ -443,6 +447,11 @@ pub enum ToolCall {
         done: usize,
     },
     AskHelper {
+        job: String,
+    },
+    AskComputer {
+        id: String,
+        name: String,
         job: String,
     },
     SaveMemory {
@@ -479,6 +488,10 @@ pub enum ToolCall {
         file: String,
     },
     Service(Box<added::Use>),
+    Code {
+        about: String,
+        code: String,
+    },
 }
 
 impl ToolCall {
@@ -494,6 +507,7 @@ impl ToolCall {
         matches!(
             self,
             Self::UseApp { .. }
+                | Self::Screenshot { .. }
                 | Self::Browse { .. }
                 | Self::Control { .. }
                 | Self::Step(_)
@@ -501,8 +515,12 @@ impl ToolCall {
         )
     }
 
+    pub fn only_shoots(&self) -> bool {
+        matches!(self, Self::Screenshot { to } if to.is_empty())
+    }
+
     pub fn reads_contents(&self) -> bool {
-        self.on_screen() || matches!(self, Self::ReadFile { .. } | Self::Service(_))
+        self.on_screen() && !self.only_shoots() || matches!(self, Self::ReadFile { .. } | Self::Service(_) | Self::AskComputer { .. })
     }
 
     pub fn safe_after_contents(&self) -> bool {
@@ -526,6 +544,7 @@ impl ToolCall {
                     | Self::FindTools { .. }
                     | Self::Skill { .. }
                     | Self::Service(_)
+                    | Self::Code { .. }
             )
     }
 
@@ -621,6 +640,7 @@ impl ToolCall {
             Self::OpenApp { name } => format!("Opening {name}…"),
             Self::ChangeSetting { setting, value } => setting.doing(value),
             Self::UseApp { .. }
+            | Self::Screenshot { .. }
             | Self::Browse { .. }
             | Self::Control { .. }
             | Self::Step(_)
@@ -629,6 +649,7 @@ impl ToolCall {
             Self::WriteFile { path, .. } => format!("Writing \"{path}\"…"),
             Self::Plan { .. } => "Planning…".into(),
             Self::AskHelper { .. } => "Asking a helper…".into(),
+            Self::AskComputer { name, .. } => format!("Giving this to {name}…"),
             Self::SaveMemory { .. } => "Saving to Memory…".into(),
             Self::ListMemories => "Reading Memory…".into(),
             Self::SearchChats { about } => format!("Looking through earlier chats for \"{about}\"…"),
@@ -642,6 +663,7 @@ impl ToolCall {
             Self::Skill { name, file } if file.is_empty() => format!("Reading the skill {name}…"),
             Self::Skill { file, .. } => format!("Reading \"{file}\"…"),
             Self::Service(one) => format!("{}…", one.label()),
+            Self::Code { .. } => "Running a small program…".into(),
         }
     }
 }
@@ -837,13 +859,16 @@ pub fn run_tool(call: &ToolCall, state: &SharedState, chat: &str) -> ToolOutput 
         ToolCall::ChangeSetting { setting, value } => setting.run(value),
         ToolCall::RunCommand { .. }
         | ToolCall::AskHelper { .. }
+        | ToolCall::AskComputer { .. }
         | ToolCall::Plan { .. }
         | ToolCall::WriteFile { .. }
         | ToolCall::UseApp { .. }
+        | ToolCall::Screenshot { .. }
         | ToolCall::Browse { .. }
         | ToolCall::Control { .. }
         | ToolCall::Step(_)
         | ToolCall::Service(_)
+        | ToolCall::Code { .. }
         | ToolCall::Browser { .. } => {
             plain_output("Needs your OK", false, "Nothing was done.".into())
         }
@@ -1272,7 +1297,7 @@ fn files_output(title: String, entries: &[crate::files::Entry], note: &str) -> T
 }
 
 fn run_find_files(query: &str) -> Result<ToolOutput, String> {
-    let found = crate::files::find(query)?;
+    let found = crate::files::find(query, crate::files::MAX_FOUND)?;
     let title = match (found.len(), query.is_empty()) {
         (0, true) => "No files found".to_string(),
         (0, false) => format!("No files match \"{query}\""),
@@ -1283,7 +1308,7 @@ fn run_find_files(query: &str) -> Result<ToolOutput, String> {
 }
 
 fn run_list_folder(path: &str) -> Result<ToolOutput, String> {
-    let (folder, found, total) = crate::files::list(path)?;
+    let (folder, found, total) = crate::files::list(path, crate::files::MAX_LISTED)?;
     let name = if folder.is_empty() {
         "Your files".to_string()
     } else {

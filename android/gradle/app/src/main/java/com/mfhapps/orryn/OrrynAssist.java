@@ -45,6 +45,8 @@ final class OrrynAssist {
 
     static native void nativeListen(boolean on);
 
+    static native void nativeSeen(boolean on);
+
     static native void nativeLevels(float[] into);
 
     private static native void nativeWanted(String chat, boolean talk);
@@ -74,8 +76,9 @@ final class OrrynAssist {
         MAIN.post(() -> {
             if (session != null) {
                 session.render(now);
-            } else {
-                open(true);
+            } else if (!open(true)) {
+                nativeDo("leave");
+                OrrynBridge.talk();
             }
         });
         return true;
@@ -93,6 +96,14 @@ final class OrrynAssist {
             done.await(3, TimeUnit.SECONDS);
         }
         return seen;
+    }
+
+    static void hidden(boolean on) {
+        MAIN.post(() -> {
+            if (session != null) {
+                session.veil(on);
+            }
+        });
     }
 
     static boolean hide() {

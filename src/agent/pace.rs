@@ -19,6 +19,7 @@ pub(super) struct Pace {
     misses: usize,
     asked: Option<String>,
     done: Vec<String>,
+    said: Vec<String>,
 }
 
 fn line(text: &str) -> String {
@@ -61,6 +62,12 @@ impl Pace {
         self.misses = if well { 0 } else { self.misses + 1 };
     }
 
+    pub fn heard(&mut self, words: &str) {
+        (self.circles, self.misses) = (0, 0);
+        self.seen.clear();
+        self.said.push(words.to_string());
+    }
+
     pub fn over(&self) -> bool {
         self.circles >= CIRCLES || self.misses >= MISSES
     }
@@ -80,10 +87,17 @@ impl Pace {
         };
         let cut = rounds[rounds.len() - WHOLE.max(rounds.len() / 2)];
         let mut stay = Vec::new();
+        let mut added = String::new();
         let old: Vec<ChatMsg> = messages.drain(from..cut).collect();
         let mut old = old.into_iter().peekable();
         while let Some(message) = old.next() {
             let ChatMsg::Assistant { tool_calls, .. } = &message else {
+                if let ChatMsg::User { text, .. } = &message {
+                    for said in self.said.iter().filter(|said| text.contains(said.as_str())) {
+                        added.push_str("\n\n");
+                        added.push_str(said);
+                    }
+                }
                 continue;
             };
             let mut results = Vec::new();
@@ -105,6 +119,7 @@ impl Pace {
         messages.splice(from..from, stay);
         if let ChatMsg::User { text, .. } = &mut messages[at] {
             let asked = self.asked.get_or_insert_with(|| text.clone());
+            asked.push_str(&added);
             let skipped = self.done.len().saturating_sub(LINES);
             let first = if skipped > 0 { format!("- {skipped} earlier steps\n") } else { String::new() };
             *text = format!(
@@ -149,6 +164,27 @@ mod tests {
             assert!(steps < 12, "the circle was not seen");
         }
         assert!(steps > 5);
+    }
+
+    #[test]
+    fn what_the_user_adds_stays_when_older_steps_are_folded() {
+        let mut pace = Pace::default();
+        let mut messages = vec![ChatMsg::user("Tidy my notes")];
+        for step in 0..40 {
+            let (calls, results) = round("read_file", json!({ "path": format!("{step}.txt") }), &"words ".repeat(400));
+            pace.went(&calls, &results, None, true);
+            messages.push(ChatMsg::Assistant { thought: String::new(), content: String::new(), tool_calls: calls });
+            messages.extend(results);
+            if step == 3 {
+                pace.heard("Leave the shopping list alone");
+                messages.push(ChatMsg::user("Leave the shopping list alone"));
+            }
+        }
+        let before = messages.len();
+        pace.fold(&mut messages, 1, 6_000);
+        assert!(messages.len() < before);
+        let users: Vec<&str> = messages.iter().filter_map(|message| match message { ChatMsg::User { text, .. } => Some(text.as_str()), _ => None }).collect();
+        assert!(users.iter().any(|text| text.contains("Tidy my notes")) && users.iter().any(|text| text.contains("shopping list")), "{users:?}");
     }
 
     #[test]

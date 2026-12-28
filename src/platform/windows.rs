@@ -140,6 +140,16 @@ pub fn clipboard() -> Result<String, String> {
         .map_err(|e| e.to_string())
 }
 
+pub fn copy_picture(path: &str) -> Result<(), String> {
+    let done = powershell(&format!(
+        "$ErrorActionPreference='Stop'; Add-Type -AssemblyName System.Windows.Forms,System.Drawing; [Windows.Forms.Clipboard]::SetImage([Drawing.Image]::FromFile('{}'))",
+        path.replace('\'', "''")
+    ))
+    .status()
+    .is_ok_and(|status| status.success());
+    if done { Ok(()) } else { Err("The picture could not be copied".into()) }
+}
+
 fn speaker<T>(
     work: impl FnOnce(&windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume) -> Outcome<T>,
 ) -> Outcome<T> {
@@ -190,7 +200,22 @@ pub fn volume(action: &str, level: usize) -> bool {
 }
 
 pub fn media(action: &str) -> bool {
-    super::windows_screen::media_key(action)
+    use windows::Media::Control::GlobalSystemMediaTransportControlsSessionManager as Players;
+    let Ok(players) = Players::RequestAsync().and_then(|asked| asked.join()) else {
+        return super::windows_screen::media_key(action);
+    };
+    let told = || -> windows::core::Result<bool> {
+        let player = players.GetCurrentSession()?;
+        let asked = match action {
+            "play" => player.TryPlayAsync(),
+            "pause" => player.TryPauseAsync(),
+            "next" => player.TrySkipNextAsync(),
+            "previous" => player.TrySkipPreviousAsync(),
+            _ => return Ok(false),
+        };
+        asked?.join()
+    };
+    told().unwrap_or(false)
 }
 
 pub fn open_app(name: &str) -> bool {

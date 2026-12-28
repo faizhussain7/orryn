@@ -513,7 +513,7 @@ pub fn doorway(pal: &Pal, key: &str, glyph: &'static rune::Icon, title: &str, hi
 }
 
 fn clouds(app: &App, pal: &Pal) -> El {
-    let hint = match app.state.read().clouds.iter().filter(|account| account.open()).count() {
+    let hint = match app.state.read().accounts().filter(|account| account.open()).count() {
         0 => "Use a bigger model now and then, some of them free".to_string(),
         1 => "1 service connected".into(),
         some => format!("{some} services connected"),

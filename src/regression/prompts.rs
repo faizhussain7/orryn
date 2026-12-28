@@ -44,6 +44,10 @@ const DEVICE: &[&str] = &[
     "Open the calculator app",
     "Remind me to call mum at 5",
     "Find my notes.txt file",
+    "Take a screenshot",
+    "Send a screenshot to Sara on WhatsApp",
+    "Pause the music",
+    "Set my alarm for 7",
 ];
 
 const NOT_DEVICE: &[&str] = &[

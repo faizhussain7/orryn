@@ -13,7 +13,10 @@ pub enum Setting {
     Flashlight,
     Ringer,
     DoNotDisturb,
+    Alarm,
     Window,
+    Music,
+    Notes,
     Page,
 }
 
@@ -22,6 +25,7 @@ enum Kind {
     Switch(&'static str, &'static str),
     Level,
     Choice(&'static [&'static str]),
+    Clock,
     Act,
 }
 
@@ -52,10 +56,12 @@ const EVERYWHERE: &[Setting] = &[
     Setting::Bluetooth,
     Setting::BatterySaver,
     Setting::LockScreen,
+    Setting::Music,
+    Setting::Notes,
 ];
 
 const ONLY_HERE: &[Setting] = if cfg!(target_os = "android") {
-    &[Setting::Flashlight, Setting::Ringer, Setting::DoNotDisturb, Setting::Page]
+    &[Setting::Flashlight, Setting::Ringer, Setting::DoNotDisturb, Setting::Alarm, Setting::Page]
 } else {
     &[Setting::ScreenOff, Setting::Window, Setting::Page]
 };
@@ -95,7 +101,10 @@ impl Setting {
             Self::Flashlight => "flashlight",
             Self::Ringer => "ringer",
             Self::DoNotDisturb => "do_not_disturb",
+            Self::Alarm => "alarm",
             Self::Window => "window",
+            Self::Music => "music",
+            Self::Notes => "meeting_notes",
             Self::Page => "page",
         }
     }
@@ -111,6 +120,8 @@ impl Setting {
             Self::LockScreen => &["lock"],
             Self::Flashlight => &["torch"],
             Self::DoNotDisturb => &["dnd", "focus"],
+            Self::Music => &["media", "player", "song"],
+            Self::Notes => &["notes", "take_notes", "meeting", "record_meeting"],
             Self::Page => &["settings_page"],
             _ => &[],
         }
@@ -131,7 +142,10 @@ impl Setting {
             Self::Flashlight => "Flashlight",
             Self::Ringer => "Ringer",
             Self::DoNotDisturb => "Do not disturb",
+            Self::Alarm => "Alarm",
             Self::Window => "Window",
+            Self::Music => "Music",
+            Self::Notes => "Meeting notes",
             Self::Page => "Settings page",
         }
     }
@@ -139,6 +153,7 @@ impl Setting {
     fn kind(self) -> Kind {
         match self {
             Self::Theme => Kind::Switch("dark", "light"),
+            Self::Notes => Kind::Switch("start", "stop"),
             Self::Wifi
             | Self::Bluetooth
             | Self::BatterySaver
@@ -148,6 +163,8 @@ impl Setting {
             Self::Ringer => Kind::Choice(&["normal", "vibrate", "silent"]),
             Self::Page => Kind::Choice(PAGES),
             Self::Window => Kind::Choice(&["left", "right", "full", "center", "minimize"]),
+            Self::Music => Kind::Choice(&["play", "pause", "next", "previous"]),
+            Self::Alarm => Kind::Clock,
             Self::LockScreen | Self::ScreenOff => Kind::Act,
         }
     }
@@ -193,9 +210,17 @@ impl Setting {
                 }
             },
             Kind::Choice(all) => {
-                let said = said.replace("wi-fi", "wifi");
+                let said = match said.as_str() {
+                    "wi-fi" => "wifi",
+                    "stop" => "pause",
+                    "resume" | "on" => "play",
+                    "skip" => "next",
+                    "back" => "previous",
+                    other => other,
+                };
                 return all.iter().find(|one| **one == said).map(|one| one.to_string());
             }
+            Kind::Clock => return clock(&said),
             Kind::Act => "",
         };
         Some(known.to_string())
@@ -206,6 +231,7 @@ impl Setting {
             Kind::Switch(on, off) => format!("{on}, {off} or toggle"),
             Kind::Level => "0 to 100, up or down".into(),
             Kind::Choice(all) => format!("one of {}", all.join(", ")),
+            Kind::Clock => "only a time, such as 07:30. It rings the next time it is that time. For a later day use add_event".into(),
             Kind::Act => "left empty".into(),
         }
     }
@@ -216,6 +242,10 @@ impl Setting {
             (Self::ScreenOff, _) => "Turning the screen off…".into(),
             (Self::Page, page) => format!("Opening the {page} settings…"),
             (Self::Window, _) => "Moving the window…".into(),
+            (Self::Music, _) => "Telling the music player…".into(),
+            (Self::Notes, "stop") => "Stopping the notes…".into(),
+            (Self::Notes, _) => "Starting the notes…".into(),
+            (Self::Alarm, time) => format!("Setting an alarm for {time}…"),
             (_, "toggle") => format!("Switching {}…", self.label()),
             _ => format!("Setting {} to {value}…", self.label()),
         }
@@ -227,6 +257,12 @@ impl Setting {
                 Outcome::Done { was: None, now: value.into() }
             } else {
                 Outcome::Failed(format!("There is no {value} settings page here."))
+            };
+        }
+        if self == Self::Notes {
+            return match crate::notes::order(value) {
+                Ok(now) => Outcome::Done { was: None, now },
+                Err(why) => Outcome::Failed(why),
             };
         }
         let was = system::state(self.name());
@@ -264,26 +300,56 @@ impl Setting {
     }
 
     fn by_hand(self) -> Outcome {
-        if system::page(self.page()) {
-            Outcome::ByHand
-        } else {
-            Outcome::Failed(format!("{} cannot be changed on this device.", self.label()))
+        match self {
+            Self::Music => Outcome::Failed("No music player answered. Open one with use_app and start the music there.".into()),
+            Self::Alarm => Outcome::Failed("No clock app took the alarm. Open the clock app with use_app and set it there.".into()),
+            _ if system::page(self.page()) => Outcome::ByHand,
+            _ => Outcome::Failed(format!("{} cannot be changed on this device.", self.label())),
         }
+    }
+
+    fn done(self, now: &str) -> Option<(String, String)> {
+        let (title, told) = match (self, now) {
+            (Self::Alarm, time) => (
+                format!("Alarm set for {time}"),
+                format!("The alarm is set in the clock app. It rings the next time it is {time}."),
+            ),
+            (Self::Music, "play") => ("Music playing".into(), "The music is playing.".into()),
+            (Self::Music, "pause") => ("Music paused".into(), "The music is paused.".into()),
+            (Self::Music, "next") => ("Next song".into(), "The player went to the next song.".into()),
+            (Self::Music, _) => ("Previous song".into(), "The player went back a song.".into()),
+            (Self::Notes, "stop") => (
+                "Notes stopped".into(),
+                format!("The notes stopped. The written notes open as a chat in the project {}.", crate::notes::PLACE),
+            ),
+            (Self::Notes, _) => (
+                "Taking notes".into(),
+                "The notes have started. Orryn writes down what the microphone hears until the user says to stop or taps Stop.".into(),
+            ),
+            _ if self.kind() == Kind::Act => (self.label().into(), "Done.".into()),
+            _ => return None,
+        };
+        Some((title, told))
     }
 
     pub fn run(self, value: &str) -> crate::tools::ToolOutput {
         let label = self.label();
-        let (title, ok, told, shown) = match self.change(value) {
+        let changed = self.change(value);
+        let plain = match &changed {
+            Outcome::Done { now, .. } => self.done(now),
+            _ => None,
+        };
+        let (title, ok, told, shown) = match changed {
             Outcome::Done { now, .. } if self == Self::Page => (
                 "Settings page opened".to_string(),
                 true,
                 format!("The {now} settings page is open. To change something on it, call use_app with app \"{APP}\" and the task."),
                 format!("The {now} settings are open."),
             ),
-            Outcome::Done { .. } if self.kind() == Kind::Act => {
-                (label.to_string(), true, "Done.".into(), "Done.".into())
-            }
             Outcome::Done { was, now } => {
+                if let Some((title, told)) = plain {
+                    return output(title, true, told.clone(), told);
+                }
                 let before = was
                     .filter(|was| *was != now)
                     .map_or(String::new(), |was| format!(" It was {was} before; set it to {was} to go back."));
@@ -306,30 +372,46 @@ impl Setting {
             }
             Outcome::Failed(why) => (format!("{label} not changed"), false, why.clone(), why),
         };
-        crate::tools::ToolOutput {
-            summary_label: title,
-            detail: shown.clone(),
-            ok,
-            llm_context: told,
-            fallback_reply: shown,
-            ui_blocks: Vec::new(),
-        }
+        output(title, ok, told, shown)
     }
+}
+
+fn output(title: String, ok: bool, told: String, shown: String) -> crate::tools::ToolOutput {
+    crate::tools::ToolOutput {
+        summary_label: title,
+        detail: shown.clone(),
+        ok,
+        llm_context: told,
+        fallback_reply: shown,
+        ui_blocks: Vec::new(),
+    }
+}
+
+fn clock(said: &str) -> Option<String> {
+    let said = said.replace("a.m.", "am").replace("p.m.", "pm").replace(' ', "").replace('.', ":");
+    let (time, half) = said.split_at(said.find(char::is_alphabetic).unwrap_or(said.len()));
+    let time = if time.contains(':') { time.to_string() } else { format!("{time}:00") };
+    let read = if half.is_empty() {
+        chrono::NaiveTime::parse_from_str(&time, "%H:%M")
+    } else {
+        chrono::NaiveTime::parse_from_str(&format!("{time}{half}"), "%I:%M%p")
+    };
+    read.ok().map(|time| time.format("%H:%M").to_string())
 }
 
 pub fn schema() -> serde_json::Value {
     let names: Vec<&str> = Setting::here().map(Setting::name).collect();
     let own = if cfg!(target_os = "android") {
-        "ringer: normal, vibrate, silent"
+        "alarm: only a time such as 07:30; ringer: normal, vibrate, silent"
     } else {
-        "window in front: left, right, full, center, minimize"
+        "window: left, right, full, center, minimize"
     };
     serde_json::json!({
         "setting": { "type": "string", "enum": names },
         "value": {
             "type": "string",
             "description": format!(
-                "theme: light, dark; volume, brightness: 0 to 100, up, down; {own}; page: such as display; others: on, off; or toggle"
+                "theme: light, dark; volume, brightness: 0 to 100, up, down; music: play, pause, next, previous; meeting_notes: start, stop; {own}; page: such as display; others: on, off, toggle"
             ),
         },
     })
@@ -356,6 +438,18 @@ mod tests {
             (Setting::Page, "Wi-Fi", Some("wifi")),
             (Setting::Page, "passwords", None),
             (Setting::LockScreen, "", Some("")),
+            (Setting::Music, "Resume", Some("play")),
+            (Setting::Music, "back", Some("previous")),
+            (Setting::Music, "louder", None),
+            (Setting::Notes, "On", Some("start")),
+            (Setting::Notes, "Stop", Some("stop")),
+            (Setting::Notes, "tomorrow", None),
+            (Setting::Alarm, "7", Some("07:00")),
+            (Setting::Alarm, "7:30 PM", Some("19:30")),
+            (Setting::Alarm, "6.45", Some("06:45")),
+            (Setting::Alarm, "12 a.m.", Some("00:00")),
+            (Setting::Alarm, "25:00", None),
+            (Setting::Alarm, "Monday 7am", None),
         ] {
             assert_eq!(setting.value(said).as_deref(), meant, "{setting:?} {said}");
         }

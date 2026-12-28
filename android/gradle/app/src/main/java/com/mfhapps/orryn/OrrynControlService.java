@@ -3,9 +3,14 @@ package com.mfhapps.orryn;
 import android.accessibilityservice.AccessibilityService;
 import android.accessibilityservice.GestureDescription;
 import android.app.KeyguardManager;
+import android.content.ClipData;
 import android.content.ComponentName;
+import android.content.ContentResolver;
+import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
 import android.graphics.Bitmap;
 import android.graphics.Path;
 import android.graphics.PointF;
@@ -13,9 +18,11 @@ import android.graphics.Rect;
 import android.hardware.HardwareBuffer;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.Environment;
 import android.os.Looper;
 import android.os.PowerManager;
 import android.os.SystemClock;
+import android.provider.MediaStore;
 import android.provider.Settings;
 import android.view.Display;
 import android.view.WindowManager;
@@ -30,6 +37,8 @@ import org.json.JSONObject;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
+import java.nio.file.Files;
+import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
@@ -51,6 +60,7 @@ public final class OrrynControlService extends AccessibilityService {
     private static final long SWIPE_MS = 300;
     private static final long DRAG_MS = 700;
     private static final long PICTURE_MS = 5_000;
+    private static final long AGAIN_MS = 1_000;
     private static final String SYSTEM = "com.android.systemui";
     private static final String SHADE = "android.shade";
 
@@ -204,7 +214,7 @@ public final class OrrynControlService extends AccessibilityService {
             }
             case "scroll_down":
             case "scroll_up": {
-                AccessibilityNodeInfo list = largest(service.getRootInActiveWindow(), 0);
+                AccessibilityNodeInfo list = largest(service.top(), 0);
                 done = list != null && list.performAction(key.equals("scroll_down")
                         ? AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
                         : AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD);
@@ -237,15 +247,73 @@ public final class OrrynControlService extends AccessibilityService {
 
     static synchronized boolean picture(String app, String path) throws IOException {
         OrrynControlService service = get();
-        service.ensure(app);
+        if (app.isEmpty()) {
+            service.unlocked();
+        } else {
+            service.ensure(app);
+        }
         service.overlay.hidden(true);
+        OrrynAssist.hidden(true);
         try {
             SystemClock.sleep(80);
             service.capture(path);
         } finally {
+            OrrynAssist.hidden(false);
             service.overlay.hidden(false);
         }
         return true;
+    }
+
+    static JSONObject keep(String from, String name) throws IOException, JSONException {
+        String folder = Environment.DIRECTORY_PICTURES + "/Screenshots";
+        ContentResolver files = get().getContentResolver();
+        ContentValues about = new ContentValues();
+        about.put(MediaStore.Images.Media.DISPLAY_NAME, name);
+        about.put(MediaStore.Images.Media.MIME_TYPE, name.endsWith(".jpg") ? "image/jpeg" : "image/png");
+        about.put(MediaStore.Images.Media.RELATIVE_PATH, folder);
+        about.put(MediaStore.Images.Media.IS_PENDING, 1);
+        Uri place = files.insert(
+                MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), about);
+        if (place == null) {
+            throw new IOException("There is no room for it on the phone");
+        }
+        try (OutputStream out = files.openOutputStream(place)) {
+            Files.copy(Paths.get(from), out);
+        } catch (IOException problem) {
+            files.delete(place, null, null);
+            throw problem;
+        }
+        about.clear();
+        about.put(MediaStore.Images.Media.IS_PENDING, 0);
+        files.update(place, about, null, null);
+        return new JSONObject().put("link", place.toString()).put("place", folder + "/" + name);
+    }
+
+    static synchronized JSONObject hand(String app, String link) throws JSONException {
+        OrrynControlService service = get();
+        service.unlocked();
+        Uri picture = Uri.parse(link);
+        Intent intent = new Intent(Intent.ACTION_SEND)
+                .setType(service.getContentResolver().getType(picture))
+                .putExtra(Intent.EXTRA_STREAM, picture)
+                .setPackage(app)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        intent.setClipData(ClipData.newRawUri(null, picture));
+        PackageManager apps = service.getPackageManager();
+        ResolveInfo taker = null;
+        for (ResolveInfo one : apps.queryIntentActivities(intent, 0)) {
+            CharSequence name = one.activityInfo.applicationInfo.loadLabel(apps);
+            if (taker == null || name.equals(one.loadLabel(apps))) {
+                taker = one;
+            }
+        }
+        if (taker == null) {
+            throw new IllegalStateException("That app does not take pictures from other apps");
+        }
+        service.startActivity(intent.setClassName(app, taker.activityInfo.name));
+        service.await(app);
+        service.settle();
+        return service.read();
     }
 
     static JSONObject aim(JSONArray place) throws JSONException {
@@ -373,7 +441,7 @@ public final class OrrynControlService extends AccessibilityService {
 
     private AccessibilityNodeInfo shown(String app) {
         if (!app.isEmpty()) {
-            return getRootInActiveWindow();
+            return top();
         }
         for (AccessibilityWindowInfo window : getWindows()) {
             AccessibilityNodeInfo root = window.getType() == AccessibilityWindowInfo.TYPE_APPLICATION
@@ -566,9 +634,24 @@ public final class OrrynControlService extends AccessibilityService {
     }
 
     private void capture(String path) throws IOException {
+        Bitmap picture = shot();
+        if (picture == null) {
+            SystemClock.sleep(AGAIN_MS);
+            picture = shot();
+        }
+        if (picture == null) {
+            throw new IllegalStateException("The picture could not be taken");
+        }
+        try (OutputStream out = new FileOutputStream(path)) {
+            picture.compress(Bitmap.CompressFormat.JPEG, 92, out);
+        } finally {
+            picture.recycle();
+        }
+    }
+
+    private Bitmap shot() {
         CountDownLatch over = new CountDownLatch(1);
         AtomicReference<Bitmap> taken = new AtomicReference<>();
-        AtomicReference<String> problem = new AtomicReference<>("The picture could not be taken");
         takeScreenshot(Display.DEFAULT_DISPLAY, Runnable::run, new TakeScreenshotCallback() {
             @Override
             public void onSuccess(ScreenshotResult result) {
@@ -582,9 +665,6 @@ public final class OrrynControlService extends AccessibilityService {
 
             @Override
             public void onFailure(int code) {
-                if (code == ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT) {
-                    problem.set("Pictures can only be taken a second apart. Look instead");
-                }
                 over.countDown();
             }
         });
@@ -593,19 +673,22 @@ public final class OrrynControlService extends AccessibilityService {
         } catch (InterruptedException stopped) {
             Thread.currentThread().interrupt();
         }
-        Bitmap picture = taken.get();
-        if (picture == null) {
-            throw new IllegalStateException(problem.get());
+        return taken.get();
+    }
+
+    private AccessibilityNodeInfo top() {
+        if (overlay.writing()) {
+            for (AccessibilityWindowInfo window : getWindows()) {
+                if (window.getType() == AccessibilityWindowInfo.TYPE_APPLICATION) {
+                    return window.getRoot();
+                }
+            }
         }
-        try (OutputStream out = new FileOutputStream(path)) {
-            picture.compress(Bitmap.CompressFormat.JPEG, 90, out);
-        } finally {
-            picture.recycle();
-        }
+        return getRootInActiveWindow();
     }
 
     private String front() {
-        AccessibilityNodeInfo root = getRootInActiveWindow();
+        AccessibilityNodeInfo root = top();
         CharSequence name = root == null ? null : root.getPackageName();
         return name == null ? "" : name.toString();
     }
@@ -705,10 +788,10 @@ public final class OrrynControlService extends AccessibilityService {
 
     private JSONObject read() throws JSONException {
         settle();
-        AccessibilityNodeInfo root = getRootInActiveWindow();
+        AccessibilityNodeInfo root = top();
         for (int tries = 0; root == null && tries < 20; tries++) {
             SystemClock.sleep(150);
-            root = getRootInActiveWindow();
+            root = top();
         }
         if (root == null || root.getPackageName() == null) {
             throw new IllegalStateException("The screen could not be read");

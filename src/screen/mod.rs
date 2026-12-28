@@ -1,11 +1,11 @@
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 
+use crate::agent::Stop;
 use crate::browse;
 use crate::platform::screens::{self, Act};
 use crate::tools::{ToolCall, ToolOutput, plain_output};
@@ -13,7 +13,9 @@ use crate::tools::{ToolCall, ToolOutput, plain_output};
 pub mod learned;
 pub mod pointer;
 mod rules;
+mod shot;
 pub mod show;
+pub mod spot;
 pub mod steps;
 
 pub use rules::{already_open, browser, check};
@@ -83,7 +85,7 @@ impl Screen {
 #[derive(Default)]
 pub struct Work {
     goal: String,
-    stop: Arc<AtomicBool>,
+    stop: Stop,
     pub apps: HashSet<String>,
     alone: bool,
     offered: Option<String>,
@@ -117,7 +119,7 @@ struct Told {
 struct Watch(Option<show::Turn>);
 
 impl Watch {
-    fn begin(&mut self, stop: &Arc<AtomicBool>) {
+    fn begin(&mut self, stop: &Stop) {
         if self.0.is_none() {
             screens::watch(true);
             self.0 = Some(show::begin(stop));
@@ -261,6 +263,8 @@ pub fn doing(call: &ToolCall) -> String {
     match call {
         ToolCall::UseApp { app, link, .. } if !link.is_empty() => format!("Opening {} in {app}…", browse::host_of(link)),
         ToolCall::UseApp { app, .. } => format!("Opening {app}…"),
+        ToolCall::Screenshot { to } if to.is_empty() => "Taking a screenshot…".into(),
+        ToolCall::Screenshot { to } => format!("Taking a screenshot for {to}…"),
         ToolCall::Browse { url, .. } => match browse::searched(url) {
             Some(words) => format!("Searching the web for “{}”…", short(&words, 60)),
             None => format!("Opening {}…", browse::host_of(url)),
@@ -747,7 +751,7 @@ fn report(work: &mut Work, screen: Screen, label: String, note: &str, ok: bool) 
 }
 
 impl Work {
-    pub fn toward(goal: &str, stop: Arc<AtomicBool>) -> Self {
+    pub fn toward(goal: &str, stop: Stop) -> Self {
         Self { goal: short(goal, 400), stop, ..Self::default() }
     }
 
@@ -760,6 +764,13 @@ impl Work {
 
     pub fn goal(&self) -> &str {
         &self.goal
+    }
+
+    pub fn steer(&mut self, words: &str) {
+        self.goal = short(&format!("{}. Then the user said: {words}", self.goal), 400);
+        self.tried.clear();
+        self.scrolls = 0;
+        self.trail.fumble();
     }
 
     pub fn hold(&mut self) {
@@ -777,7 +788,7 @@ impl Work {
     }
 
     fn stopped(&self) -> bool {
-        self.stop.load(Ordering::Relaxed)
+        self.stop.now()
     }
 
     fn rest(&self, time: Duration) {
@@ -809,7 +820,7 @@ impl Work {
     }
 
     pub fn finish(&self, answer: &str, saved: Vec<crate::files::Saved>) {
-        let end = if self.stopped() { show::End::stopped() } else { show::End::told(answer, self.well) };
+        let end = if self.stop.over() { show::End::stopped() } else { show::End::told(answer, self.well) };
         show::finish(&self.stop, end.with(saved));
     }
 }
@@ -855,15 +866,24 @@ pub fn approach(call: &ToolCall, work: &mut Work) {
     }
 }
 
+fn taken(end: Instant) -> bool {
+    Instant::now() < end && !show::went_on() && screens::busy()
+}
+
 fn step_aside(work: &Work, end: Instant) {
-    let mut waited = false;
-    while !work.stopped() && Instant::now() < end && !show::went_on() && screens::busy() {
-        if !std::mem::replace(&mut waited, true) {
-            show::yours(true);
+    let mut yours = false;
+    while !work.stopped() {
+        let hears = show::hears();
+        let moved = !hears && taken(end);
+        if moved != std::mem::replace(&mut yours, moved) {
+            show::yours(moved);
+        }
+        if !(hears || moved) {
+            break;
         }
         std::thread::sleep(GLANCE);
     }
-    if waited {
+    if yours {
         show::yours(false);
     }
 }
@@ -876,7 +896,7 @@ fn reach(call: &ToolCall, work: &mut Work) {
     loop {
         step_aside(work, end);
         approach(call, work);
-        if work.stopped() || Instant::now() >= end || show::went_on() || !screens::busy() {
+        if work.stopped() || !(show::hears() || taken(end)) {
             break;
         }
     }
@@ -1112,7 +1132,7 @@ impl Hand<'_> {
             return Ok((screen, "This model cannot see pictures, so use the list below.".into()));
         }
         self.work.picture = Some(screens::picture(self.app)?);
-        Ok((screen, "A picture of it follows. Places in it are counted 0 to 1000 across and down, for the step tap at.".into()))
+        Ok((screen, "A picture of it follows. Places in it are counted 0 to 1000 across and down, for the step tap at. Only you see it. To give the user a screenshot, call screenshot.".into()))
     }
 
     fn carry(&mut self, from: &Target, to: &Target, app: &str) -> Result<(Screen, String), String> {
@@ -1233,6 +1253,9 @@ fn repeats(call: &ToolCall) -> bool {
 pub fn perform(call: &ToolCall, work: &mut Work) -> ToolOutput {
     let label = doing(call).trim_end_matches('…').to_string();
     work.moved = false;
+    if let ToolCall::Screenshot { to } = call {
+        return shot::take(call, to, work);
+    }
     match call {
         ToolCall::Step(Step::Scroll { times, .. }) => {
             work.scrolls += usize::from(*times);

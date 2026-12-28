@@ -138,6 +138,7 @@ fn model(service: Service, one: &Value) -> Option<Model> {
         }
         Service::OpenAi => plain,
         Service::Other => Model { thinks: false, ..plain },
+        Service::Computer => return None,
     };
     let found = Model { name: super::said(&found.name), ..found };
     (chats(&found.id) && !found.name.is_empty()).then_some(found)

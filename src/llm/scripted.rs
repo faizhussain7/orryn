@@ -15,6 +15,8 @@ pub struct Script {
     verdicts: Mutex<VecDeque<bool>>,
     pub seen: Mutex<Vec<Seen>>,
     pub checks: Mutex<usize>,
+    held: Mutex<Option<(usize, usize)>>,
+    waits: AtomicBool,
 }
 
 #[derive(Clone, Debug)]
@@ -44,6 +46,26 @@ impl Script {
 
     pub fn judge(&self, verdicts: &[bool]) {
         self.verdicts.lock().unwrap().extend(verdicts);
+    }
+
+    pub fn hold(&self, call: usize, pieces: usize) {
+        *self.held.lock().unwrap() = Some((call, pieces));
+    }
+
+    pub fn waits(&self) -> bool {
+        self.waits.load(Ordering::SeqCst)
+    }
+
+    pub fn go_on(&self) {
+        *self.held.lock().unwrap() = None;
+    }
+
+    fn rest(&self, call: usize, pieces: usize, cancel: &AtomicBool) {
+        while !cancel.load(Ordering::SeqCst) && *self.held.lock().unwrap() == Some((call, pieces)) {
+            self.waits.store(true, Ordering::SeqCst);
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        self.waits.store(false, Ordering::SeqCst);
     }
 
     pub fn left(&self) -> usize {
@@ -153,8 +175,10 @@ impl InferenceEngine for Scripted {
             .unwrap()
             .pop_front()
             .unwrap_or_else(|| "The script ran out of replies.".into());
+        let call = self.script.calls() - 1;
         let chars: Vec<char> = reply.chars().collect();
-        for piece in chars.chunks(24) {
+        for (at, piece) in chars.chunks(24).enumerate() {
+            self.script.rest(call, at, cancel);
             if cancel.load(Ordering::Relaxed) || !on_chunk(&piece.iter().collect::<String>()) {
                 break;
             }

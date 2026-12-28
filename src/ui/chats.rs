@@ -20,7 +20,7 @@ pub struct Naming {
 #[derive(Clone, PartialEq)]
 enum Head {
     Pinned,
-    Folder(String),
+    Project(String),
     Time(&'static str),
 }
 
@@ -46,7 +46,7 @@ fn sections(app: &App, needle: &str) -> Vec<(Head, Vec<Line>)> {
     let today = chrono::Local::now().date_naive();
     let folders = state.folders();
     let mut all: Vec<(Head, Vec<Line>)> = vec![(Head::Pinned, Vec::new())];
-    all.extend(folders.into_iter().map(|folder| (Head::Folder(folder), Vec::new())));
+    all.extend(folders.into_iter().map(|folder| (Head::Project(folder), Vec::new())));
     all.extend(["Today", "Yesterday", "This week", "Earlier"].map(|time| (Head::Time(time), Vec::new())));
     let holds = |text: &str| text.to_lowercase().contains(needle);
     for session in &state.sessions {
@@ -58,7 +58,7 @@ fn sections(app: &App, needle: &str) -> Vec<(Head, Vec<Line>)> {
         let (days, when) = age(session, today);
         let head = match (&session.folder, session.pinned, days) {
             (_, true, _) => Head::Pinned,
-            (Some(folder), ..) => Head::Folder(folder.clone()),
+            (Some(folder), ..) => Head::Project(folder.clone()),
             (.., ..=0) => Head::Time("Today"),
             (.., 1) => Head::Time("Yesterday"),
             (.., 2..=6) => Head::Time("This week"),
@@ -76,7 +76,7 @@ fn sections(app: &App, needle: &str) -> Vec<(Head, Vec<Line>)> {
             lines.push(line);
         }
     }
-    all.retain(|(_, lines)| !lines.is_empty());
+    all.retain(|(head, lines)| !lines.is_empty() || needle.is_empty() && matches!(head, Head::Project(_)));
     all
 }
 
@@ -87,7 +87,7 @@ pub fn latest(app: &App, count: usize) -> Vec<(String, String, String)> {
     others.take(count).map(|session| (session.id.clone(), session.title.clone(), age(session, today).1)).collect()
 }
 
-fn folder_head(app: &App, pal: &Pal, name: &str, count: usize, size: f32) -> El {
+fn project_head(app: &App, pal: &Pal, name: &str, count: usize, size: f32) -> El {
     let open = !app.folded.contains(name);
     let (fold, more, menu) = (name.to_string(), name.to_string(), name.to_string());
     row()
@@ -101,7 +101,7 @@ fn folder_head(app: &App, pal: &Pal, name: &str, count: usize, size: f32) -> El 
         .center_y()
         .shrink()
         .hover(pal.raised)
-        .on_secondary_press(move |app: &mut App, _, _| app.open_folder(&menu))
+        .on_secondary_press(move |app: &mut App, _, _| app.open_project(&menu))
         .child(
             row()
                 .key(format!("fold-{name}"))
@@ -125,11 +125,11 @@ fn folder_head(app: &App, pal: &Pal, name: &str, count: usize, size: f32) -> El 
                 .child(chevron(pal, name, open)),
         )
         .child(
-            icon_button(pal, format!("folder-more-{name}"), &icons::MORE, "Folder options")
+            icon_button(pal, format!("folder-more-{name}"), &icons::MORE, "Open project")
                 .size(28.0, 28.0)
                 .radius(14.0)
                 .group_opacity(if MOBILE { 1.0 } else { 0.0 }, 1.0)
-                .on_press(move |app: &mut App| app.open_folder(&more)),
+                .on_press(move |app: &mut App| app.open_project(&more)),
         )
 }
 
@@ -139,14 +139,14 @@ pub fn sidebar(app: &App, pal: &Pal) -> El {
     let sorted = sections.iter().any(|(head, _)| !matches!(head, Head::Time(_)));
     let mut timed = false;
     for (head, lines) in sections {
-        let inside = matches!(head, Head::Folder(_));
+        let inside = matches!(head, Head::Project(_));
         let shown = match &head {
             Head::Pinned => {
                 list = list.child(small(pal, "Pinned"));
                 true
             }
-            Head::Folder(name) => {
-                list = list.child(folder_head(app, pal, name, lines.len(), 12.5));
+            Head::Project(name) => {
+                list = list.child(project_head(app, pal, name, lines.len(), 12.5));
                 !app.folded.contains(name)
             }
             Head::Time(_) => {
@@ -271,17 +271,19 @@ pub fn history(app: &App, pal: &Pal, kit: &Kit) -> El {
             .radius(22.0)
             .on_press(|app: &mut App, tx: &mut Tx| app.new_chat(tx)),
     );
-    if crate::pagelib::count() > 0 {
-        list = list.child(
-            button(pal, "history-pages", "Saved pages", Kind::Secondary)
-                .w_full()
-                .h(44.0)
-                .radius(22.0)
-                .on_press(|app: &mut App| app.sheet = Some(Sheet::Pages)),
-        );
-    }
-    let count = app.state.read().sessions.len();
-    if count == 0 {
+    let wide = |one: El| one.grow(1.0).min_w(0.0).h(44.0).radius(22.0);
+    let pages = (crate::pagelib::count() > 0).then(|| {
+        wide(button(pal, "history-pages", "Saved pages", Kind::Secondary))
+            .on_press(|app: &mut App| app.sheet = Some(Sheet::Pages))
+    });
+    let project = wide(button(pal, "history-project", "New project", Kind::Secondary))
+        .on_press(|app: &mut App, tx: &mut Tx| app.new_project(tx));
+    list = list.child(row().w_full().gap(6.0).child(project).children(pages));
+    let (count, projects) = {
+        let state = app.state.read();
+        (state.sessions.len(), state.projects.len())
+    };
+    if count + projects == 0 {
         return list.child(
             col()
                 .w_full()
@@ -310,8 +312,8 @@ pub fn history(app: &App, pal: &Pal, kit: &Kit) -> El {
     }
     for (head, lines) in sections {
         let shown = match &head {
-            Head::Folder(name) => {
-                list = list.child(folder_head(app, pal, name, lines.len(), 13.5));
+            Head::Project(name) => {
+                list = list.child(project_head(app, pal, name, lines.len(), 13.5));
                 !app.folded.contains(name) || !needle.is_empty()
             }
             Head::Pinned => {
@@ -358,7 +360,6 @@ fn save_name(app: &mut App, tx: &mut Tx) {
     let name = app.naming.title.text.clone();
     match app.sheet.take() {
         Some(Sheet::Chat(id)) => app.state.write().rename_session(&id, &name),
-        Some(Sheet::Folder(from)) if !name.trim().is_empty() => app.state.write().change_folder(&from, Some(&name)),
         _ => return,
     }
     tx.blur();
@@ -397,7 +398,7 @@ pub fn options(app: &App, pal: &Pal, kit: &Kit, id: &str) -> El {
     let all = [None].into_iter().chain(folders.into_iter().map(Some));
     for place in all {
         let (chat, on) = (id.to_string(), place == folder);
-        let name = place.clone().unwrap_or_else(|| "No folder".into());
+        let name = place.clone().unwrap_or_else(|| "No project".into());
         places = places.child(pill(pal, format!("place-{name}"), name, on).on_press(
             move |app: &mut App, tx: &mut Tx| {
                 app.state.write().file_session(&chat, place.as_deref());
@@ -406,7 +407,7 @@ pub fn options(app: &App, pal: &Pal, kit: &Kit, id: &str) -> El {
         ));
     }
     if !app.naming.adding {
-        places = places.child(pill(pal, "place-new", "New folder", false).border(1.0, pal.border_strong).on_press(
+        places = places.child(pill(pal, "place-new", "New project", false).border(1.0, pal.border_strong).on_press(
             |app: &mut App, tx: &mut Tx| {
                 app.naming.adding = true;
                 tx.focus("naming-folder", false);
@@ -414,7 +415,7 @@ pub fn options(app: &App, pal: &Pal, kit: &Kit, id: &str) -> El {
         ));
     }
     let adding = app.naming.adding.then(|| {
-        let input = entry(&app.naming.folder, "Folder name")
+        let input = entry(&app.naming.folder, "Project name")
             .on_edit(|app: &mut App| &mut app.naming.folder)
             .on_submit(save_folder)
             .build(kit)
@@ -474,28 +475,8 @@ pub fn options(app: &App, pal: &Pal, kit: &Kit, id: &str) -> El {
                 .child(heading(pal, "Name"))
                 .child(named(pal, kit, &app.naming.title, "Chat name", save, save_name)),
         )
-        .child(col().w_full().gap(8.0).child(heading(pal, "Folder")).child(places).children(adding))
+        .child(col().w_full().gap(8.0).child(heading(pal, "Project")).child(places).children(adding))
         .child(acts)
-}
-
-pub fn folder(app: &App, pal: &Pal, kit: &Kit, name: &str) -> El {
-    let changed = app.naming.title.text.trim() != name && !app.naming.title.text.trim().is_empty();
-    let save = changed.then(|| {
-        button(pal, "save-name", "Save", Kind::Primary).on_press(|app: &mut App, tx: &mut Tx| save_name(app, tx))
-    });
-    let gone = name.to_string();
-    col()
-        .w_full()
-        .gap(18.0)
-        .child(named(pal, kit, &app.naming.title, "Folder name", save, save_name))
-        .child(card(
-            pal,
-            [leads(pal, "Remove this folder", "Its chats are kept").on_press(move |app: &mut App, tx: &mut Tx| {
-                app.sheet = None;
-                app.state.write().change_folder(&gone, None);
-                app.say("Folder removed", tx);
-            })],
-        ))
 }
 
 impl App {
@@ -503,11 +484,6 @@ impl App {
         let title = self.state.read().sessions.iter().find(|s| s.id == id).map(|s| s.title.clone());
         self.naming = Naming { title: TextEdit::new(title.unwrap_or_default()), ..Naming::default() };
         self.sheet = Some(Sheet::Chat(id.to_string()));
-    }
-
-    pub fn open_folder(&mut self, name: &str) {
-        self.naming = Naming { title: TextEdit::new(name), ..Naming::default() };
-        self.sheet = Some(Sheet::Folder(name.to_string()));
     }
 
     fn pin_chat(&mut self, id: &str, pinned: bool, tx: &mut Tx) {

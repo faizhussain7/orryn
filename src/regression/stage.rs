@@ -220,6 +220,26 @@ pub fn reply(method: &str, args: &Value) -> Option<Result<Value, String>> {
             }
             screen(desk)
         }
+        "screenPicture" => {
+            let made = image::DynamicImage::new_rgb8(320, 200).save_with_format(text("path"), image::ImageFormat::Png);
+            desk.log.push(format!("pictured: {}", if text("id").is_empty() { "the screen" } else { text("id") }));
+            json!(made.is_ok())
+        }
+        "screenKeep" => {
+            desk.log.push("a picture was saved".into());
+            json!({ "link": format!("/{}", text("name")), "place": format!("Pictures/Screenshots/{}", text("name")) })
+        }
+        "controlState" => Value::Null,
+        "controlSet" => {
+            desk.log.push(format!("{} set to {}", text("name"), text("value")));
+            json!(if text("value") == "play" { "unable" } else { "done" })
+        }
+        "screenHand" => {
+            desk.log.push(format!("handed over: {}", text("link")));
+            front(desk, text("id"));
+            desk.typed = "the picture".into();
+            screen(desk)
+        }
         "deviceStatus" | "battery" => return None,
         _ => return Some(Err("Not on this device".into())),
     }))

@@ -184,6 +184,18 @@ impl Pointer {
         self.back.map(|back| back - now).filter(|left| *left > 0.0)
     }
 
+    pub fn rests(&self) -> Option<Spot> {
+        match self.leg?.to {
+            End::At(spot) if self.back.is_none() => Some(spot),
+            _ => None,
+        }
+    }
+
+    pub fn body(&self) -> Option<Area> {
+        let side = 24.0 * SIZE;
+        self.rests().map(|[x, y]| [x - 4.0, y - 4.0, side + 4.0, side + 4.0])
+    }
+
     pub fn holding(&self) -> Option<Area> {
         self.held.map(|held| held.area)
     }

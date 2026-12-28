@@ -56,11 +56,13 @@ mod warm;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 #[cfg(feature = "llm")]
 use crate::models::local_path;
 use crate::cloud::CloudEngine;
+use crate::link::guest::Borrowed;
 use crate::models::{ModelId, ModelInfo};
 use crate::state::SharedState;
 
@@ -81,20 +83,38 @@ pub fn set_aside() -> Option<Aside> {
     None
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ToolCallRecord {
     pub id: String,
     pub name: String,
     pub arguments: Value,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Photo {
     pub id: String,
+    #[serde(with = "packed")]
     pub bytes: Arc<[u8]>,
 }
 
-#[derive(Debug, Clone)]
+mod packed {
+    use std::sync::Arc;
+
+    use base64::Engine;
+    use base64::engine::general_purpose::STANDARD;
+    use serde::{Deserialize, Deserializer, Serializer, de::Error};
+
+    pub fn serialize<S: Serializer>(bytes: &Arc<[u8]>, to: S) -> Result<S::Ok, S::Error> {
+        to.serialize_str(&STANDARD.encode(bytes))
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(from: D) -> Result<Arc<[u8]>, D::Error> {
+        let text = std::borrow::Cow::<str>::deserialize(from)?;
+        STANDARD.decode(text.as_bytes()).map(Into::into).map_err(D::Error::custom)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum ChatMsg {
     User {
         text: String,
@@ -125,7 +145,8 @@ impl ChatMsg {
     }
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct GenerationStats {
     pub model_name: String,
     pub tokens: usize,
@@ -224,7 +245,7 @@ pub fn unload_cached_model(path: Option<&std::path::Path>) {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Shape {
     #[default]
     Free,
@@ -233,7 +254,8 @@ pub enum Shape {
     Words,
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 #[cfg_attr(not(feature = "llm"), allow(dead_code))]
 pub struct Wish {
     shape: Shape,
@@ -323,6 +345,10 @@ fn in_cloud(state: &SharedState, id: &ModelId, wish: Wish) -> Option<Box<dyn Inf
         let name = crate::chat::short_model_name(&info.name);
         Some(open(&shared, &info, wish).map(|engine| (name, engine)))
     };
+    if account.mine() {
+        let settled = settles(state);
+        return Some(Box::new(Borrowed::new(state, &account, &model, Wish { settled, ..wish }, Box::new(local))));
+    }
     Some(Box::new(CloudEngine::new(state, &account, &model, wish.shape, Box::new(local))))
 }
 
@@ -334,22 +360,32 @@ pub fn open_engine(state: &SharedState, info: &ModelInfo) -> Result<Box<dyn Infe
     open(state, info, Wish::default())
 }
 
-#[cfg(feature = "llm")]
+pub fn build_lent_engine(state: &SharedState, wish: Wish) -> Option<Result<Box<dyn InferenceEngine>, String>> {
+    #[cfg(test)]
+    if let Some(engine) = scripted::engine(state, wish.shape, "") {
+        return Some(Ok(engine));
+    }
+    let info = state.read().local_model().cloned()?;
+    Some(open_as(state, &info, wish))
+}
+
+fn settles(state: &SharedState) -> bool {
+    state.read().settings.thinking == crate::thinking::Thinking::Auto
+}
+
 fn open(state: &SharedState, info: &ModelInfo, wish: Wish) -> Result<Box<dyn InferenceEngine>, String> {
-    let wish = {
-        let settings = &state.read().settings;
-        Wish {
-            settled: settings.thinking == crate::thinking::Thinking::Auto,
-            gentle: settings.go_easy,
-            ..wish
-        }
-    };
+    open_as(state, info, Wish { settled: settles(state), ..wish })
+}
+
+#[cfg(feature = "llm")]
+fn open_as(state: &SharedState, info: &ModelInfo, wish: Wish) -> Result<Box<dyn InferenceEngine>, String> {
+    let wish = Wish { gentle: state.read().settings.go_easy, ..wish };
     llama::LlamaEngine::load(&local_path(info), &info.name, wish, crate::models::sight::here(&info.repo))
         .map(|engine| Box::new(engine) as Box<dyn InferenceEngine>)
 }
 
 #[cfg(not(feature = "llm"))]
-fn open(_: &SharedState, _: &ModelInfo, _: Wish) -> Result<Box<dyn InferenceEngine>, String> {
+fn open_as(_: &SharedState, _: &ModelInfo, _: Wish) -> Result<Box<dyn InferenceEngine>, String> {
     Err("Model file is on disk, but this build was compiled without the `llm` feature.".into())
 }
 

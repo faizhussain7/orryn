@@ -40,6 +40,27 @@ Only the latest release on `main` receives security fixes.
   switch on with Web search. A live link is loaded from its own site, which sees
   the address, such as the place in a map link. Links in a reply that read
   private content load only when you press **Show here** or open them.
+- Your other devices can use this computer only after you switch that on and add
+  each one, by checking that both show the same six digits. Orryn then accepts
+  connections on port 47632 from your own network only. Everything sent is
+  encrypted with the Noise protocol (X25519, ChaCha20-Poly1305) and a key made
+  when you added the device, which is kept encrypted. An added device can use
+  the model here and, unless you switch that off for it, give this computer
+  tasks with its files and apps. Steps that need a yes are asked on that device,
+  so whoever holds it can give one. Remove a device and it can no longer connect.
+- Keeping chats in sync is off until you switch it on, on both devices. Then
+  chats, memories and projects go over that same encrypted connection, and
+  nothing goes to a server. Keys, sign-ins and settings are not included.
+- Projects and their files are encrypted at rest like chats. In a chat of a
+  project, its files follow your rule for files when you use a cloud model.
+- Meeting notes keep the microphone open until you stop them, also with the
+  window closed. The sound is turned into text on the device and is not saved.
+  The words are encrypted, line by line. Writing the summary uses the model you
+  chose, so with a cloud model the words go there under your rule for files.
+- A small program that a cloud model writes runs in a separate JavaScript engine
+  with limits on time and memory. It has no files, network or system functions of
+  its own, only Orryn's tools, each with the same questions as outside a program.
+  What it prints goes to the model under your rules for the data it read.
 - What you say is turned into text on the device and the sound is not saved. The
   microphone is open only while you talk with Orryn or it speaks, or all the
   time Orryn is open if you switch on "Hey Orryn". Turning voice on downloads its files from
@@ -62,6 +83,9 @@ Only the latest release on `main` receives security fixes.
   asks before it uses each app in a reply. In every mode except Full auto it asks
   before pressing Enter or a button whose name looks like it sends, buys or
   deletes. That check reads button names, so it can miss one.
+- Orryn takes a screenshot only when a request calls for one. It is saved in your
+  pictures and shown in the chat. The model is not given the picture. Handing it
+  to an app counts as using that app, and sending it there is asked as above.
 - Orryn can change a few settings directly when you ask, such as the theme, volume
   or brightness, and asks before it turns Wi-Fi or Bluetooth on or off, except in
   Auto run and Full auto. In the system's Settings app it asks before each switch,

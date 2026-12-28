@@ -134,6 +134,26 @@ fn title_case_device(raw: &str) -> String {
         .join(" ")
 }
 
+#[cfg(target_os = "macos")]
+fn given_name() -> Option<String> {
+    let told = std::process::Command::new("/usr/sbin/scutil").args(["--get", "ComputerName"]).output().ok()?;
+    String::from_utf8(told.stdout).ok()
+}
+
+#[cfg(target_os = "windows")]
+fn given_name() -> Option<String> {
+    std::env::var("COMPUTERNAME").ok()
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+fn given_name() -> Option<String> {
+    Some(title_case_device(&device_name()))
+}
+
+pub fn own_name() -> String {
+    given_name().map(|name| name.trim().to_string()).unwrap_or_default()
+}
+
 fn device_name() -> String {
     #[cfg(any(target_os = "android", target_os = "ios"))]
     {

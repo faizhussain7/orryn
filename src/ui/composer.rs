@@ -193,7 +193,7 @@ pub fn view(app: &App, pal: &Pal, kit: &Kit, width: f32, room: f32, opens_down: 
                 .child(act(app, pal)),
         )
     } else {
-        let spare = app.composer.text.is_empty() && !app.extras.open;
+        let spare = app.composer.text.is_empty() && !app.extras.open && !app.chat.pending();
         card.child(
             row()
                 .w_full()
@@ -230,7 +230,8 @@ fn field(app: &App, kit: &Kit, roomy: bool) -> El {
 
 fn hint(app: &App, roomy: bool) -> &'static str {
     match (app.chat.photos.len(), &app.chat.attachment) {
-        _ if app.chat.pending() => "Write your next message",
+        _ if app.chat.pending() && roomy => "Say what to change, or what to do next",
+        _ if app.chat.pending() => "Say what to change",
         (1, _) => "Ask about the photo",
         (2.., _) => "Ask about the photos",
         (_, Some(_)) => "Ask about this file",
@@ -282,21 +283,24 @@ fn act(app: &App, pal: &Pal) -> El {
             .transition(swap())
             .child(icon(glyph, 20.0).color(ink))
     };
-    if app.chat.pending() {
-        button("stop", "Stop generating", &icons::STOP_FULL, pal.raised, pal.text).on_press(
-            |app: &mut App, tx: &mut Tx| {
-                app.chat.stop();
-                app.chat.persist(&app.state);
-                app.tap(tx);
-            },
-        )
-    } else if ready {
+    let next = if ready {
         button("send", "Send", &icons::SEND, pal.accent, pal.accent_fg)
             .on_press(|app: &mut App, tx: &mut Tx| app.send_composer(tx))
     } else {
         button("talk", "Talk with Orryn", &icons::MIC, pal.accent_soft, pal.accent)
             .on_press(|app: &mut App, tx: &mut Tx| app.voice_talk(tx))
+    };
+    if !app.chat.pending() {
+        return next;
     }
+    let stop = button("stop", "Stop", &icons::STOP_FULL, pal.raised, pal.text).on_press(
+        |app: &mut App, tx: &mut Tx| {
+            app.chat.stop();
+            app.chat.persist(&app.state);
+            app.tap(tx);
+        },
+    );
+    row().shrink().gap(6.0).child(stop).child(next)
 }
 
 fn carried(app: &App, pal: &Pal, roomy: bool) -> Option<El> {
@@ -434,6 +438,10 @@ fn tray(app: &App, pal: &Pal, kit: &Kit, width: f32, room: f32) -> El {
             }),
         tile(pal, "extra-web", &icons::WEB, "Web search", word(settings.web_search), Some(settings.web_search))
             .on_press(|app: &mut App, tx: &mut Tx| app.toggle_web(tx)),
+        tile(pal, "extra-notes", &icons::NOTES, "Meeting notes", "Orryn writes along", None).on_press(|app: &mut App, tx: &mut Tx| {
+            app.extras.open = false;
+            app.open_notes(tx);
+        }),
     ];
     if settings.use_tools {
         let services = match app.state.read().servers.iter().filter(|server| server.on).count() {

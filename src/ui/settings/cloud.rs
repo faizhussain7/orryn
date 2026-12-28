@@ -1,11 +1,11 @@
 use rune::{El, TextEdit, Tx, col, icon, row};
 use rune_kit::{Kit, SegmentedControl, Switch};
 
-use super::super::motion::{chevron, unfold};
+use super::super::motion::unfold;
 use super::super::theme::{Kind, Pal, button, chip, entry, field, find, finder, icon_button, label, marked, pill};
 use super::super::{App, icons};
 use super::mcp::RULES;
-use super::rows::{group, line, pressable, switch, waits};
+use super::rows::{group, line, opener, pressable, switch, waits};
 use crate::cloud::{self as hub, Account, Model, Phase, Service};
 use crate::mcp::Rule;
 
@@ -128,33 +128,11 @@ fn status(app: &App, pal: &Pal, account: &Account, phase: &Phase) -> (String, ru
 }
 
 fn head(pal: &Pal, id: String, title: &str, words: String, ink: rune::Color, open: bool) -> El {
-    let key = format!("cloud-{id}");
-    row()
-        .key(format!("cloud-open-{id}"))
-        .role("button")
-        .label(format!("{title}, {words}"))
-        .focusable(true)
-        .w_full()
-        .min_h(64.0)
-        .px(16.0)
-        .py(10.0)
-        .gap(12.0)
-        .center_y()
-        .hover(pal.raised.alpha(0.5))
-        .on_press(move |app: &mut App, tx: &mut Tx| {
-            let open = app.clouds.open.as_ref() == Some(&id);
-            app.clouds.turn_to((!open).then(|| id.clone()));
-            app.tap(tx);
-        })
-        .child(
-            col()
-                .grow(1.0)
-                .min_w(0.0)
-                .gap(2.0)
-                .child(label(title, 14.0, pal.text).w_full().truncate())
-                .child(label(words, 12.5, ink).w_full().wrap().max_lines(3)),
-        )
-        .child(chevron(pal, &key, open))
+    opener(pal, &format!("cloud-{id}"), title, words, ink, open).on_press(move |app: &mut App, tx: &mut Tx| {
+        let open = app.clouds.open.as_ref() == Some(&id);
+        app.clouds.turn_to((!open).then(|| id.clone()));
+        app.tap(tx);
+    })
 }
 
 fn said(pal: &Pal, words: &str) -> El {
@@ -265,7 +243,7 @@ fn count(tokens: u32) -> String {
     }
 }
 
-fn traits(model: &Model) -> String {
+pub(super) fn traits(model: &Model) -> String {
     let mut parts = Vec::new();
     if model.context > 0 {
         parts.push(format!("Holds {} tokens", count(model.context)));
@@ -540,7 +518,7 @@ pub fn page(app: &App, pal: &Pal, kit: &Kit) -> Vec<El> {
     let (accounts, carries, all_allowed) = {
         let state = app.state.read();
         let allowed = hub::Kind::ALL.iter().all(|kind| state.settings.cloud.get(*kind) == Rule::Allow);
-        (state.clouds.clone(), state.settings.cloud_fallback, allowed)
+        (state.accounts().cloned().collect::<Vec<_>>(), state.settings.cloud_fallback, allowed)
     };
     let mut parts = vec![
         label(

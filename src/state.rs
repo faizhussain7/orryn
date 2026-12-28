@@ -5,20 +5,28 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
-use crate::cloud::{self, Account};
+use crate::cloud::{self, Account, Service};
 use crate::crypto::VaultKey;
 use crate::device::DeviceProfile;
 use crate::models::{
     CatalogFilter, DownloadProgress, ModelId, ModelInfo, ModelStatus, fallback_catalog,
     is_runnable_gguf, local_path,
 };
+use crate::link::Device;
+use crate::link::things::{Grave, Key, Kind, Tie};
 use crate::mcp::Server;
 use crate::paths;
+use crate::notes::Meeting;
+use crate::projects::Project;
 use crate::screen::{learned::Task, steps::Step};
 use crate::skills::{Origin, Skill, served};
 use crate::storage;
 use crate::ahead::Ahead;
 use crate::suggest::Starters;
+
+mod together;
+
+pub use together::Brought;
 
 const TASKS: usize = 60;
 
@@ -86,7 +94,7 @@ pub struct AppSettings {
     #[serde(default = "enabled")]
     pub speak_answers: bool,
     #[serde(default)]
-    pub panel_at: Option<(i32, i32)>,
+    pub place: Option<crate::screen::spot::Share>,
     #[serde(default)]
     pub voice_number: u8,
     #[serde(default)]
@@ -109,6 +117,10 @@ pub struct AppSettings {
     pub look_ahead: bool,
     #[serde(default)]
     pub pointer: crate::screen::show::Pace,
+    #[serde(default)]
+    pub share: bool,
+    #[serde(default)]
+    pub own_id: String,
 }
 
 pub const SIZES: [(u16, &str); 5] = [(90, "Small"), (100, "Standard"), (112, "Large"), (125, "Larger"), (140, "Largest")];
@@ -165,7 +177,7 @@ impl Default for AppSettings {
             hey_orryn: false,
             voice_reminders: false,
             speak_answers: true,
-            panel_at: None,
+            place: None,
             voice_number: 0,
             voice_pace: 0,
             languages: Vec::new(),
@@ -177,6 +189,8 @@ impl Default for AppSettings {
             graphics: true,
             look_ahead: true,
             pointer: crate::screen::show::Pace::default(),
+            share: false,
+            own_id: String::new(),
         }
     }
 }
@@ -213,6 +227,8 @@ impl AppSettings {
         self.access = mine.access;
         self.skills = mine.skills;
         self.graphics = mine.graphics;
+        self.share = mine.share;
+        self.own_id = mine.own_id;
         self.set_up = mine.set_up;
         self.slim_sidebar = mine.slim_sidebar;
         self.download_connections = mine.download_connections;
@@ -322,6 +338,12 @@ pub struct OrrynState {
     pub tasks: Vec<Task>,
     pub servers: Vec<Server>,
     pub clouds: Vec<Account>,
+    pub devices: Vec<Device>,
+    pub projects: Vec<Project>,
+    pub left: Option<Meeting>,
+    pub ties: Vec<Tie>,
+    pub graves: Vec<Grave>,
+    pub brought: Vec<String>,
     pub skills: Vec<Skill>,
     pub model_status: HashMap<ModelId, ModelStatus>,
     pub downloads: HashMap<ModelId, DownloadProgress>,
@@ -335,6 +357,8 @@ pub struct OrrynState {
     sessions_locked: bool,
     servers_locked: bool,
     clouds_locked: bool,
+    devices_locked: bool,
+    projects_locked: bool,
     pub storage_warning: Option<String>,
     pub graphics_failed: bool,
     ephemeral: bool,
@@ -386,6 +410,11 @@ impl OrrynState {
         let tasks = storage::load_vault::<Task>(&dir, storage::TASKS_ENC, storage::TASKS_PLAIN, &key);
         let servers = storage::load_vault::<Server>(&dir, storage::SERVERS_ENC, storage::SERVERS_PLAIN, &key);
         let clouds = storage::load_vault::<Account>(&dir, storage::CLOUDS_ENC, storage::CLOUDS_PLAIN, &key);
+        let devices = storage::load_vault::<Device>(&dir, storage::DEVICES_ENC, storage::DEVICES_PLAIN, &key);
+        let projects = storage::load_vault::<Project>(&dir, storage::PROJECTS_ENC, storage::PROJECTS_PLAIN, &key);
+        let taking = storage::load_vault::<Meeting>(&dir, storage::TAKING_ENC, storage::TAKING_PLAIN, &key);
+        let ties = storage::load_vault::<Tie>(&dir, storage::TIES_ENC, storage::TIES_PLAIN, &key);
+        let graves = storage::load_vault::<Grave>(&dir, storage::GRAVES_ENC, storage::GRAVES_PLAIN, &key);
 
         let mut state = Self {
             starters: starters.items,
@@ -395,9 +424,17 @@ impl OrrynState {
             servers: servers.items,
             clouds_locked: clouds.locked,
             clouds: clouds.items,
+            devices_locked: devices.locked,
+            devices: devices.items,
+            projects_locked: projects.locked,
+            projects: projects.items,
+            left: taking.items.into_iter().next(),
+            ties: ties.items,
+            graves: graves.items,
+            brought: Vec::new(),
             skills: crate::skills::all(),
             settings,
-            storage_warning: memories.warning.or(sessions.warning),
+            storage_warning: memories.warning.or(sessions.warning).or(projects.warning),
             graphics_failed,
             memories_locked: memories.locked,
             sessions_locked: sessions.locked,
@@ -434,6 +471,12 @@ impl OrrynState {
             tasks: Vec::new(),
             servers: Vec::new(),
             clouds: Vec::new(),
+            devices: Vec::new(),
+            projects: Vec::new(),
+            left: None,
+            ties: Vec::new(),
+            graves: Vec::new(),
+            brought: Vec::new(),
             skills: Vec::new(),
             model_status: HashMap::new(),
             downloads: HashMap::new(),
@@ -447,6 +490,8 @@ impl OrrynState {
             sessions_locked: false,
             servers_locked: false,
             clouds_locked: false,
+            devices_locked: false,
+            projects_locked: false,
             storage_warning: None,
             graphics_failed: false,
             ephemeral: true,
@@ -547,7 +592,7 @@ impl OrrynState {
 
     pub fn sync_engine_label(&mut self) {
         if let Some((account, model)) = self.in_cloud() {
-            let (ready, label) = (account.open(), format!("{} ready", cloud::tagged(&model.name)));
+            let (ready, label) = (account.open(), format!("{} ready", account.tag(model)));
             self.engine_ready = ready;
             self.engine_label = label;
             return;
@@ -594,6 +639,11 @@ impl OrrynState {
             self.memories.remove(0);
         }
         saved
+    }
+
+    pub fn forget_memory(&mut self, id: &str) -> Result<(), String> {
+        self.lose(&Key::new(Kind::Memory, id));
+        self.save_memories()
     }
 
     pub fn add_memories(&mut self, found: Vec<MemoryItem>) -> Result<usize, String> {
@@ -750,12 +800,16 @@ impl OrrynState {
     }
 
     pub fn add_cloud(&mut self, account: Account) -> String {
-        let same = |known: &Account| known.service == account.service && known.base == account.base;
+        let same = |known: &Account| {
+            known.service == account.service
+                && if account.service == Service::Computer { known.id == account.id } else { known.base == account.base }
+        };
         if let Some(known) = self.clouds.iter_mut().find(|known| same(known)) {
             let fresh = Account {
                 id: known.id.clone(),
                 picked: std::mem::take(&mut known.picked),
                 any_rules: known.any_rules,
+                sync: known.sync,
                 ..account
             };
             *known = fresh;
@@ -775,19 +829,68 @@ impl OrrynState {
         };
         let before = account.clone();
         change(account);
-        if *account != before {
+        let changed = *account != before;
+        let left = before.sync && !account.sync;
+        if changed {
             self.write_clouds();
+        }
+        if left {
+            self.out_of_step();
         }
     }
 
     pub fn drop_cloud(&mut self, id: &str) {
         self.clouds.retain(|account| account.id != id);
         self.write_clouds();
+        self.out_of_step();
     }
 
     fn write_clouds(&mut self) {
         if !self.ephemeral {
             let result = write_vault(self.clouds_locked, storage::CLOUDS_ENC, &self.clouds);
+            self.note_save(&result);
+        }
+    }
+
+    pub fn own_id(&mut self) -> String {
+        if self.settings.own_id.is_empty() {
+            self.settings.own_id = uuid::Uuid::new_v4().to_string();
+            self.save_settings();
+        }
+        self.settings.own_id.clone()
+    }
+
+    pub fn add_device(&mut self, device: Device) {
+        self.devices.retain(|known| known.id != device.id);
+        self.devices.push(device);
+        self.write_devices();
+    }
+
+    pub fn change_device(&mut self, id: &str, change: impl FnOnce(&mut Device)) {
+        let Some(device) = self.devices.iter_mut().find(|device| device.id == id) else {
+            return;
+        };
+        let before = device.clone();
+        change(device);
+        let changed = *device != before;
+        let left = before.sync && !device.sync;
+        if changed {
+            self.write_devices();
+        }
+        if left {
+            self.out_of_step();
+        }
+    }
+
+    pub fn drop_device(&mut self, id: &str) {
+        self.devices.retain(|device| device.id != id);
+        self.write_devices();
+        self.out_of_step();
+    }
+
+    fn write_devices(&mut self) {
+        if !self.ephemeral {
+            let result = write_vault(self.devices_locked, storage::DEVICES_ENC, &self.devices);
             self.note_save(&result);
         }
     }
@@ -888,28 +991,112 @@ impl OrrynState {
 
     pub fn file_session(&mut self, id: &str, folder: Option<&str>) {
         let folder = folder.and_then(name);
-        let folder = folder.map(|wanted| {
-            let known = self.folders().into_iter().find(|known| known.to_lowercase() == wanted.to_lowercase());
-            known.unwrap_or(wanted)
-        });
+        let folder = folder.map(|wanted| self.known_folder(wanted, None));
         self.change_session(id, |session| session.folder = folder);
     }
 
     pub fn folders(&self) -> Vec<String> {
-        let mut found: Vec<String> = self.sessions.iter().filter_map(|session| session.folder.clone()).collect();
+        let filed = self.sessions.iter().filter_map(|session| session.folder.clone());
+        let mut found: Vec<String> = filed.chain(self.projects.iter().map(|project| project.name.clone())).collect();
         found.sort_by_key(|folder| folder.to_lowercase());
         found.dedup();
         found
     }
 
-    pub fn change_folder(&mut self, from: &str, to: Option<&str>) {
-        let to = to.and_then(name);
+    fn known_folder(&self, wanted: String, except: Option<&str>) -> String {
+        let known = self.folders().into_iter().filter(|known| Some(known.as_str()) != except);
+        known.into_iter().find(|known| known.to_lowercase() == wanted.to_lowercase()).unwrap_or(wanted)
+    }
+
+    pub fn project(&self, name: &str) -> Option<&Project> {
+        self.projects.iter().find(|project| project.name == name)
+    }
+
+    pub fn add_project(&mut self, wanted: &str) -> Option<String> {
+        let name = self.known_folder(name(wanted)?, None);
+        if self.project(&name).is_none() {
+            self.change_project(&name, |_| ());
+        }
+        Some(name)
+    }
+
+    pub fn change_project<T>(&mut self, name: &str, change: impl FnOnce(&mut Project) -> T) -> T {
+        let known = self.projects.iter().position(|project| project.name == name);
+        let at = known.unwrap_or_else(|| {
+            self.projects.push(Project::new(name));
+            self.projects.len() - 1
+        });
+        let before = known.map(|at| self.projects[at].clone());
+        let outcome = change(&mut self.projects[at]);
+        if before.as_ref() != Some(&self.projects[at]) {
+            self.projects[at].updated_at = chrono::Utc::now().timestamp();
+            self.write_projects();
+        }
+        outcome
+    }
+
+    pub fn add_projects(&mut self, found: Vec<Project>) -> usize {
+        let mut added = 0;
+        for one in found {
+            let same = |known: &Project| known.id == one.id || known.name.to_lowercase() == one.name.to_lowercase();
+            match self.projects.iter_mut().find(|known| same(known)) {
+                Some(known) => {
+                    let before = known.clone();
+                    known.absorb(one);
+                    added += usize::from(*known != before);
+                }
+                None => {
+                    self.projects.push(one);
+                    added += 1;
+                }
+            }
+        }
+        if added > 0 {
+            self.write_projects();
+        }
+        added
+    }
+
+    pub fn keep_meeting(&mut self, meeting: Option<Meeting>) {
+        if !self.ephemeral {
+            let result = write_vault(false, storage::TAKING_ENC, meeting.as_slice());
+            self.note_save(&result);
+        }
+    }
+
+    fn write_projects(&mut self) {
+        if !self.ephemeral {
+            let result = write_vault(self.projects_locked, storage::PROJECTS_ENC, &self.projects);
+            self.note_save(&result);
+        }
+    }
+
+    pub fn change_folder(&mut self, from: &str, to: Option<&str>) -> Option<String> {
+        let to = to.and_then(name).map(|wanted| self.known_folder(wanted, Some(from)));
+        if to.as_deref() == Some(from) {
+            return to;
+        }
+        if let Some(at) = self.projects.iter().position(|project| project.name == from) {
+            let moved = self.projects.remove(at);
+            let id = moved.id.clone();
+            if let Some(to) = &to {
+                match self.projects.iter_mut().find(|project| project.name == *to) {
+                    Some(known) => known.absorb(moved),
+                    None => self.projects.push(Project { name: to.clone(), updated_at: chrono::Utc::now().timestamp(), ..moved }),
+                }
+            }
+            if self.projects.iter().all(|project| project.id != id) {
+                self.bury(Kind::Project, &id);
+            }
+            self.write_projects();
+        }
         for session in &mut self.sessions {
             if session.folder.as_deref() == Some(from) {
                 session.folder.clone_from(&to);
             }
         }
         self.save_sessions();
+        to
     }
 
     pub fn amend_reply(&mut self, session: &str, id: u64, amend: impl FnOnce(&mut SavedMessage)) {
@@ -924,7 +1111,7 @@ impl OrrynState {
     }
 
     pub fn delete_session(&mut self, id: &str) {
-        self.sessions.retain(|s| s.id != id);
+        self.lose(&Key::new(Kind::Chat, id));
         self.save_sessions();
     }
 

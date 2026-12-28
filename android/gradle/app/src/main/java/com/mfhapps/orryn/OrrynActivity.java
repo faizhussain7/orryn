@@ -63,6 +63,7 @@ public final class OrrynActivity extends RuneActivity implements OrrynSize.Fitte
     protected void onStart() {
         super.onStart();
         visible = true;
+        OrrynAssist.nativeSeen(true);
     }
 
     @Override
@@ -74,6 +75,7 @@ public final class OrrynActivity extends RuneActivity implements OrrynSize.Fitte
     @Override
     protected void onStop() {
         visible = false;
+        OrrynAssist.nativeSeen(false);
         super.onStop();
     }
 

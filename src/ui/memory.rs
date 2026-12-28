@@ -76,11 +76,7 @@ fn rounded(child: El) -> El {
 }
 
 fn forget(app: &mut App, id: &str, tx: &mut Tx) {
-    let removed = {
-        let mut state = app.state.write();
-        state.memories.retain(|m| m.id != id);
-        state.save_memories()
-    };
+    let removed = app.state.write().forget_memory(id);
     if let Err(err) = removed {
         app.say(format!("Not saved: {err}"), tx);
     }

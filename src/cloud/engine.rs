@@ -8,7 +8,7 @@ use serde_json::Value;
 
 use super::stream::{Ask, Decoder, Done, Trouble, Writer, run};
 use super::turns::{self, Call};
-use super::{Account, Model, Service, Wire, chat, claude, limits, model_id, responses, signin, tagged};
+use super::{Account, Model, Service, Wire, chat, claude, limits, model_id, responses, signin};
 use crate::llm::{self, ChatMsg, GenerationStats, InferenceEngine, Shape};
 use crate::state::SharedState;
 use crate::thinking::Thinking;
@@ -19,6 +19,7 @@ const KEPT_ECHOES: usize = 400;
 const LETTERS: usize = 3;
 const SMALL: usize = 24_000;
 
+type Asked<'a> = (&'a [ChatMsg], &'a [Value], &'a str);
 pub type Local = Box<dyn Fn() -> Option<Result<(String, Box<dyn InferenceEngine>), String>> + Send + Sync>;
 
 struct Echo {
@@ -91,7 +92,7 @@ impl CloudEngine {
             state: state.clone(),
             account: account.clone(),
             model: model.clone(),
-            label: tagged(&model.name),
+            label: account.tag(model),
             shape,
             local,
         }
@@ -121,20 +122,31 @@ impl CloudEngine {
     fn go_local(
         &self,
         why: &str,
-        (messages, tools, context): (&[ChatMsg], &[Value], &str),
+        asked: Asked<'_>,
         cancel: &AtomicBool,
         on_chunk: &mut dyn FnMut(&str) -> bool,
     ) -> Result<GenerationStats, String> {
-        let wanted = self.state.read().settings.cloud_fallback;
-        let Some(opened) = wanted.then(|| (self.local)()).flatten() else {
-            return Err(why.to_string());
-        };
-        let (name, engine) = opened.map_err(|problem| format!("{why}. The model on this device did not open: {problem}"))?;
-        let mut stats = engine.generate_stream(messages, tools, context, cancel, on_chunk)?;
-        stats.model_name = name.clone();
-        stats.notice = Some(format!("{why}, so {name} goes on here"));
-        Ok(stats)
+        go_local(&self.state, &self.local, why, asked, cancel, on_chunk)
     }
+}
+
+pub(crate) fn go_local(
+    state: &SharedState,
+    local: &Local,
+    why: &str,
+    (messages, tools, context): Asked<'_>,
+    cancel: &AtomicBool,
+    on_chunk: &mut dyn FnMut(&str) -> bool,
+) -> Result<GenerationStats, String> {
+    let wanted = state.read().settings.cloud_fallback;
+    let Some(opened) = wanted.then(local).flatten() else {
+        return Err(why.to_string());
+    };
+    let (name, engine) = opened.map_err(|problem| format!("{why}. The model on this device did not open: {problem}"))?;
+    let mut stats = engine.generate_stream(messages, tools, context, cancel, on_chunk)?;
+    stats.model_name = name.clone();
+    stats.notice = Some(format!("{why}, so {name} goes on here"));
+    Ok(stats)
 }
 
 fn pause(cancel: &AtomicBool, time: Duration) -> bool {

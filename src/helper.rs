@@ -14,7 +14,7 @@ use crate::assistant::{Desk, Effect, Sight};
 use crate::chat::Chat;
 use crate::platform::assist;
 use crate::state::{SharedState, shared_state};
-use crate::voice::{ASIDE, Event, Levels, Mode, Setup, Voice};
+use crate::voice::{ASIDE, AWAY, Event, Levels, Mode, Setup, Voice};
 
 enum Order {
     Tick,
@@ -32,6 +32,8 @@ enum Order {
     Speaker,
     Insert,
     Answer(u64, bool),
+    Interject(bool),
+    Tell(String),
     App,
 }
 
@@ -70,6 +72,14 @@ fn send(order: Order) {
     let _ = std::thread::Builder::new()
         .name("orryn-assistant".into())
         .spawn(move || run(&orders, &again));
+}
+
+pub fn interject(on: bool) {
+    send(Order::Interject(on));
+}
+
+pub fn tell(words: String) {
+    send(Order::Tell(words));
 }
 
 fn picture(voice: &Voice, chat: &Chat, state: &SharedState) -> Value {
@@ -113,7 +123,7 @@ fn run(orders: &Receiver<Order>, again: &Sender<Order>) {
             Err(RecvTimeoutError::Disconnected) => break,
         };
         told.store(false, Ordering::Release);
-        if matches!(order, Order::Open(_)) {
+        if matches!(order, Order::Open(_) | Order::Interject(true) | Order::Tell(_)) {
             chat.join(&state);
         }
         chat.sync(&state);
@@ -156,6 +166,9 @@ fn run(orders: &Receiver<Order>, again: &Sender<Order>) {
                 });
             }
             Order::Answer(id, yes) => desk.answer(id, if yes { Answer::Yes } else { Answer::No }),
+            Order::Interject(true) => desk.interject(),
+            Order::Interject(false) => desk.leave_it(),
+            Order::Tell(words) => desk.tell_work(&words),
             Order::App => {
                 open = Some(desk.voice.files.now() != Setup::Ready);
                 desk.leave();
@@ -192,7 +205,7 @@ fn run(orders: &Receiver<Order>, again: &Sender<Order>) {
         if voice.floating || chat.pending() || aside {
             used = Instant::now();
             if aside {
-                wait = wait.min(Duration::from_secs(5));
+                wait = wait.min(Duration::from_secs(if voice.free() { 5 } else { 1 }));
             }
         } else if used.elapsed() >= LINGER {
             let mut line = LINE.lock();
@@ -257,6 +270,21 @@ pub extern "system" fn Java_com_mfhapps_orryn_OrrynAssist_nativeListen(_: JNIEnv
 }
 
 #[unsafe(no_mangle)]
+pub extern "system" fn Java_com_mfhapps_orryn_OrrynAssist_nativeSeen(_: JNIEnv, _: JClass, on: jboolean) {
+    AWAY.store(on == 0, Ordering::Release);
+    if on == 0 {
+        if ASIDE.load(Ordering::Acquire) {
+            send(Order::Tick);
+        }
+        return;
+    }
+    let wake = WAKE.lock().clone();
+    if let Some(wake) = wake {
+        wake();
+    }
+}
+
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_com_mfhapps_orryn_OrrynAssist_nativeLevels(env: JNIEnv, _: JClass, into: JFloatArray) {
     let levels = LEVELS.lock().clone();
     if let Some(levels) = levels {
@@ -295,6 +323,9 @@ fn write(id: u64, only: Vec<String>, orders: &Receiver<Dictation>, again: Sender
     let mut voice = Voice::default();
     if voice.files.now() != Setup::Ready {
         return assist::dictated(id, "missing", "");
+    }
+    if crate::notes::on() {
+        return assist::dictated(id, "busy", "");
     }
     voice.choose(&only, false);
     voice.listen(Mode::Talk, &wake);

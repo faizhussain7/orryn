@@ -8,6 +8,7 @@ mod listen;
 mod mac;
 mod models;
 mod net;
+pub mod notes;
 #[cfg(not(any(test, target_os = "android", target_os = "macos", target_os = "windows")))]
 mod none;
 mod orders;
@@ -35,9 +36,10 @@ use parking_lot::Mutex;
 use android::Sound;
 pub use audio::Levels;
 pub use ears::{Heard, in_pack};
-use ears::Home;
-use listen::{Input, Listener};
-pub use listen::Mode;
+pub use ears::Home;
+use listen::Listener;
+pub use listen::{Hears, Input, Mode, hearing};
+pub type Hearing = fn() -> Option<Box<dyn Hears>>;
 #[cfg(all(target_os = "macos", not(test)))]
 use mac::Sound;
 pub use crate::models::parts::{Files, Setup};
@@ -53,7 +55,7 @@ use none::Sound;
 #[cfg(all(target_os = "windows", not(test)))]
 use windows::Sound;
 #[cfg(test)]
-use room::Sound;
+pub use room::Sound;
 
 use crate::agent::Wake;
 
@@ -70,6 +72,7 @@ pub enum Stage {
 
 static OWNER: AtomicU64 = AtomicU64::new(0);
 pub static ASIDE: AtomicBool = AtomicBool::new(false);
+pub static AWAY: AtomicBool = AtomicBool::new(false);
 
 pub enum Event {
     Began,
@@ -89,6 +92,7 @@ struct Reading {
     done: bool,
     since: Option<Instant>,
     filled: bool,
+    passed: String,
 }
 
 pub struct Voice {
@@ -115,6 +119,7 @@ pub struct Voice {
     pub asked: Option<u64>,
     pub shown: Option<Stage>,
     pub dictating: bool,
+    pub once: bool,
     pub pair: Option<(String, String)>,
     pub looking: Option<crate::assistant::Looking>,
     pub screen: Option<String>,
@@ -126,8 +131,10 @@ pub struct Voice {
     reading: Reading,
     soon: Arc<Mutex<(Option<(String, DateTime<Local>)>, Vec<(String, i64)>)>>,
     looked: Option<Instant>,
+    failed: Option<Instant>,
+    pub tries: u32,
     home: Arc<Mutex<Home>>,
-    hearing: fn() -> Option<Box<dyn listen::Hears>>,
+    hearing: Hearing,
     token: u64,
 }
 
@@ -160,6 +167,7 @@ impl Default for Voice {
             asked: None,
             shown: None,
             dictating: false,
+            once: false,
             pair: None,
             looking: None,
             screen: None,
@@ -171,6 +179,8 @@ impl Default for Voice {
             reading: Reading::default(),
             soon: Arc::default(),
             looked: None,
+            failed: None,
+            tries: 0,
             home: Arc::new(Mutex::new(home)),
             hearing: listen::hearing,
             token: 0,
@@ -190,6 +200,10 @@ fn fresh_mouth() -> Mouth {
         pace: Arc::default(),
         mute: Arc::default(),
     }
+}
+
+fn give_up(token: u64) {
+    let _ = OWNER.compare_exchange(token, 0, Ordering::AcqRel, Ordering::Acquire);
 }
 
 fn owned(token: u64) -> bool {
@@ -238,6 +252,7 @@ impl Voice {
             levels: self.levels.clone(),
             home: self.home.clone(),
             hearing: self.hearing,
+            apart: self.apart,
             token,
         };
         let (mouth, wake) = (self.mouth.clone(), wake.clone());
@@ -259,7 +274,7 @@ impl Voice {
     }
 
     pub fn free(&self) -> bool {
-        owned(0) || owned(self.token)
+        !crate::notes::on() && (owned(0) || owned(self.token))
     }
 
     pub fn let_go(&mut self) {
@@ -271,7 +286,7 @@ impl Voice {
         self.mode = Mode::Off;
         self.speaking_now = false;
         self.levels.rest();
-        let _ = OWNER.compare_exchange(self.token, 0, Ordering::AcqRel, Ordering::Acquire);
+        give_up(self.token);
     }
 
     fn tell(&self, input: Input) {
@@ -281,8 +296,13 @@ impl Voice {
     }
 
     pub fn listen(&mut self, mode: Mode, wake: &Wake) {
+        let asked = matches!(mode, Mode::Hold | Mode::Talk);
+        let mode = if crate::notes::on() { Mode::Off } else { mode };
         self.mode = mode;
         self.speaking_now = false;
+        if asked && mode == Mode::Off {
+            self.problem = Some(crate::notes::BUSY.into());
+        }
         if mode == Mode::Off && self.lines.is_none() {
             return;
         }
@@ -291,6 +311,25 @@ impl Voice {
             self.problem = None;
         }
         self.tell(Input::Mode(mode));
+    }
+
+    pub fn recover(&mut self) -> Option<Duration> {
+        const FIRST: Duration = Duration::from_secs(5);
+        const DOUBLED: u32 = 6;
+        let wait = FIRST * 2u32.pow(self.tries.min(DOUBLED));
+        let since = self.failed.get_or_insert_with(Instant::now).elapsed();
+        if since < wait {
+            return Some(wait - since);
+        }
+        self.problem = None;
+        self.failed = None;
+        self.tries += 1;
+        None
+    }
+
+    pub fn trust(&mut self) {
+        self.failed = None;
+        self.tries = 0;
     }
 
     pub fn finish(&mut self) {
@@ -485,6 +524,11 @@ impl Voice {
         self.tell(Input::Speaker);
     }
 
+    pub fn follow_on(&mut self, message: u64, passed: String, wake: &Wake) {
+        self.follow(message, wake);
+        self.reading.passed = passed;
+    }
+
     pub fn following(&self) -> Option<u64> {
         self.reading.message.filter(|_| !self.reading.done)
     }
@@ -493,6 +537,15 @@ impl Voice {
         const PATIENCE: Duration = Duration::from_millis(1500);
         if self.reading.done {
             return;
+        }
+        if !self.reading.passed.is_empty() {
+            if answer.starts_with(&self.reading.passed) && !finished {
+                return;
+            }
+            let passed = std::mem::take(&mut self.reading.passed);
+            if answer.starts_with(&passed) {
+                self.reading.said = speak::sentences(&passed, true);
+            }
         }
         let since = *self.reading.since.get_or_insert_with(Instant::now);
         let nothing = self.reading.said.is_empty() && answer.trim().is_empty();

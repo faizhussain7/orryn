@@ -16,6 +16,8 @@ under its own license.
 | wry (in the built-in browser and generated pages on macOS and Windows) | MIT or Apache-2.0 | <https://github.com/tauri-apps/wry> |
 | whisper.cpp (hearing engine, in `third_party/whisper`) | MIT, © 2023-2026 The ggml authors | <https://github.com/ggml-org/whisper.cpp> |
 | sherpa-onnx (voice, wake word and language pack engine) | Apache-2.0 | <https://github.com/k2-fsa/sherpa-onnx> |
+| QuickJS-NG and rquickjs (the closed space for small programs) | MIT | <https://github.com/quickjs-ng/quickjs>, <https://github.com/DelSkayn/rquickjs> |
+| snow (encryption between your devices) | Apache-2.0 OR MIT | <https://github.com/mcginty/snow> |
 | qrcodegen (the payment codes in Settings) | MIT | <https://github.com/nayuki/QR-Code-generator> |
 | ONNX Runtime | MIT | <https://github.com/microsoft/onnxruntime> |
 | stb_image and miniaudio (reading pictures for models that can see, inside llama.cpp) | MIT or public domain | <https://github.com/nothings/stb>, <https://github.com/mackron/miniaudio> |
