@@ -15,6 +15,7 @@ import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.PowerManager;
+import android.provider.AlarmClock;
 import android.provider.Settings;
 
 import java.util.concurrent.CountDownLatch;
@@ -74,6 +75,15 @@ final class OrrynControls {
                 boolean level = Character.isDigit(value.charAt(0));
                 return OrrynSound.volume(app, level ? "to" : value, level ? Integer.parseInt(value) : 0)
                         ? DONE : UNABLE;
+            case "music":
+                return OrrynSound.media(app, value) && (!value.equals("play") || OrrynSound.plays(app))
+                        ? DONE : UNABLE;
+            case "alarm":
+                String[] time = value.split(":");
+                return start(app, new Intent(AlarmClock.ACTION_SET_ALARM)
+                        .putExtra(AlarmClock.EXTRA_HOUR, Integer.parseInt(time[0]))
+                        .putExtra(AlarmClock.EXTRA_MINUTES, Integer.parseInt(time[1]))
+                        .putExtra(AlarmClock.EXTRA_SKIP_UI, true)) ? DONE : UNABLE;
             case "brightness":
                 if (!Settings.System.canWrite(app)) {
                     return permit(app, new Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS,

@@ -2,25 +2,25 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 use rune::{
-    Align, Color, Cx, Display, DisplayTarget, El, LineCap, LiveShape, NativeDisplayId, OverlayHandle, OverlayInput,
-    OverlayLevel, OverlayOptions, OverlayPlacement, OverlaySpec, Path, ScreenEdge, Shape, Side, Transition, Tx,
-    canvas_live, col, displays, el, icon, row, text,
+    Align, Color, Cx, DisplayTarget, Drag, El, Key, KeyPolicy, LineCap, LiveShape, OverlayHandle, OverlayInput,
+    OverlayLevel, OverlayOptions, OverlayPlacement, OverlaySpec, Path, ScreenEdge, Shape, Side, TextEdit, Transition,
+    Tx, canvas_live, col, el, icon, row, text,
 };
 
+use super::float::{Float, PAD, Room};
 use super::motion::{self, arrive};
 use super::panel;
-use super::theme::{Pal, label, strong, style};
+use super::theme::{Pal, TALL, entry, field, label, strong, style};
 use super::{SUMMON, icons, logo};
 use crate::screen::pointer::{Area, Look, Picture, Ring, Spot, Tip};
-use crate::screen::show::{self, Card, Mode, Shown};
+use crate::screen::show::{self, Card, Hearing, Mode, Shown};
 
 pub static BAR: OnceLock<OverlayHandle<Bar>> = OnceLock::new();
 pub static SKY: OnceLock<OverlayHandle<Sky>> = OnceLock::new();
 
 const WINDOWS: bool = cfg!(target_os = "windows");
-const ROOM: (f32, f32) = (560.0, 190.0);
+const ROOM: Spot = [540.0 + 2.0 * PAD, 200.0];
 const HIGH: f32 = 48.0;
-const FOOT: f32 = 16.0;
 const LOGO: f32 = 24.0;
 const CORNER: f32 = 3.7;
 const CARD: f32 = 300.0;
@@ -117,56 +117,13 @@ fn paint(mut shape: Shape, picture: &Picture, pal: &Pal) -> Shape {
         .stroke_path(&inner, 1.9 * scale, LineCap::Round, ink.alpha(alpha))
 }
 
-fn number(display: &Display) -> Option<i64> {
-    match display.native_id()? {
-        NativeDisplayId::MacOS(id) => Some(i64::from(id)),
-        NativeDisplayId::Windows(id) => Some(id as i64),
-        _ => None,
-    }
+fn landed(bar: &mut Bar, [x, y, _, _]: Area) {
+    let [left, top, _, _] = bar.float.room.whole;
+    show::home_at(bar.float.room.id, [x + CORNER - left, y + CORNER - top]);
 }
 
-fn target(display: i64) -> DisplayTarget {
-    match display {
-        0 => DisplayTarget::UnderPointer,
-        id if WINDOWS => DisplayTarget::Native(NativeDisplayId::Windows(id as isize)),
-        id => DisplayTarget::Native(NativeDisplayId::MacOS(id as u32)),
-    }
-}
-
-fn whole(display: &Display) -> Area {
-    let scale = display.scale.max(0.1) as f32;
-    let ((x, y), (wide, high)) = (display.position, display.size);
-    [x as f32 / scale, y as f32 / scale, wide as f32 / scale, high as f32 / scale]
-}
-
-fn inset(display: i64) -> f32 {
-    if WINDOWS {
-        return 0.0;
-    }
-    let all = displays();
-    let Some(on) = all.iter().find(|one| number(one) == Some(display)).or_else(|| all.iter().find(|one| one.primary)) else {
-        return 0.0;
-    };
-    let menu = (on.work_area().0.1 - on.position.1) as f32 / on.scale.max(0.1) as f32;
-    let [_, _, wide, high] = whole(on);
-    menu.max(crate::platform::notch(wide, high))
-}
-
-fn landed(_: &mut Bar, [x, y, _, _]: Area) {
-    let home = [x + CORNER, y + CORNER];
-    let on = |[left, top, wide, high]: Area| {
-        (left..left + wide).contains(&home[0]) && (top..top + high).contains(&home[1])
-    };
-    for display in displays().iter().filter(|display| on(whole(display))) {
-        let [left, top, _, _] = whole(display);
-        if let Some(id) = number(display) {
-            show::home_at(id, [home[0] - left, home[1] - top]);
-        }
-    }
-}
-
-fn meets([x, y, wide, high]: Area, [left, top, across, down]: Area) -> bool {
-    x < left + across && left < x + wide && y < top + down && top < y + high
+fn talks(shown: &Shown) -> Option<&Hearing> {
+    shown.hearing.as_ref().filter(|hearing| hearing.open)
 }
 
 fn wide(shown: &Shown) -> f32 {
@@ -174,37 +131,50 @@ fn wide(shown: &Shown) -> f32 {
         Mode::Small => SMALL,
         Mode::Done if shown.undo => 540.0,
         Mode::Done => 460.0,
-        Mode::Lost => 500.0,
-        _ => 392.0,
+        Mode::Lost => 520.0,
+        _ if talks(shown).is_some() => 460.0,
+        _ => 420.0,
     }
 }
 
-#[derive(Default)]
 pub struct Bar {
     shown: Shown,
     up: bool,
     aims: bool,
     display: i64,
-    inset: f32,
+    float: Float,
+    docked: bool,
+    aside: bool,
     under: bool,
+    field: TextEdit,
+}
+
+impl Default for Bar {
+    fn default() -> Self {
+        Self {
+            shown: Shown::default(),
+            up: false,
+            aims: false,
+            display: 0,
+            float: Float::new(ROOM, [420.0, HIGH]),
+            docked: false,
+            aside: false,
+            under: false,
+            field: TextEdit::default(),
+        }
+    }
 }
 
 #[derive(Default)]
 pub struct Sky {
     card: Option<Card>,
     note: Option<show::Note>,
+    bar: Area,
+    origin: Spot,
     live: LiveShape,
 }
 
 impl Bar {
-    fn covers(&self, [x, y, across, high]: Area, [room, tall]: Spot) -> bool {
-        let long = wide(&self.shown);
-        let down = HIGH + self.inset;
-        let top = if WINDOWS { tall - down - FOOT - EDGE } else { 0.0 };
-        let bottom = if WINDOWS { tall } else { down };
-        meets([x, y, across, high], [(room - long) / 2.0, top, long, bottom - top])
-    }
-
     fn follow(&mut self, tx: &mut Tx) -> bool {
         let Some((bar, sky)) = BAR.get().zip(SKY.get()) else {
             return false;
@@ -213,23 +183,33 @@ impl Bar {
         if let Some(next) = next {
             tx.wake_after(next);
         }
-        let up = shown.mode != Mode::Rest;
+        let hidden = shown.aside;
+        let up = shown.mode != Mode::Rest && !hidden;
         let was = self.up && self.shown.working();
         if up && (!self.up || self.display != shown.display) {
             self.display = shown.display;
-            self.inset = inset(shown.display);
-            bar.set_display(target(shown.display));
-            sky.set_display(target(shown.display));
+            if let Some(room) = Room::find(shown.display).filter(|room| !self.up || room.id != self.float.room.id) {
+                self.float.enter(room);
+                sky.set_display(room.target());
+            }
         }
-        let asks = shown.card.is_some();
+        let asks = up && shown.card.is_some();
         if asks != self.shown.card.is_some() {
             sky.set_input(if asks { OverlayInput::Regions } else { OverlayInput::None });
         }
+        if up {
+            self.float.sized(wide(&shown), self.float.area()[3]);
+            if self.float.follow(bar, &shown.avoid) {
+                tx.wake_after(Duration::ZERO);
+            }
+        }
         let (card, note) = (shown.card.clone(), shown.note.clone());
+        let (area, [left, top, _, _]) = (self.float.area(), self.float.room.whole);
         sky.update_if(move |sky, tx| {
             sky.draw(tx);
-            let changed = sky.card != card || sky.note != note;
-            (sky.card, sky.note) = (card, note);
+            let moved = card.as_ref().is_some_and(|card| card.beside.is_none()) && sky.bar != area;
+            let changed = moved || sky.card != card || sky.note != note;
+            (sky.card, sky.note, sky.bar, sky.origin) = (card, note, area, [left, top]);
             changed
         });
         let aims = up && shown.mode != Mode::Small;
@@ -253,16 +233,26 @@ impl Bar {
         if !up {
             self.shown.card = None;
         }
-        let changed = up && self.shown != shown;
-        if changed {
-            self.shown = shown;
+        let (talked, talking) = (talks(&self.shown).is_some(), up && talks(&shown).is_some());
+        if talked && !talking {
+            self.field.clear();
+            self.shown.hearing = None;
+            bar.release_keys();
         }
-        let under = self.shown.holds.is_some_and(|area| self.covers(area, self.shown.room));
+        let under = up && !talking && self.float.hides(&shown.avoid);
+        let docked = self.float.docked();
+        let mut changed = std::mem::replace(&mut self.docked, docked) != docked;
         if under != self.under {
             self.under = under;
+            changed = true;
             bar.set_input(if under { OverlayInput::None } else { OverlayInput::Regions });
         }
-        if works != was {
+        if up && self.shown != shown {
+            self.shown = shown;
+            changed = true;
+        }
+        let aside = std::mem::replace(&mut self.aside, hidden) != hidden;
+        if works != was || aside {
             panel::tell(|app, _| panel::show(app));
         }
         changed
@@ -286,7 +276,7 @@ pub fn refresh() {
 }
 
 pub fn bar() -> OverlaySpec<Bar> {
-    OverlaySpec::new("Orryn at work", ROOM, bar_view)
+    OverlaySpec::new("Orryn at work", (ROOM[0], ROOM[1]), bar_view)
         .edge(if WINDOWS { ScreenEdge::Bottom } else { ScreenEdge::Top })
         .margin(0.0)
         .align(Align::Center)
@@ -295,14 +285,22 @@ pub fn bar() -> OverlaySpec<Bar> {
             level: OverlayLevel::AboveStatus,
             exclude_from_capture: true,
             input: OverlayInput::Regions,
+            keys: KeyPolicy::OnDemand,
             ..Default::default()
         })
         .release_gpu_after(REST)
         .poll(|bar, _, tx| bar.follow(tx))
+        .on_key(|bar, event, tx| {
+            let leaves = event.key == Key::Escape && talks(&bar.shown).is_some();
+            if leaves {
+                quit(bar, tx);
+            }
+            leaves
+        })
 }
 
 pub fn sky() -> OverlaySpec<Sky> {
-    OverlaySpec::new("Orryn's pointer", ROOM, sky_view)
+    OverlaySpec::new("Orryn's pointer", (ROOM[0], ROOM[1]), sky_view)
         .options(OverlayOptions {
             placement: Some(OverlayPlacement::FullScreen),
             display: DisplayTarget::UnderPointer,
@@ -368,8 +366,83 @@ fn undo(_: &mut Bar) {
     panel::tell(|_, _| {});
 }
 
-fn full(shown: &Shown, pal: &Pal, still: bool) -> El {
+fn talk(bar: &mut Bar, tx: &mut Tx) {
+    if talks(&bar.shown).is_some() {
+        return quit(bar, tx);
+    }
+    show::talk(true);
+    if let Some(handle) = BAR.get() {
+        handle.request_keys();
+        tx.focus("work-field", false);
+    }
+    listen(bar.shown.mic);
+}
 
+fn listen(on: bool) {
+    panel::tell(move |app, tx| app.voice_interject(on, tx));
+}
+
+fn quit(_: &mut Bar, tx: &mut Tx) {
+    tx.blur();
+    show::talk(false);
+    listen(false);
+}
+
+fn tell(bar: &mut Bar, tx: &mut Tx) {
+    let words = bar.field.text.trim().to_string();
+    if words.is_empty() {
+        return;
+    }
+    quit(bar, tx);
+    panel::tell(move |app, tx| app.tell_work(words, tx));
+}
+
+fn writing(bar: &mut Bar, _: &mut Tx) {
+    show::waits();
+    if talks(&bar.shown).is_some_and(|hearing| hearing.mic) {
+        listen(false);
+    }
+}
+
+fn talk_row(shown: &Shown, hearing: &Hearing, edit: &TextEdit, pal: &Pal) -> El {
+    let hint = match hearing {
+        Hearing { mic: true, words, .. } if !words.is_empty() => words,
+        Hearing { mic: true, .. } => "Say or type what to change",
+        _ => "Type what to change",
+    };
+    let input = entry(edit, hint)
+        .on_edit(|bar: &mut Bar| &mut bar.field)
+        .on_change(writing)
+        .on_submit(tell)
+        .build(&pal.kit())
+        .key("work-field");
+    let input = field(pal, edit, input).radius(TALL / 2.0).fill(pal.raised).hit().grow(1.0).min_w(0.0);
+    let on = hearing.mic;
+    let main = if edit.text.trim().is_empty() {
+        shown.mic.then(|| {
+            let (name, ground, ink) = if on {
+                ("Stop listening", pal.accent, pal.accent_fg)
+            } else {
+                ("Talk instead", pal.raised, pal.secondary)
+            };
+            round(pal, "mic", name, &icons::MIC, 19.0, ink).fill(ground).on_press(move |_: &mut Bar| listen(!on))
+        })
+    } else {
+        Some(round(pal, "send", "Send", &icons::SEND, 19.0, pal.accent_fg).fill(pal.accent).on_press(tell))
+    };
+    row()
+        .key("work-words")
+        .w_full()
+        .px(8.0)
+        .pb(8.0)
+        .gap(8.0)
+        .center_y()
+        .transition(arrive())
+        .child(input)
+        .children(main.map(|main| main.size(TALL, TALL).radius(TALL / 2.0)))
+}
+
+fn full(shown: &Shown, edit: &TextEdit, pal: &Pal, still: bool) -> El {
     let done = shown.mode == Mode::Done;
     let busy = shown.mode == Mode::Work && shown.card.is_none() && !still;
     let mark = if shown.away { logo::halves(pal, "work-mark", LOGO) } else { logo::mark(pal, "work-mark", LOGO, busy) };
@@ -397,7 +470,8 @@ fn full(shown: &Shown, pal: &Pal, still: bool) -> El {
     if shown.mode == Mode::Yours {
         line = line.child(key(pal, "on", "Carry on", false).on_press(|_: &mut Bar| show::go_on()));
     }
-    if done {
+    let talking = talks(shown);
+    let line = if done {
         if shown.undo {
             line = line.child(key(pal, "undo", "Undo", false).on_press(undo));
         }
@@ -405,10 +479,19 @@ fn full(shown: &Shown, pal: &Pal, still: bool) -> El {
             round(pal, "close", "Close", &icons::CLOSE, 15.0, pal.secondary).on_press(|_: &mut Bar| show::close()),
         )
     } else {
-        line.child(
+        let (name, glyph) = match talking {
+            Some(_) => ("Close without saying anything", &icons::CLOSE),
+            None if shown.mic => ("Say or type what to change", &icons::MIC),
+            None => ("Type what to change", &icons::KEYBOARD),
+        };
+        line.child(round(pal, "talk", name, glyph, 17.0, pal.secondary).on_press(talk)).child(
             round(pal, "stop", "Stop. Pressing Esc twice does the same", &icons::STOP_FULL, 24.0, pal.accent)
                 .on_press(|_: &mut Bar| show::stop()),
         )
+    };
+    match talking {
+        Some(hearing) => col().w_full().child(line).child(talk_row(shown, hearing, edit, pal)),
+        None => line,
     }
 }
 
@@ -430,8 +513,8 @@ fn small(shown: &Shown, pal: &Pal, still: bool) -> El {
         .on_press(open)
 }
 
-fn strip(shown: &Shown, inset: f32, pal: &Pal, still: bool) -> El {
-    let line = if shown.mode == Mode::Small { small(shown, pal, still) } else { full(shown, pal, still) };
+fn strip(shown: &Shown, edit: &TextEdit, inset: Option<f32>, pal: &Pal, still: bool) -> El {
+    let line = if shown.mode == Mode::Small { small(shown, pal, still) } else { full(shown, edit, pal, still) };
     let bar = col()
         .key("work-bar")
         .role("status")
@@ -442,17 +525,35 @@ fn strip(shown: &Shown, inset: f32, pal: &Pal, still: bool) -> El {
         .fill(pal.bg)
         .motion(motion::MOVE)
         .child(line);
-    if WINDOWS {
-        bar.radius(24.0).border(1.0, pal.border_strong).shadow(6.0, 16.0, pal.shade())
-    } else {
-        bar.pt(inset).corners([0.0, 0.0, 22.0, 22.0])
+    match inset {
+        Some(inset) => bar.pt(inset).corners([0.0, 0.0, 22.0, 22.0]),
+        None => bar.radius(24.0).border(1.0, pal.border_strong).shadow(6.0, 16.0, pal.shade()),
+    }
+}
+
+fn pulled(bar: &mut Bar, drag: &mut Drag, tx: &mut Tx) {
+    if bar.float.pull(drag) {
+        tx.request_poll();
     }
 }
 
 fn bar_view(bar: &Bar, _: &mut Cx<Bar>) -> El {
     let ground = col().w_full().h_full().items_center().dim(if bar.under { 0.25 } else { 1.0 });
-    let ground = if WINDOWS { ground.justify_end().pb(FOOT) } else { ground };
-    ground.child(strip(&bar.shown, bar.inset, &Pal::new(true), false))
+    let (float, inset) = (&bar.float, bar.float.room.inset);
+    let docked = float.docked().then_some(inset);
+    let ground = match docked {
+        _ if float.low() => ground.justify_end().pb(PAD),
+        Some(inset) => ground.pt(float.lead() - inset),
+        None => ground.pt(float.lead()),
+    };
+    let above = docked.unwrap_or_default();
+    ground.child(
+        strip(&bar.shown, &bar.field, docked, &Pal::new(true), false)
+            .on_drag(pulled)
+            .on_layout(move |bar: &mut Bar, [_, _, _, high]| {
+                bar.float.sized(wide(&bar.shown), high - above);
+            }),
+    )
 }
 
 fn spot(name: &str, [x, y, wide, high]: Area) -> El {
@@ -518,7 +619,11 @@ fn said(note: &show::Note, pal: &Pal) -> El {
         .child(text(note.text.clone()).font(style(14.0, 500.0)).color(pal.text).max_w(336.0).wrap())
 }
 
-fn sky_layers(sky: &Sky, (room, high): (f32, f32)) -> El {
+fn asked(sky: &mut Sky, [x, y, wide, high]: Area) {
+    show::asks_at([x - sky.origin[0], y - sky.origin[1], wide, high]);
+}
+
+fn sky_layers(sky: &Sky, (room, high): (f32, f32), still: bool) -> El {
     let pal = Pal::new(true);
     let mut layers = el().w_full().h_full().child(canvas_live(&sky.live).absolute(0.0, 0.0).size(room, high));
     if let Some(note) = &sky.note {
@@ -535,30 +640,33 @@ fn sky_layers(sky: &Sky, (room, high): (f32, f32)) -> El {
                     side => (area, side, Align::Center),
                 }
             }
-            None if WINDOWS => ([room / 2.0, high - HIGH - EDGE, 1.0, 1.0], Side::Top, Align::Center),
-            None => ([room / 2.0, HIGH + EDGE, 1.0, 1.0], Side::Bottom, Align::Center),
+            None if sky.bar[1] + sky.bar[3] / 2.0 > high / 2.0 => (sky.bar, Side::Top, Align::Center),
+            None => (sky.bar, Side::Bottom, Align::Center),
         };
+        let asks = question(card, &pal);
+        let asks = if still { asks } else { asks.on_screen_layout(asked) };
         layers = layers
             .child(spot("work-asked", area))
-            .child(question(card, &pal).anchored("work-asked", side, align, ASIDE).anchored_margin(EDGE));
+            .child(asks.anchored("work-asked", side, align, ASIDE).anchored_margin(EDGE));
     }
     layers
 }
 
 fn sky_view(sky: &Sky, cx: &mut Cx<Sky>) -> El {
-    sky_layers(sky, cx.window_size())
+    sky_layers(sky, cx.window_size(), false)
 }
 
 pub fn still(room: Spot) -> El {
     let (shown, _) = show::view();
-    let sky = Sky { card: shown.card.clone(), note: shown.note.clone(), live: LiveShape::default() };
+    let bar = [(room[0] - wide(&shown)) / 2.0, if WINDOWS { room[1] - HIGH - 16.0 } else { 0.0 }, wide(&shown), HIGH];
+    let sky = Sky { card: shown.card.clone(), note: shown.note.clone(), bar, ..Sky::default() };
     sky.live.update(|shape| paint(shape, &show::picture(), &Pal::new(true)));
     let ground = col().w_full().h_full().items_center();
-    let ground = if WINDOWS { ground.justify_end().pb(FOOT) } else { ground };
+    let ground = if WINDOWS { ground.justify_end().pb(16.0) } else { ground };
     el().w_full()
         .h_full()
-        .child(ground.child(strip(&shown, 0.0, &Pal::new(true), true)))
-        .child(sky_layers(&sky, (room[0], room[1])).absolute(0.0, 0.0).size(room[0], room[1]))
+        .child(ground.child(strip(&shown, &TextEdit::default(), (!WINDOWS).then_some(0.0), &Pal::new(true), true)))
+        .child(sky_layers(&sky, (room[0], room[1]), true).absolute(0.0, 0.0).size(room[0], room[1]))
 }
 
 #[cfg(test)]
@@ -570,15 +678,5 @@ mod tests {
         assert_eq!(beside([900.0, 500.0, 96.0, 32.0], 1440.0), Side::Right);
         assert_eq!(beside([1300.0, 500.0, 96.0, 32.0], 1440.0), Side::Right);
         assert_eq!(beside([120.0, 500.0, 1200.0, 40.0], 1440.0), Side::Bottom);
-    }
-
-    #[test]
-    fn the_bar_makes_way_for_what_lies_under_it() {
-        let bar = Bar { shown: Shown { mode: Mode::Work, ..Shown::default() }, inset: 30.0, ..Bar::default() };
-        let room = [1440.0, 900.0];
-        let (near, far) = ([700.0, 40.0, 60.0, 24.0], [700.0, 400.0, 60.0, 24.0]);
-        assert!(bar.covers(if WINDOWS { [700.0, 840.0, 60.0, 24.0] } else { near }, room));
-        assert!(!bar.covers(far, room));
-        assert!(!bar.covers([40.0, 10.0, 60.0, 24.0], room));
     }
 }

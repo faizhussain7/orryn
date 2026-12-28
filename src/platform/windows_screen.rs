@@ -6,8 +6,8 @@ use serde_json::{Value, json};
 use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, POINT, RECT};
 use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC,
-    DeleteObject, GetDC, GetDIBits, GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint, ReleaseDC,
-    SRCCOPY, SelectObject,
+    DeleteObject, GetDC, GetDIBits, GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
+    ReleaseDC, SRCCOPY, SelectObject,
 };
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoIncrementMTAUsage};
 use windows::Win32::System::SystemInformation::GetTickCount;
@@ -38,7 +38,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_NEXT, VK_OEM_MINUS, VK_OEM_PLUS, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP, VkKeyScanW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, FindWindowW, GA_ROOT, GetAncestor, GetForegroundWindow, GetWindowRect, GetWindowTextW,
+    EnumWindows, FindWindowW, GA_ROOT, GetAncestor, GetCursorPos, GetForegroundWindow, GetWindowRect, GetWindowTextW,
     GetWindowThreadProcessId, IsIconic, IsWindowVisible, SPI_GETWORKAREA, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE,
     SWP_NOZORDER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetCursorPos, SetForegroundWindow, SetWindowPos, ShowWindow,
     SystemParametersInfoW, WindowFromPoint,
@@ -663,7 +663,7 @@ pub fn media_key(action: &str) -> bool {
     key(match action {
         "play" | "pause" => VK_MEDIA_PLAY_PAUSE,
         "next" => VK_MEDIA_NEXT_TRACK,
-        "back" => VK_MEDIA_PREV_TRACK,
+        "previous" => VK_MEDIA_PREV_TRACK,
         _ => return false,
     });
     true
@@ -756,15 +756,10 @@ pub fn aim(id: &str, [x, y, wide, high]: [f64; 4]) -> Result<Value, String> {
     let whole = frame(ensure(id)?)?;
     let (from, to) = (at(&whole, x, y), at(&whole, x + wide, y + high));
     let middle = POINT { x: (from.x + to.x) / 2, y: (from.y + to.y) / 2 };
-    let display = unsafe { MonitorFromPoint(middle, MONITOR_DEFAULTTONEAREST) };
-    let mut about = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
-    if !unsafe { GetMonitorInfoW(display, &mut about) }.as_bool() {
-        return Err("That screen could not be found".into());
-    }
+    let (display, room) = display_at(middle)?;
     let (mut dots, mut down) = (96, 96);
     let _ = unsafe { GetDpiForMonitor(display, MDT_EFFECTIVE_DPI, &mut dots, &mut down) };
     let scale = f64::from(dots.max(1)) / 96.0;
-    let room = about.rcMonitor;
     let points = |pixels: i32| f64::from(pixels) / scale;
     Ok(json!({
         "display": display.0 as i64,
@@ -773,8 +768,30 @@ pub fn aim(id: &str, [x, y, wide, high]: [f64; 4]) -> Result<Value, String> {
     }))
 }
 
+fn display_at(place: POINT) -> Result<(HMONITOR, RECT), String> {
+    let display = unsafe { MonitorFromPoint(place, MONITOR_DEFAULTTONEAREST) };
+    let mut about = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+    if unsafe { GetMonitorInfoW(display, &mut about) }.as_bool() {
+        Ok((display, about.rcMonitor))
+    } else {
+        Err("That screen could not be found".into())
+    }
+}
+
+pub fn pointed() -> Option<[f64; 2]> {
+    let mut at = POINT::default();
+    unsafe { GetCursorPos(&mut at) }.ok()?;
+    Some([f64::from(at.x), f64::from(at.y)])
+}
+
 pub fn picture(id: &str, path: &str) -> Result<(), String> {
-    let place = frame(ensure(id)?)?;
+    let place = if id.is_empty() {
+        let mut pointer = POINT::default();
+        unsafe { GetCursorPos(&mut pointer) }.map_err(said)?;
+        display_at(pointer)?.1
+    } else {
+        frame(ensure(id)?)?
+    };
     let (wide, high) = (place.right - place.left, place.bottom - place.top);
     let mut pixels = vec![0u8; wide as usize * high as usize * 4];
     let mut info = BITMAPINFO {

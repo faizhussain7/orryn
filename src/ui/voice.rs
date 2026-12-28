@@ -9,7 +9,7 @@ use super::{App, Tab, icons, logo};
 use crate::agent::Answer;
 use crate::assistant::{Desk, Effect, Sight};
 use crate::device::human_bytes;
-use crate::voice::{Mode, Setup, Stage};
+use crate::voice::{Levels, Mode, Setup, Stage};
 
 pub static SUMMON: OnceLock<fn()> = OnceLock::new();
 
@@ -24,9 +24,12 @@ fn fs_main(in: RuneShaderIn) -> @location(0) vec4<f32> {
     let p = (in.uv - vec2<f32>(0.5)) * u_rune.size;
     let r = length(p);
     let turn = fract(atan2(p.x, -p.y) / 6.2831853 + 1.0);
-    let index = floor(turn * 96.0 + 0.5) % 96.0;
-    let at = index / 96.0;
+    let small = side < 90.0;
+    let count = select(96.0, 36.0, small);
+    let index = floor(turn * count + 0.5) % count;
+    let at = index / count;
     let inner = side * 0.355;
+    let soft = 1.0 / max(u_rune.scale, 1.0);
 
     let mirrored = 1.0 - abs(at * 2.0 - 1.0);
     let place = mirrored * 11.0;
@@ -34,7 +37,7 @@ fn fs_main(in: RuneShaderIn) -> @location(0) vec4<f32> {
     let high = min(low + 1u, 11u);
     let level = mix(rune_param(5u + low), rune_param(5u + high), smoothstep(0.0, 1.0, place - floor(place)));
 
-    let quarter = select(0.0, 1.0, index % 24.0 == 0.0);
+    let quarter = select(0.0, 1.0, index % (count / 4.0) == 0.0);
     var long = 0.030 + 0.016 * quarter;
     var light = 0.30 + 0.30 * quarter;
     if (mode > 0.5 && mode < 1.5) {
@@ -56,12 +59,30 @@ fn fs_main(in: RuneShaderIn) -> @location(0) vec4<f32> {
     let angle = at * 6.2831853;
     let along = dot(p, vec2<f32>(sin(angle), -cos(angle)));
     let across = abs(dot(p, vec2<f32>(cos(angle), sin(angle))));
-    let half_width = side * 0.0034;
-    let soft = 1.0 / max(u_rune.scale, 1.0);
+    let half_width = max(side * 0.0034, select(0.45, 0.7, small));
     let end = inner + side * long;
     let body = max(across - half_width, max(inner - along, along - end));
     let cover = 1.0 - smoothstep(-soft * 0.5, soft * 0.5, body);
-    let alpha = cover * light * color.a * step(0.0, along);
+    let ticks = cover * light * step(0.0, along);
+
+    var loud = 0.0;
+    for (var band = 0u; band < 12u; band++) {
+        loud += rune_param(5u + band) / 12.0;
+    }
+    var glow = 0.16;
+    if (mode > 0.5 && mode < 1.5) {
+        glow = 0.22 + loud * 0.7;
+    } else if (mode > 1.5 && mode < 2.5) {
+        let behind = fract(turn * 2.0 + u_rune.time * 0.7);
+        glow = 0.16 + 0.8 * pow(1.0 - behind, 3.0);
+    } else if (mode > 2.5 && mode < 3.5) {
+        glow = 0.4 + loud * 0.6;
+    } else if (mode > 3.5) {
+        glow = select(0.16, 0.9, abs(fract(turn * 4.0 + 0.5) - 0.5) < 0.14);
+    }
+    let orbit = abs(r - side * 0.29) - max(side * 0.0036, select(0.5, 0.7, small));
+    let line = (1.0 - smoothstep(-soft * 0.5, soft * 0.5, orbit)) * min(glow, 1.0);
+    let alpha = max(ticks, line) * color.a;
     return rune_from_srgb(vec4<f32>(rune_linear_to_srgb(color.rgb), alpha));
 }
 "#;
@@ -171,6 +192,17 @@ impl App {
         self.at_desk(tx, |desk| desk.write(on));
     }
 
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    pub fn voice_interject(&mut self, on: bool, tx: &mut Tx) {
+        self.at_desk(tx, |desk| if on { desk.interject() } else { desk.leave_it() });
+        tx.request_poll();
+    }
+
+    pub fn tell_work(&mut self, words: String, tx: &mut Tx) {
+        self.at_desk(tx, |desk| desk.tell_work(&words));
+        tx.request_poll();
+    }
+
     pub fn voice_look_away(&mut self, tx: &mut Tx) {
         self.at_desk(tx, |desk| desk.look_away());
     }
@@ -217,10 +249,10 @@ impl App {
 }
 
 pub(super) fn resting(app: &App, pal: &Pal, side: f32) -> El {
-    dial(app, pal, Stage::Idle, pal.accent, side)
+    dial(&app.voice.levels, app.frozen, pal, Stage::Idle, pal.accent, side)
 }
 
-fn dial(app: &App, pal: &Pal, stage: Stage, ink: rune::Color, side: f32) -> El {
+pub(super) fn dial(levels: &Levels, still: bool, pal: &Pal, stage: Stage, ink: rune::Color, side: f32) -> El {
     let mode = match stage {
         Stage::Idle => 0.0,
         Stage::Listening => 1.0,
@@ -231,10 +263,10 @@ fn dial(app: &App, pal: &Pal, stage: Stage, ink: rune::Color, side: f32) -> El {
     let mut shader = ElementShader::new(ShaderSpec::new(DIAL))
         .uniform_color(ink)
         .uniform_f32(mode);
-    for bands in &app.voice.levels.bands {
+    for bands in &levels.bands {
         shader = shader.live_vec4(bands);
     }
-    if stage == Stage::Thinking && !app.frozen {
+    if stage == Stage::Thinking && !still {
         shader = shader.with_clock();
     }
     el().key("voice-dial")
@@ -252,7 +284,7 @@ fn dial(app: &App, pal: &Pal, stage: Stage, ink: rune::Color, side: f32) -> El {
             pal,
             "voice-mark",
             side * 0.34,
-            stage == Stage::Thinking && !app.frozen,
+            stage == Stage::Thinking && !still,
         ))
 }
 
@@ -425,7 +457,7 @@ pub fn view(app: &App, pal: &Pal, kit: &Kit, window: [f32; 2], insets: [f32; 4])
         );
     let shown = if ready { stage } else { Stage::Idle };
     let ink = if shown == Stage::Idle { pal.muted } else { pal.accent };
-    let dial = dial(app, pal, shown, ink, side);
+    let dial = dial(&app.voice.levels, app.frozen, pal, shown, ink, side);
     let mut middle = col().key("voice-words").items_center().gap(20.0).shrink();
 
     if ready {

@@ -94,6 +94,17 @@ pub fn ask(key: &str) -> bool {
     }
 }
 
+fn keep(from: &str, name: &str) -> Result<Value, String> {
+    let pictures = dirs::picture_dir().ok_or("There is no pictures folder")?;
+    let folder = pictures.join("Screenshots");
+    std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
+    let path = folder.join(name);
+    std::fs::copy(from, &path).map_err(|e| e.to_string())?;
+    let home = dirs::home_dir();
+    let place = home.as_deref().and_then(|home| path.strip_prefix(home).ok()).unwrap_or(&path);
+    Ok(json!({ "link": path, "place": place }))
+}
+
 #[cfg(target_os = "macos")]
 pub fn capture(program: &str, args: &[&str]) -> Result<String, String> {
     Command::new(program)
@@ -272,6 +283,11 @@ pub fn call(method: &str, args: &str) -> Result<String, String> {
         "screenPicture" => {
             screen::picture(text("id"), text("path"))?;
             json!(true)
+        }
+        "screenKeep" => keep(text("from"), text("name"))?,
+        "screenHand" => {
+            system::copy_picture(text("link"))?;
+            screen::open(text("id"), text("name"), "")?
         }
         "screenAim" => {
             let part = |at: usize| args["place"][at].as_f64().unwrap_or_default();

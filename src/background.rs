@@ -134,6 +134,15 @@ pub fn stop_all() {
     }
 }
 
+pub fn tell(words: &str, language: &str) -> bool {
+    if matches!(crate::voice::quick(words, language), Some(crate::voice::Quick::Stop)) {
+        show::stop();
+        return true;
+    }
+    let shown = LIVE.lock().iter().rev().find(|live| live.turn.shown()).map(|live| live.turn.clone());
+    shown.is_some_and(|turn| turn.tell(words))
+}
+
 fn token(session: &str, reply: u64, ask: u64) -> String {
     format!("{session}|{reply}|{ask}")
 }
@@ -291,7 +300,7 @@ fn view(live: &Live) -> View {
     let busy = steps
         .iter()
         .rev()
-        .find(|step| step.status == StepStatus::Running && step.kind != StepKind::Generate);
+        .find(|step| step.status == StepStatus::Running && !matches!(step.kind, StepKind::Generate | StepKind::Said));
     let (status, chip) = if ask.is_some() {
         ("Waiting for your OK".to_string(), "Your OK")
     } else if let Some(step) = busy {

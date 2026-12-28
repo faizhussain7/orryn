@@ -651,6 +651,7 @@ fn step_icon(kind: StepKind) -> &'static rune::Icon {
         StepKind::Model => &icons::MODELS,
         StepKind::Generate => &icons::SPARK,
         StepKind::Helper => &icons::HELPER,
+        StepKind::Said => &icons::CHAT,
     }
 }
 
@@ -823,6 +824,28 @@ fn entry(pal: &Pal, kit: &Kit, message: &Message, at: usize, step: &AgentStep, k
     block
 }
 
+fn added(pal: &Pal, step: &AgentStep, key: String) -> El {
+    let waits = step.status == StepStatus::Running;
+    let words = col()
+        .max_w(420.0)
+        .min_w(0.0)
+        .px(14.0)
+        .py(9.0)
+        .radius(18.0)
+        .fill(pal.accent_soft)
+        .child(label(step.label.clone(), 13.5, pal.text).wrap().selectable(true));
+    col()
+        .key(key)
+        .label(format!("You said: {}", step.label))
+        .w_full()
+        .py(5.0)
+        .gap(3.0)
+        .items_end()
+        .transition(arrive())
+        .child(words)
+        .children(waits.then(|| label("Orryn reads this next", 11.0, pal.muted).px(6.0).role("status")))
+}
+
 fn steps(
     pal: &Pal,
     kit: &Kit,
@@ -836,12 +859,23 @@ fn steps(
             m.steps_open = !m.steps_open;
         }
     };
-    let total = message.steps.len();
+    let spoken = |step: &AgentStep| step.kind == StepKind::Said;
+    let places: Vec<usize> = (0..message.steps.len()).filter(|at| !spoken(&message.steps[*at])).collect();
+    let total = places.len();
     let trail = |from: usize| {
         let mut lines = Vec::new();
-        for (at, step) in message.steps.iter().enumerate().skip(from) {
+        let mut joins = false;
+        for (at, step) in message.steps.iter().enumerate() {
+            if spoken(step) {
+                lines.push(added(pal, step, format!("{key}-said{at}")));
+                joins = false;
+                continue;
+            }
+            if at < from {
+                continue;
+            }
             let left = if step.inner { NODE + 10.0 } else { 0.0 };
-            if at > from {
+            if std::mem::replace(&mut joins, true) {
                 lines.push(
                     row().w_full().pl(left + NODE / 2.0 - 0.75).child(
                         el().size(1.5, 8.0)
@@ -873,11 +907,7 @@ fn steps(
             .shrink()
     };
     if message.streaming && message.worked() {
-        let hidden = if message.steps_open {
-            0
-        } else {
-            total.saturating_sub(LATEST)
-        };
+        let hidden = if message.steps_open { 0 } else { total.saturating_sub(LATEST) };
         let mut block = frame();
         if total > LATEST {
             let title = if hidden > 0 {
@@ -900,21 +930,25 @@ fn steps(
                     .child(chevron(pal, &format!("{key}-earlier"), message.steps_open)),
             );
         }
-        return block.children(trail(hidden));
+        return block.children(trail(places.get(hidden).copied().unwrap_or_default()));
     }
     if message.streaming {
         let current = message
             .steps
             .iter()
             .rev()
-            .find(|s| s.status == StepStatus::Running)
-            .or_else(|| message.steps.last());
-        return match current {
+            .find(|s| s.status == StepStatus::Running && !spoken(s))
+            .or_else(|| places.last().map(|at| &message.steps[*at]));
+        let line = match current {
             Some(step) => step_line(pal, kit, step)
                 .key(format!("{key}-now-{}", step.label))
                 .transition(step_in())
                 .role("status"),
             None => col().w_full(),
+        };
+        return match total < message.steps.len() {
+            true => col().w_full().gap(6.0).child(line).children(trail(usize::MAX)),
+            false => line,
         };
     }
     let open = message.steps_open != message.worked();
@@ -967,6 +1001,8 @@ fn steps(
         if message.steps.iter().all(|step| step.output.is_none()) {
             block = block.children(evidence());
         }
+    } else {
+        block = block.children(trail(usize::MAX));
     }
     block
 }
@@ -1114,9 +1150,12 @@ fn choice(pal: &Pal, model: &ModelInfo, on: bool, mark: El, detail: String) -> E
 }
 
 fn cloud_choice(app: &App, pal: &Pal, model: &ModelInfo, on: bool) -> El {
-    let detail = {
+    let (detail, glyph) = {
         let state = app.state.read();
-        match state.cloud(&model.id) {
+        let cloud = state.cloud(&model.id);
+        let glyph = if cloud.is_some_and(|(account, _)| account.mine()) { &icons::DEVICES } else { &icons::CLOUD };
+        let detail = match cloud {
+            Some((account, _)) if account.mine() => format!("Runs on {}", account.name),
             Some((account, _)) if account.service == Service::ChatGpt => "Using ChatGPT plan".to_string(),
             Some((account, model)) => {
                 let left = cloud::left(&account.id).filter(|left| model.free || !left.free_only);
@@ -1127,24 +1166,27 @@ fn cloud_choice(app: &App, pal: &Pal, model: &ModelInfo, on: bool) -> El {
                 }
             }
             None => model.author.clone(),
-        }
+        };
+        (detail, glyph)
     };
     let mark = row()
         .size(40.0, 40.0)
         .radius(10.4)
         .center()
         .fill(pal.raised)
-        .child(icon(&icons::CLOUD, 20.0).color(pal.secondary));
+        .child(icon(glyph, 20.0).color(pal.secondary));
     choice(pal, model, on, mark, detail)
 }
 
 pub fn switcher(app: &App, pal: &Pal) -> El {
     let models = downloaded(app);
     let several = models.len() > 1;
-    let (active, picks, on_plan) = {
+    let (active, (near, far), on_plan) = {
         let state = app.state.read();
         let on_plan = state.in_cloud().is_some_and(|(account, _)| account.service == Service::ChatGpt);
-        (state.settings.active_model.clone(), state.cloud_picks(), on_plan)
+        let mine = |model: &ModelInfo| state.cloud(&model.id).is_some_and(|(account, _)| account.mine());
+        let picks: (Vec<_>, Vec<_>) = state.cloud_picks().into_iter().partition(mine);
+        (state.settings.active_model.clone(), picks, on_plan)
     };
     let mut list = col().w_full().gap(6.0);
     if models.is_empty() {
@@ -1155,8 +1197,11 @@ pub fn switcher(app: &App, pal: &Pal) -> El {
         let mark = super::models::maker_logo(app, pal, &model.repo, 40.0);
         list = list.child(choice(pal, &model, on, mark, format!("{} · {}", model.size_label, model.quant)));
     }
-    if !picks.is_empty() {
-        list = list.child(label("In the cloud", 12.5, pal.secondary).w_full().px(4.0).pt(10.0).pb(2.0));
+    for (title, picks) in [("On your computers", near), ("In the cloud", far)] {
+        if picks.is_empty() {
+            continue;
+        }
+        list = list.child(label(title, 12.5, pal.secondary).w_full().px(4.0).pt(10.0).pb(2.0));
         list = list.children(picks.iter().map(|model| cloud_choice(app, pal, model, active.as_ref() == Some(&model.id))));
     }
     let wide = |key: &str, title: &str| button(pal, key, title, Kind::Secondary).grow(1.0).h(44.0).radius(22.0);

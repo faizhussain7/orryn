@@ -33,6 +33,10 @@ use desktop::call as raw_call;
 pub use windows::{list_version, without_console};
 #[cfg(target_os = "macos")]
 pub use macos::notch;
+#[cfg(target_os = "macos")]
+pub use macos_screen::pointed;
+#[cfg(target_os = "windows")]
+pub use windows_screen::pointed;
 
 #[cfg(not(target_os = "macos"))]
 pub fn notch(_wide: f32, _high: f32) -> f32 {
@@ -47,10 +51,16 @@ pub fn without_console(command: &mut std::process::Command) -> &mut std::process
 #[cfg(target_os = "android")]
 use android::call as raw_call;
 
+fn incoming() -> Result<std::path::PathBuf, String> {
+    let root = if cfg!(test) { std::env::temp_dir().join("orryn-tests") } else { crate::paths::data_dir() };
+    let folder = root.join("incoming-photos");
+    std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
+    Ok(folder)
+}
+
 pub fn to_jpeg(bytes: &[u8]) -> Result<Vec<u8>, String> {
     let failed = |_| "This kind of picture can't be opened here. Save it as JPEG or PNG and attach that".to_string();
-    let folder = crate::paths::data_dir().join("incoming-photos");
-    std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
+    let folder = incoming()?;
     let name = uuid::Uuid::new_v4().simple().to_string();
     let (from, to) = (folder.join(format!("{name}.heic")), folder.join(format!("{name}.jpg")));
     let made = std::fs::write(&from, bytes)
@@ -231,15 +241,39 @@ pub mod screens {
         call("screenBusy", json!({})).unwrap_or(false)
     }
 
-    pub fn picture(id: &str) -> Result<Arc<[u8]>, String> {
-        let folder = crate::paths::data_dir().join("incoming-photos");
-        std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
-        let path = folder.join(format!("{}.png", uuid::Uuid::new_v4().simple()));
-        let taken = call::<bool>("screenPicture", json!({ "id": id, "path": path }))
-            .and_then(|_| std::fs::read(&path).map_err(|e| e.to_string()))
-            .and_then(|bytes| crate::photo::prepare(&bytes));
+    fn passing<R>(act: impl FnOnce(&std::path::Path) -> Result<R, String>) -> Result<R, String> {
+        let path = incoming()?.join(format!("{}.png", uuid::Uuid::new_v4().simple()));
+        let done = act(&path);
         let _ = std::fs::remove_file(&path);
-        taken
+        done
+    }
+
+    pub fn taken(id: &str) -> Result<Vec<u8>, String> {
+        passing(|path| {
+            call::<bool>("screenPicture", json!({ "id": id, "path": path }))?;
+            std::fs::read(path).map_err(|e| e.to_string())
+        })
+    }
+
+    pub fn picture(id: &str) -> Result<Arc<[u8]>, String> {
+        taken(id).and_then(|bytes| crate::photo::prepare(&bytes))
+    }
+
+    #[derive(Debug, Clone, Deserialize)]
+    pub struct Kept {
+        pub link: String,
+        pub place: String,
+    }
+
+    pub fn keep(bytes: &[u8], name: &str) -> Result<Kept, String> {
+        passing(|path| {
+            std::fs::write(path, bytes).map_err(|e| e.to_string())?;
+            call("screenKeep", json!({ "from": path, "name": name }))
+        })
+    }
+
+    pub fn hand(app: &App, kept: &Kept) -> Result<Screen, String> {
+        call("screenHand", json!({ "id": app.id, "name": app.name, "link": kept.link }))
     }
 
     pub fn find(app: &str) -> Result<App, String> {

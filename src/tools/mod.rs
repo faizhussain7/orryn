@@ -418,6 +418,9 @@ pub enum ToolCall {
         task: String,
         link: String,
     },
+    Screenshot {
+        to: String,
+    },
     Control {
         steps: Vec<Step>,
         problem: String,
@@ -443,6 +446,11 @@ pub enum ToolCall {
         done: usize,
     },
     AskHelper {
+        job: String,
+    },
+    AskComputer {
+        id: String,
+        name: String,
         job: String,
     },
     SaveMemory {
@@ -494,6 +502,7 @@ impl ToolCall {
         matches!(
             self,
             Self::UseApp { .. }
+                | Self::Screenshot { .. }
                 | Self::Browse { .. }
                 | Self::Control { .. }
                 | Self::Step(_)
@@ -501,8 +510,12 @@ impl ToolCall {
         )
     }
 
+    pub fn only_shoots(&self) -> bool {
+        matches!(self, Self::Screenshot { to } if to.is_empty())
+    }
+
     pub fn reads_contents(&self) -> bool {
-        self.on_screen() || matches!(self, Self::ReadFile { .. } | Self::Service(_))
+        self.on_screen() && !self.only_shoots() || matches!(self, Self::ReadFile { .. } | Self::Service(_) | Self::AskComputer { .. })
     }
 
     pub fn safe_after_contents(&self) -> bool {
@@ -621,6 +634,7 @@ impl ToolCall {
             Self::OpenApp { name } => format!("Opening {name}…"),
             Self::ChangeSetting { setting, value } => setting.doing(value),
             Self::UseApp { .. }
+            | Self::Screenshot { .. }
             | Self::Browse { .. }
             | Self::Control { .. }
             | Self::Step(_)
@@ -629,6 +643,7 @@ impl ToolCall {
             Self::WriteFile { path, .. } => format!("Writing \"{path}\"…"),
             Self::Plan { .. } => "Planning…".into(),
             Self::AskHelper { .. } => "Asking a helper…".into(),
+            Self::AskComputer { name, .. } => format!("Giving this to {name}…"),
             Self::SaveMemory { .. } => "Saving to Memory…".into(),
             Self::ListMemories => "Reading Memory…".into(),
             Self::SearchChats { about } => format!("Looking through earlier chats for \"{about}\"…"),
@@ -837,9 +852,11 @@ pub fn run_tool(call: &ToolCall, state: &SharedState, chat: &str) -> ToolOutput 
         ToolCall::ChangeSetting { setting, value } => setting.run(value),
         ToolCall::RunCommand { .. }
         | ToolCall::AskHelper { .. }
+        | ToolCall::AskComputer { .. }
         | ToolCall::Plan { .. }
         | ToolCall::WriteFile { .. }
         | ToolCall::UseApp { .. }
+        | ToolCall::Screenshot { .. }
         | ToolCall::Browse { .. }
         | ToolCall::Control { .. }
         | ToolCall::Step(_)

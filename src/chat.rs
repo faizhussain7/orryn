@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use crate::agent::{AgentStep, Answer, Past, Progress, Request, StepKind, StepStatus, Turn, Wake, Spoken};
+use crate::agent::{self, AgentStep, Answer, Past, Progress, Request, Spoken, StepKind, StepStatus, Turn, Wake};
 use crate::background;
 use crate::genui::{Picture, UiBlock};
 use crate::llm::ChatMsg;
@@ -88,7 +88,7 @@ impl Message {
 }
 
 fn failed(body: &str) -> bool {
-    [ENGINE_ERROR, CLOUD_ERROR].iter().any(|start| body.starts_with(start))
+    [ENGINE_ERROR, CLOUD_ERROR, COMPUTER_ERROR].iter().any(|start| body.starts_with(start))
 }
 
 fn same_screen(before: &str, now: &str) -> bool {
@@ -99,6 +99,7 @@ fn same_screen(before: &str, now: &str) -> bool {
 }
 
 fn settled(mut steps: Vec<AgentStep>) -> Vec<AgentStep> {
+    steps.iter_mut().filter(|step| step.kind == StepKind::Said).for_each(|step| step.status = StepStatus::Done);
     steps.retain(|step| step.status != StepStatus::Running);
     steps
 }
@@ -111,6 +112,7 @@ const RECALLED: usize = 6;
 const OLD_PHOTO: &str = "\n\n(A photo was attached here. It is no longer in view.)";
 const ENGINE_ERROR: &str = "Local engine error:";
 const CLOUD_ERROR: &str = "No answer from the cloud model.";
+const COMPUTER_ERROR: &str = "No answer from your computer.";
 
 #[derive(Default)]
 pub struct Chat {
@@ -120,11 +122,32 @@ pub struct Chat {
     pub attachment: Option<(String, String)>,
     pub photos: Vec<Picture>,
     pub guest: bool,
+    lent: bool,
     screen: Option<(String, String)>,
     create: bool,
     backup: Option<(u64, String)>,
     next_id: u64,
     turn: Option<(u64, Turn)>,
+    asked: Option<Asked>,
+    followed: Option<(u64, u64)>,
+}
+
+struct Asked {
+    wake: Wake,
+    spoken: Option<Spoken>,
+    attachment: Option<(String, String)>,
+}
+
+fn joined(prompt: &str, said: &[&str]) -> String {
+    [&[prompt], said].concat().join("\n")
+}
+
+fn with_words(request: &mut Request, steps: &[AgentStep]) {
+    let said = agent::said(steps);
+    request.prompt = joined(&request.prompt, &said);
+    if let Some(Past { message: ChatMsg::User { text, .. }, .. }) = request.history.last_mut() {
+        *text = joined(text, &said);
+    }
 }
 
 fn with_files(answer: &str, blocks: &[UiBlock]) -> String {
@@ -294,7 +317,7 @@ impl Chat {
         request.web_tools = false;
         request.added = false;
         let cloud = reply.model_tag.as_deref().is_some_and(crate::cloud::was_cloud);
-        if cloud == state.read().in_cloud().is_some() {
+        if cloud == state.read().outside() {
             request.partial = reply.body.clone();
         }
         request.reply = reply.id;
@@ -302,17 +325,17 @@ impl Chat {
         reply.interrupted = false;
         reply.resumes = reply.resumes.saturating_add(1);
         reply.steps = settled(std::mem::take(&mut reply.steps));
-        reply.steps.retain(AgentStep::work);
+        reply.steps.retain(|step| step.work() || step.kind == StepKind::Said);
+        with_words(&mut request, &reply.steps);
         request.steps.clone_from(&reply.steps);
         reply.steps.push(AgentStep::running(
             StepKind::Model,
             "Continuing the reply…",
             reply.model_tag.clone(),
         ));
-        let reply_id = reply.id;
         self.messages.push(reply);
         self.persist(state);
-        self.turn = Some((reply_id, Turn::start(request, state.clone(), wake)));
+        self.start(request, state, wake);
         true
     }
 
@@ -429,6 +452,13 @@ impl Chat {
         chat.send(prompt, state, wake)
     }
 
+    pub fn lent(job: &str, state: &SharedState, wake: Wake) -> Option<Turn> {
+        let mut chat = Self { lent: true, ..Self::default() };
+        chat.clear();
+        chat.send(job, state, wake);
+        chat.turn.take().map(|(_, turn)| turn)
+    }
+
     pub fn send(&mut self, prompt: &str, state: &SharedState, wake: Wake) -> bool {
         self.ask(prompt, None, state, wake)
     }
@@ -495,8 +525,20 @@ impl Chat {
         if prompt.is_empty() && !self.photos.is_empty() {
             prompt = photo::question(self.photos.len()).into();
         }
-        if prompt.is_empty() || self.pending() {
+        if prompt.is_empty() {
             return false;
+        }
+        if self.pending() {
+            if self.tell(&prompt) {
+                return true;
+            }
+            self.sync(state);
+            if self.turn.as_ref().is_some_and(|(_, turn)| turn.cancelled()) {
+                self.stop();
+            }
+            if self.pending() {
+                return false;
+            }
         }
         self.catch_up(state);
         if self.pending() {
@@ -518,8 +560,35 @@ impl Chat {
             ..Message::default()
         });
         self.next_id += 1;
-        self.reply_to(prompt, spoken, fresh, state, wake);
+        self.reply_to(prompt, spoken, fresh, Vec::new(), state, wake);
         true
+    }
+
+    fn tell(&self, words: &str) -> bool {
+        let same = self.asked.as_ref().is_some_and(|asked| asked.attachment == self.attachment);
+        let plain = same && self.photos.is_empty() && self.screen.is_none() && !words.starts_with('/');
+        plain && self.turn.as_ref().is_some_and(|(_, turn)| turn.tell(words))
+    }
+
+    pub fn at_work(&self) -> bool {
+        let Some((id, _)) = self.turn.as_ref().filter(|(_, turn)| !turn.cancelled()) else {
+            return false;
+        };
+        let reply = self.messages.iter().find(|message| message.id == *id);
+        reply.is_some_and(|reply| {
+            reply.steps.iter().any(AgentStep::acts) || reasoning::answer(&reply.body).trim().is_empty()
+        })
+    }
+
+    pub fn followed(&mut self) -> Option<(u64, u64)> {
+        self.followed.take()
+    }
+
+    fn start(&mut self, request: Request, state: &SharedState, wake: Wake) {
+        let spoken = request.spoken.clone().filter(|spoken| spoken.from.is_none());
+        let spoken = spoken.map(|spoken| Spoken { facts: String::new(), ..spoken });
+        self.asked = Some(Asked { wake: wake.clone(), spoken, attachment: self.attachment.clone() });
+        self.turn = Some((request.reply, Turn::start(request, state.clone(), wake)));
     }
 
     fn reply_to(
@@ -527,12 +596,15 @@ impl Chat {
         prompt: String,
         spoken: Option<Spoken>,
         fresh: bool,
+        said: Vec<AgentStep>,
         state: &SharedState,
         wake: Wake,
     ) {
         let time = chrono::Local::now().format("%H:%M").to_string();
         let history = self.history();
         let mut request = self.request(prompt, history, state);
+        with_words(&mut request, &said);
+        request.steps.clone_from(&said);
         self.create = false;
         if spoken.as_ref().is_some_and(|spoken| spoken.from.is_some()) {
             request.history = request.history.pop().into_iter().collect();
@@ -559,7 +631,10 @@ impl Chat {
             request.image = None;
         }
         request.screen = self.messages.iter().rev().find_map(|message| message.screen.as_ref()).map(|(name, _)| (name.clone(), fresh));
-        let model_name = active_model_name(&state.read());
+        let (model_name, far) = {
+            let state = state.read();
+            (active_model_name(&state), state.in_cloud().is_some())
+        };
 
         let first_step = if let Some(tool) = &request.slash_tool {
             AgentStep::running(StepKind::Tool, tool.step_label(), None)
@@ -568,7 +643,7 @@ impl Chat {
         } else {
             AgentStep::running(
                 StepKind::Model,
-                if model_name.as_deref().is_some_and(crate::cloud::was_cloud) { "Connecting…" } else { "Preparing local model…" },
+                if far { "Connecting…" } else { "Preparing local model…" },
                 model_name.clone(),
             )
         };
@@ -581,13 +656,13 @@ impl Chat {
             model_tag: model_name,
             streaming: true,
             resumes: u8::from(request.attachment.is_some() || request.screen.is_some()),
-            steps: vec![first_step],
+            steps: said.into_iter().chain([first_step]).collect(),
             ..Message::default()
         });
         self.persist(state);
 
         request.reply = reply_id;
-        self.turn = Some((reply_id, Turn::start(request, state.clone(), wake)));
+        self.start(request, state, wake);
     }
 
     fn request(&self, prompt: String, history: Vec<Past>, state: &SharedState) -> Request {
@@ -609,7 +684,7 @@ impl Chat {
                 .filter(|(skill, _)| !self.guest && (skill.from.is_none() || state.skill_on(skill)))
                 .map(|(skill, _)| skill.name.clone())
         };
-        let slash_tool = tools::parse_slash_tool(&prompt).filter(|_| !self.guest && skill.is_none());
+        let slash_tool = tools::parse_slash_tool(&prompt).filter(|_| !(self.guest || self.lent) && skill.is_none());
         let wants_image = web_on && slash_tool.is_none() && !local && web::wants_image(&prompt);
         let image = wants_image.then(|| self.image_subject()).flatten();
         let links = if web_on && slash_tool.is_none() {
@@ -657,6 +732,7 @@ impl Chat {
             steps: Vec::new(),
             spoken: None,
             added: !self.guest && !page && !ran,
+            lent: self.lent,
             skill,
         }
     }
@@ -717,7 +793,7 @@ impl Chat {
             "Fixing the page…",
             Some(error.to_string()),
         )];
-        self.turn = Some((reply.id, Turn::start(request, state.clone(), wake)));
+        self.start(request, state, wake);
         true
     }
 
@@ -751,7 +827,11 @@ impl Chat {
     }
 
     pub fn to_markdown(&self) -> String {
-        transcript(self.messages.iter().map(|m| (m.user, m.body.as_str())))
+        let lines = self.messages.iter().flat_map(|m| {
+            let said = agent::said(&m.steps).into_iter().map(|words| (true, words));
+            said.chain([(m.user, m.body.as_str())])
+        });
+        transcript(lines)
     }
 
     fn history(&self) -> Vec<Past> {
@@ -783,14 +863,19 @@ impl Chat {
                 if m.user {
                     let (kept, older): (Vec<&Picture>, Vec<&Picture>) =
                         photo::shown(&m.blocks).partition(|picture| newest.contains(picture.id.as_str()));
-                    let mut text = m.body.clone();
+                    let next = self.messages.get(at + 1).filter(|next| agent::retold(next.id, &next.steps).is_empty());
+                    let mut text = joined(&m.body, &next.map(|next| agent::said(&next.steps)).unwrap_or_default());
                     if !older.is_empty() {
                         text.push_str(OLD_PHOTO);
                     }
                     let photos = kept.into_iter().map(photo::for_model).collect();
                     return vec![Past { message: ChatMsg::User { text, photos }, local, screen: m.screen.clone() }];
                 }
-                let mut told = crate::agent::retold(m.id, &m.steps);
+                let mut told = agent::retold(m.id, &m.steps);
+                let said = agent::said(&m.steps);
+                if !(told.is_empty() || said.is_empty()) {
+                    told.push(ChatMsg::user(said.join("\n")));
+                }
                 told.push(ChatMsg::Assistant {
                     thought: String::new(),
                     content: match &m.heard {
@@ -812,6 +897,7 @@ impl Chat {
         let reply_id = *reply_id;
         let stream = state.read().settings.stream_replies;
         let finished = progress.finished.is_some();
+        let unheard = if turn.cancelled() { String::new() } else { progress.unheard.join("\n") };
         if let Some(message) = self.messages.iter_mut().find(|m| m.id == reply_id) {
             apply(message, progress, stream);
         }
@@ -819,6 +905,11 @@ impl Chat {
             self.turn = None;
             self.keep_page();
             self.persist(state);
+            if let Some(asked) = self.asked.take().filter(|_| !unheard.is_empty())
+                && self.ask(&unheard, asked.spoken, state, asked.wake)
+            {
+                self.followed = self.turn.as_ref().map(|(next, _)| (reply_id, *next));
+            }
         }
         true
     }
@@ -861,13 +952,15 @@ impl Chat {
             return false;
         }
         self.create = self.shows_page();
+        let before = self.messages.get(asked + 1).map(|reply| settled(reply.steps.clone())).unwrap_or_default();
+        let said = before.into_iter().filter(|step| step.kind == StepKind::Said).collect();
         if self.messages[asked + 1..].iter().any(Message::answered) {
             self.put_aside(asked + 1);
         } else {
             self.messages.truncate(asked + 1);
         }
         let prompt = self.messages[asked].body.clone();
-        self.reply_to(prompt, None, false, state, wake);
+        self.reply_to(prompt, None, false, said, state, wake);
         true
     }
 
@@ -906,6 +999,10 @@ impl Chat {
         let mut ids: Vec<u64> = others.map(|aside| aside.message.id).chain([shown.id]).collect();
         ids.sort_unstable();
         ids
+    }
+
+    pub fn busy_sample(&mut self) {
+        self.turn = self.messages.last().map(|last| (last.id, Turn::still()));
     }
 
     pub fn edited_sample(&mut self) {
@@ -1000,7 +1097,8 @@ fn apply(message: &mut Message, progress: Progress, stream: bool) {
         }
         Some(Err(err)) => {
             let cloud = message.model_tag.as_deref().is_some_and(crate::cloud::was_cloud);
-            message.body = format!("{} {err}", if cloud { CLOUD_ERROR } else { ENGINE_ERROR });
+            let lead = if progress.borrowed { COMPUTER_ERROR } else if cloud { CLOUD_ERROR } else { ENGINE_ERROR };
+            message.body = format!("{lead} {err}");
         }
         None => {
             if !text.is_empty() {
@@ -1093,7 +1191,7 @@ mod tests {
         let state = state();
         let mut chat = Chat::restore(&state);
         assert!(chat.send("hello there", &state, Arc::new(|| {})));
-        assert!(!chat.send("while busy", &state, Arc::new(|| {})));
+        assert!(chat.send("while busy", &state, Arc::new(|| {})));
         finish(&mut chat, &state);
 
         assert_eq!(chat.messages.len(), 2);

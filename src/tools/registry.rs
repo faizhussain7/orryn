@@ -25,7 +25,7 @@ pub(super) const TOOLS: &[ToolSpec] = &[
     tool(
         "find_contacts",
         Some(DevicePerm::Contacts),
-        "Find people, phone numbers and emails in the user's contacts",
+        "Find people, phone numbers and emails in the contacts",
     ),
     tool(
         "list_events",
@@ -35,7 +35,7 @@ pub(super) const TOOLS: &[ToolSpec] = &[
     tool(
         "add_event",
         Some(DevicePerm::Calendar),
-        "Add an event, meeting or timed reminder to the user's calendar",
+        "Add an event, meeting or timed reminder to the calendar",
     ),
     tool(
         "show_notification",
@@ -69,9 +69,14 @@ pub(super) const TOOLS: &[ToolSpec] = &[
         "Open any app of the user, such as Chrome, Terminal or WhatsApp. Give a task to also do it there, then go on with control",
     ),
     tool(
+        "screenshot",
+        None,
+        "Take a screenshot. The user gets it here and in their pictures. To show an app, open it first",
+    ),
+    tool(
         "change_setting",
         None,
-        "Change a device setting at once, or open a settings page. Prefer it to use_app",
+        SETTINGS,
     ),
     tool("open_maps", None, "Show a place in Maps"),
     tool("run_command", None, COMMANDS),
@@ -83,7 +88,7 @@ pub(super) const TOOLS: &[ToolSpec] = &[
     tool(
         "ask_helper",
         None,
-        "Give one separate job to a helper that looks things up in files or on the web by itself and returns a short result, such as reading a whole long file or comparing several pages. Not for steps that need each other",
+        "Give one separate job to a helper that looks things up in files or on the web and returns a short result, such as reading a long file or comparing several pages. Not for steps that need each other",
     ),
     tool("save_memory", None, "Remember a fact about the user"),
     tool("search_chats", None, "Search the user's earlier chats"),
@@ -104,6 +109,12 @@ const LOOKS: &[&str] = &[
     "search_chats",
     "browse",
 ];
+
+const SETTINGS: &str = if ON_PHONE {
+    "Change a setting or the music, or set an alarm, at once, or open a settings page. Prefer it to use_app"
+} else {
+    "Change a setting or the music at once, or open a settings page. Prefer it to use_app"
+};
 
 const CONTROL: &str = if ON_PHONE {
     "Use any app or the phone itself: tap, hold, type, scroll, swipe, back, home, notifications. Runs the steps in order and returns the new screen"
@@ -302,10 +313,12 @@ pub fn about_device(prompt: &str) -> bool {
         "laptop",
         "wifi",
         "app",
+        "music",
+        "alarm",
     ];
     const ASKS: &[&str] = &[
         "open", "launch", "remind", "remember", "notify", "run", "use", "send", "message", "text",
-        "reply", "tap", "click", "press", "type", "play",
+        "reply", "tap", "click", "press", "type", "play", "pause", "skip",
     ];
     let lower = prompt.to_ascii_lowercase();
     let words: Vec<&str> = lower
@@ -327,7 +340,8 @@ pub fn about_device(prompt: &str) -> bool {
     ]
     .iter()
     .any(|end| lower.contains(end));
-    file || crate::files::wanted(prompt) || (mine && named) || request
+    let shot = words.iter().any(|w| w.starts_with("screenshot"));
+    file || shot || crate::files::wanted(prompt) || (mine && named) || request
 }
 
 pub fn helper_schemas(device: bool, web: bool, attached: bool) -> Vec<Value> {
@@ -449,6 +463,10 @@ pub(super) fn tool_parameters_schema(name: &str) -> Value {
             }),
             vec!["app"],
         ),
+        "screenshot" => (
+            serde_json::json!({ "send_to": text("The app to send it with, only if asked") }),
+            vec![],
+        ),
         "control" => (
             serde_json::json!({
                 "steps": {
@@ -524,7 +542,7 @@ pub(super) const HAS_PEOPLE: bool = ON_PHONE || cfg!(target_os = "macos");
 pub(super) fn offered_here(name: &str) -> bool {
     match name {
         "find_contacts" | "list_events" | "add_event" => HAS_PEOPLE,
-        "use_app" | "control" | "browser" | "change_setting" => HAS_SCREENS,
+        "use_app" | "screenshot" | "control" | "browser" | "change_setting" => HAS_SCREENS,
         "open_file" | "run_command" | "open_app" | "show_notification" => ON_PHONE || ON_COMPUTER,
         _ => true,
     }
@@ -537,6 +555,7 @@ pub(super) fn works_here(call: &ToolCall) -> bool {
         | ToolCall::ListCalendar { .. }
         | ToolCall::DraftCalendarEvent { .. } => HAS_PEOPLE,
         ToolCall::UseApp { .. }
+        | ToolCall::Screenshot { .. }
         | ToolCall::ChangeSetting { .. }
         | ToolCall::Browse { .. }
         | ToolCall::Control { .. }

@@ -68,7 +68,7 @@ It thinks with an open model that you download once and that runs on your device
     <td width="33%" valign="top"><img src="docs/media/photos.png" alt="A photo of a sunset with a question about it and Orryn's description"></td>
   </tr>
   <tr>
-    <td valign="top"><b>Talk in 36 languages.</b> It answers in the one you speak. Call it over any app with a shortcut, or make it your phone's assistant.</td>
+    <td valign="top"><b>Talk in 36 languages.</b> It answers in the one you speak. Call it over any app, or make it your phone's assistant. Correct it while it works, and it changes course.</td>
     <td valign="top"><b>Replies you can use.</b> Charts, plans, quizzes, timers, and small working pages and tools inside the chat.</td>
     <td valign="top"><b>Photos and files.</b> Ask about a picture, a contract or a whole book. PDF, Office files and more.</td>
   </tr>
@@ -98,6 +98,7 @@ It thinks with an open model that you download once and that runs on your device
     <td width="36%" valign="top"><img src="docs/media/cloud-ask.png" alt="Orryn asks whether three memories may be sent to a cloud model"></td>
     <td width="28%" valign="top">
       <b>On your device.</b> Pick any GGUF model from Hugging Face. Orryn marks the ones your hardware runs well.<br><br>
+      <b>On your computer.</b> Your phone can use the bigger model on your Mac or PC, and give it tasks, over your own network.<br><br>
       <b>In the cloud.</b> Sign in to OpenRouter or ChatGPT, or use your key for Claude, OpenAI, Gemini or Groq. Your own server works too.<br><br>
       <b>You decide what goes out.</b> Memories, files, photos and app data each have a rule: allow, ask or off.<br><br>
       <b>It carries on.</b> If a free limit is reached, a model on your device answers instead.
@@ -223,7 +224,7 @@ cargo build --release --manifest-path browser/Cargo.toml --target-dir target
 ## Known limits
 
 - Speed and quality depend on the model and the device. Models that fit on a phone or laptop are small, so check answers that matter.
-- The pointer in your apps and the cloud sign-ins are new and have not been tried by hand on many devices yet.
+- The pointer in your apps, the cloud sign-ins and linking your devices are new and have not been tried by hand on many devices yet.
 - On Android, models run on the processor. Graphics card support on Windows has been tried only with a software card on a build server.
 - Voice was tested on recordings, not with many real people and rooms. It needs about 407 MB of downloads.
 - Some services accept only apps they already know, so they cannot be connected yet.

@@ -62,10 +62,19 @@ fn entries(app: &App) -> Vec<Entry> {
             .map(|tab| entry(tab.title(), "Go to", Command::Go(tab))),
     );
     all.extend(
-        [Page::Routines, Page::Cloud, Page::Mcp, Page::Skills, Page::Activity, Page::Voice]
+        [Page::Routines, Page::Cloud, Page::Devices, Page::Mcp, Page::Skills, Page::Activity, Page::Voice]
             .map(|page| entry(page.title(), "Go to", Command::Setting(page))),
     );
-    let picks = app.state.read().cloud_picks();
+    let picks = {
+        let state = app.state.read();
+        let named = |mut model: crate::models::ModelInfo| {
+            if let Some((account, one)) = state.cloud(&model.id).filter(|(account, _)| account.mine()) {
+                model.name = account.tag(one);
+            }
+            model
+        };
+        state.cloud_picks().into_iter().map(named).collect::<Vec<_>>()
+    };
     all.extend(
         downloaded(app)
             .into_iter()

@@ -77,6 +77,7 @@ impl Gate {
 pub(super) fn holds(call: &ToolCall, on_web: bool) -> Option<Kind> {
     match call {
         _ if on_web => None,
+        ToolCall::Screenshot { to } => (!to.is_empty()).then_some(Kind::Device),
         ToolCall::ListMemories => Some(Kind::Memories),
         ToolCall::SearchChats { .. } => Some(Kind::Chats),
         ToolCall::ListPhotos { .. } => Some(Kind::Photos),
@@ -94,6 +95,7 @@ pub(super) fn holds(call: &ToolCall, on_web: bool) -> Option<Kind> {
         | ToolCall::Control { .. }
         | ToolCall::Step(_)
         | ToolCall::Browser { .. }
+        | ToolCall::AskComputer { .. }
         | ToolCall::Service(_) => Some(Kind::Device),
         ToolCall::DeviceStatus
         | ToolCall::DraftCalendarEvent { .. }
@@ -163,13 +165,13 @@ impl Worker {
         if sure {
             KEPT.lock().remove(&talk);
             AGREED.lock().insert(talk);
-        } else if !self.cancelled() {
+        } else if !self.turn.stop.now() {
             KEPT.lock().insert(talk);
             self.gate.refused.lock().insert(kind);
         }
         self.publish(|p| {
             p.steps.retain(|step| !(step.kind == StepKind::Tool && step.status == StepStatus::Running));
-            if !sure {
+            if !sure && !self.turn.stop.paused() {
                 let label = format!("Not sent to {}", to.place);
                 p.steps.push(AgentStep::finished(StepKind::Tool, label, Some(about.to_string()), true, None));
             }

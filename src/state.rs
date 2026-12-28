@@ -5,7 +5,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
-use crate::cloud::{self, Account};
+use crate::cloud::{self, Account, Service};
+use crate::link::Device;
 use crate::crypto::VaultKey;
 use crate::device::DeviceProfile;
 use crate::models::{
@@ -86,7 +87,7 @@ pub struct AppSettings {
     #[serde(default = "enabled")]
     pub speak_answers: bool,
     #[serde(default)]
-    pub panel_at: Option<(i32, i32)>,
+    pub place: Option<crate::screen::spot::Share>,
     #[serde(default)]
     pub voice_number: u8,
     #[serde(default)]
@@ -109,6 +110,10 @@ pub struct AppSettings {
     pub look_ahead: bool,
     #[serde(default)]
     pub pointer: crate::screen::show::Pace,
+    #[serde(default)]
+    pub share: bool,
+    #[serde(default)]
+    pub own_id: String,
 }
 
 pub const SIZES: [(u16, &str); 5] = [(90, "Small"), (100, "Standard"), (112, "Large"), (125, "Larger"), (140, "Largest")];
@@ -165,7 +170,7 @@ impl Default for AppSettings {
             hey_orryn: false,
             voice_reminders: false,
             speak_answers: true,
-            panel_at: None,
+            place: None,
             voice_number: 0,
             voice_pace: 0,
             languages: Vec::new(),
@@ -177,6 +182,8 @@ impl Default for AppSettings {
             graphics: true,
             look_ahead: true,
             pointer: crate::screen::show::Pace::default(),
+            share: false,
+            own_id: String::new(),
         }
     }
 }
@@ -213,6 +220,8 @@ impl AppSettings {
         self.access = mine.access;
         self.skills = mine.skills;
         self.graphics = mine.graphics;
+        self.share = mine.share;
+        self.own_id = mine.own_id;
         self.set_up = mine.set_up;
         self.slim_sidebar = mine.slim_sidebar;
         self.download_connections = mine.download_connections;
@@ -322,6 +331,7 @@ pub struct OrrynState {
     pub tasks: Vec<Task>,
     pub servers: Vec<Server>,
     pub clouds: Vec<Account>,
+    pub devices: Vec<Device>,
     pub skills: Vec<Skill>,
     pub model_status: HashMap<ModelId, ModelStatus>,
     pub downloads: HashMap<ModelId, DownloadProgress>,
@@ -335,6 +345,7 @@ pub struct OrrynState {
     sessions_locked: bool,
     servers_locked: bool,
     clouds_locked: bool,
+    devices_locked: bool,
     pub storage_warning: Option<String>,
     pub graphics_failed: bool,
     ephemeral: bool,
@@ -386,6 +397,7 @@ impl OrrynState {
         let tasks = storage::load_vault::<Task>(&dir, storage::TASKS_ENC, storage::TASKS_PLAIN, &key);
         let servers = storage::load_vault::<Server>(&dir, storage::SERVERS_ENC, storage::SERVERS_PLAIN, &key);
         let clouds = storage::load_vault::<Account>(&dir, storage::CLOUDS_ENC, storage::CLOUDS_PLAIN, &key);
+        let devices = storage::load_vault::<Device>(&dir, storage::DEVICES_ENC, storage::DEVICES_PLAIN, &key);
 
         let mut state = Self {
             starters: starters.items,
@@ -395,6 +407,8 @@ impl OrrynState {
             servers: servers.items,
             clouds_locked: clouds.locked,
             clouds: clouds.items,
+            devices_locked: devices.locked,
+            devices: devices.items,
             skills: crate::skills::all(),
             settings,
             storage_warning: memories.warning.or(sessions.warning),
@@ -434,6 +448,7 @@ impl OrrynState {
             tasks: Vec::new(),
             servers: Vec::new(),
             clouds: Vec::new(),
+            devices: Vec::new(),
             skills: Vec::new(),
             model_status: HashMap::new(),
             downloads: HashMap::new(),
@@ -447,6 +462,7 @@ impl OrrynState {
             sessions_locked: false,
             servers_locked: false,
             clouds_locked: false,
+            devices_locked: false,
             storage_warning: None,
             graphics_failed: false,
             ephemeral: true,
@@ -547,7 +563,7 @@ impl OrrynState {
 
     pub fn sync_engine_label(&mut self) {
         if let Some((account, model)) = self.in_cloud() {
-            let (ready, label) = (account.open(), format!("{} ready", cloud::tagged(&model.name)));
+            let (ready, label) = (account.open(), format!("{} ready", account.tag(model)));
             self.engine_ready = ready;
             self.engine_label = label;
             return;
@@ -750,7 +766,10 @@ impl OrrynState {
     }
 
     pub fn add_cloud(&mut self, account: Account) -> String {
-        let same = |known: &Account| known.service == account.service && known.base == account.base;
+        let same = |known: &Account| {
+            known.service == account.service
+                && if account.service == Service::Computer { known.id == account.id } else { known.base == account.base }
+        };
         if let Some(known) = self.clouds.iter_mut().find(|known| same(known)) {
             let fresh = Account {
                 id: known.id.clone(),
@@ -788,6 +807,43 @@ impl OrrynState {
     fn write_clouds(&mut self) {
         if !self.ephemeral {
             let result = write_vault(self.clouds_locked, storage::CLOUDS_ENC, &self.clouds);
+            self.note_save(&result);
+        }
+    }
+
+    pub fn own_id(&mut self) -> String {
+        if self.settings.own_id.is_empty() {
+            self.settings.own_id = uuid::Uuid::new_v4().to_string();
+            self.save_settings();
+        }
+        self.settings.own_id.clone()
+    }
+
+    pub fn add_device(&mut self, device: Device) {
+        self.devices.retain(|known| known.id != device.id);
+        self.devices.push(device);
+        self.write_devices();
+    }
+
+    pub fn change_device(&mut self, id: &str, change: impl FnOnce(&mut Device)) {
+        let Some(device) = self.devices.iter_mut().find(|device| device.id == id) else {
+            return;
+        };
+        let before = device.clone();
+        change(device);
+        if *device != before {
+            self.write_devices();
+        }
+    }
+
+    pub fn drop_device(&mut self, id: &str) {
+        self.devices.retain(|device| device.id != id);
+        self.write_devices();
+    }
+
+    fn write_devices(&mut self) {
+        if !self.ephemeral {
+            let result = write_vault(self.devices_locked, storage::DEVICES_ENC, &self.devices);
             self.note_save(&result);
         }
     }

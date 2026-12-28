@@ -213,7 +213,7 @@ fn the_opening_prompt_stays_small() {
         .map(|tool| (tool["function"]["name"].to_string(), tool["function"].to_string().len()))
         .collect();
     let tools: usize = each.iter().map(|(_, letters)| letters).sum();
-    assert!(guide.len() + tools < 9_200, "guide {} and tools {tools} letters: {each:?}", guide.len());
+    assert!(guide.len() + tools < 9_480, "guide {} and tools {tools} letters: {each:?}", guide.len());
 }
 
 #[test]
@@ -243,6 +243,8 @@ fn a_setting_is_changed_by_its_own_tool() {
         (r#"{"setting":"volume","value":30}"#, Setting::Volume, "30"),
         (r#"{"setting":"wifi","value":"off"}"#, Setting::Wifi, "off"),
         (r#"{"setting":"page","value":"display"}"#, Setting::Page, "display"),
+        (r#"{"setting":"music","value":"pause"}"#, Setting::Music, "pause"),
+        (r#"{"setting":"media","value":"skip"}"#, Setting::Music, "next"),
     ] {
         let text = format!("<tool_call>{{\"name\":\"change_setting\",\"arguments\":{written}}}</tool_call>");
         match &super::extract_llm_tool_calls(&text)[0].1 {

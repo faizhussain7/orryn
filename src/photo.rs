@@ -11,6 +11,7 @@ use crate::llm::Photo;
 
 pub const MOST: usize = 4;
 const LONGEST: u32 = 1280;
+const LARGE: u32 = 2400;
 const QUALITY: u8 = 88;
 const APPLE: &[&[u8]] = &[b"heic", b"heix", b"hevc", b"heim", b"heis", b"mif1", b"msf1", b"avif"];
 
@@ -31,11 +32,19 @@ pub fn is_photo_file(path: &Path) -> bool {
 }
 
 pub fn prepare(bytes: &[u8]) -> Result<Arc<[u8]>, String> {
+    sized(bytes, LONGEST)
+}
+
+pub fn large(bytes: &[u8]) -> Result<Arc<[u8]>, String> {
+    sized(bytes, LARGE)
+}
+
+fn sized(bytes: &[u8], longest: u32) -> Result<Arc<[u8]>, String> {
     let converted = foreign(bytes).then(|| crate::platform::to_jpeg(bytes)).transpose()?;
     let picture = decode(converted.as_deref().unwrap_or(bytes))
         .map_err(|_| "This picture couldn't be opened. It may be damaged or of a kind Orryn can't read.")?;
-    let picture = if picture.width().max(picture.height()) > LONGEST {
-        picture.resize(LONGEST, LONGEST, FilterType::Triangle)
+    let picture = if picture.width().max(picture.height()) > longest {
+        picture.resize(longest, longest, FilterType::Triangle)
     } else {
         picture
     };

@@ -44,6 +44,11 @@ pub fn urls_in(text: &str) -> Vec<String> {
         .collect()
 }
 
+pub fn is_near(ip: Ipv4Addr) -> bool {
+    let [first, second, ..] = ip.octets();
+    ip.is_private() || ip.is_loopback() || ip.is_link_local() || first == 100 && (64..128).contains(&second)
+}
+
 pub fn is_public(url: &str) -> bool {
     let Some(rest) = url
         .strip_prefix("https://")
@@ -63,13 +68,7 @@ pub fn is_public(url: &str) -> bool {
         .trim_end_matches('.')
         .to_ascii_lowercase();
     if let Ok(ip) = host.parse::<Ipv4Addr>() {
-        let [first, second, ..] = ip.octets();
-        return !(ip.is_private()
-            || ip.is_loopback()
-            || ip.is_link_local()
-            || ip.is_unspecified()
-            || ip.is_broadcast()
-            || first == 100 && (64..128).contains(&second));
+        return !(is_near(ip) || ip.is_unspecified() || ip.is_broadcast());
     }
     host.contains('.')
         && !host.chars().all(|c| c.is_ascii_digit() || c == '.')

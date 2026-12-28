@@ -134,6 +134,7 @@ pub fn set(name: &str, value: &str) -> Result<Set, String> {
             Ok(level) => super::macos::volume("to", level),
             Err(_) => super::macos::volume(value, 0),
         },
+        "music" => super::macos::media(value),
         "brightness" => value.parse().is_ok_and(set_brightness),
         "wifi" => wifi_port().is_some_and(|port| {
             output("/usr/sbin/networksetup", &["-setairportpower", &port, value]).is_some()

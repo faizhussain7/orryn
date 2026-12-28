@@ -8,6 +8,7 @@ use serde::Serialize;
 use crate::agent::{Answer, Spoken, StepKind, StepStatus, Wake};
 use crate::chat::{Chat, Message};
 use crate::reasoning;
+use crate::screen::show;
 use crate::state::SharedState;
 use crate::tools::Approval;
 use crate::routines;
@@ -305,6 +306,7 @@ impl Desk<'_> {
         self.voice.problem = None;
         self.voice.looking = None;
         self.voice.fills = false;
+        self.voice.trust();
     }
 
     fn freshen(&mut self) {
@@ -328,7 +330,7 @@ impl Desk<'_> {
                 self.voice.open = true;
             }
         } else if down {
-            self.quiet();
+            self.hush();
             if self.voice.panel && !self.voice.open {
                 self.float();
             }
@@ -432,6 +434,53 @@ impl Desk<'_> {
         }
     }
 
+    fn steers(&self) -> bool {
+        self.chat.at_work() && self.voice.pair.is_none() && !self.voice.dictating
+    }
+
+    fn hush(&mut self) {
+        if self.steers() {
+            self.voice.looking = None;
+            self.voice.hush();
+        } else {
+            self.quiet();
+        }
+    }
+
+    pub fn interject(&mut self) {
+        if self.voice.files.now() != Setup::Ready || self.voice.listening() {
+            return;
+        }
+        self.hush();
+        self.voice.once = true;
+        self.hear(Mode::Talk);
+        show::hear(Some(""));
+    }
+
+    pub fn leave_it(&mut self) {
+        if std::mem::take(&mut self.voice.once) {
+            self.voice.listen(Mode::Off, &self.wake);
+        }
+        show::hear(None);
+    }
+
+    pub fn tell_work(&mut self, words: &str) {
+        self.leave_it();
+        if !self.told(words) {
+            self.typed(words);
+        }
+    }
+
+    fn told(&mut self, words: &str) -> bool {
+        if crate::background::tell(words, &self.voice.language) {
+            return true;
+        }
+        if self.voice.panel && !self.voice.open {
+            self.float();
+        }
+        false
+    }
+
     pub fn quiet(&mut self) {
         self.voice.looking = None;
         let following = self.voice.following();
@@ -517,7 +566,7 @@ impl Desk<'_> {
         if text.is_empty() {
             return;
         }
-        self.quiet();
+        self.hush();
         self.forget();
         let code = self.voice.typed(text);
         let quick = quick(text, &code);
@@ -563,21 +612,31 @@ impl Desk<'_> {
     }
 
     fn ask(&mut self, text: &str, spoken: Spoken) -> Option<u64> {
-        if self.chat.pending() {
+        if self.chat.pending() && !self.steers() {
             self.chat.stop();
         }
         self.out.push(Effect::Asked);
         let reply = self.chat.send_spoken(text, spoken, self.state, self.wake.clone())?;
+        self.follow(reply);
+        Some(reply)
+    }
+
+    fn follow(&mut self, reply: u64) {
         self.voice.reply = Some(reply);
         if self.aloud() {
-            self.voice.follow(reply, &self.wake);
+            let written = self.sight().message().map(|message| reasoning::answer(&message.body).to_string());
+            self.voice.follow_on(reply, written.unwrap_or_default(), &self.wake);
         }
-        Some(reply)
     }
 
     fn heard(&mut self, heard: &Heard, quick: Option<Quick>) {
         let facts = self.voice.facts(&heard.text);
-        self.quiet();
+        let interjected = self.voice.once;
+        self.hush();
+        self.leave_it();
+        if interjected && !self.steers() && self.told(&heard.text) {
+            return;
+        }
         self.voice.heard(heard);
         self.voice.reply = None;
         self.voice.noted.clear();
@@ -594,6 +653,10 @@ impl Desk<'_> {
     fn take(&mut self, request: Request) {
         let Request { text, code, sure, quick, facts } = request;
         let text = text.as_str();
+        let steers = self.steers();
+        if quick == Some(Quick::Stop) && steers {
+            self.chat.stop();
+        }
         if quick == Some(Quick::Stop) || self.commanded(text) || self.interpret(text, &code) {
             return;
         }
@@ -621,7 +684,7 @@ impl Desk<'_> {
             unsure: !sure && routine.is_none(),
             ..Spoken::default()
         };
-        if let Some((kind, must)) = self.looks(text) {
+        if let Some((kind, must)) = self.looks(text).filter(|_| !steers) {
             let reply = kind == Glance::Reply;
             return self.look_at(text, Spoken { reply, ..spoken }, must);
         }
@@ -638,7 +701,7 @@ impl Desk<'_> {
                 Media::Play => "play",
                 Media::Pause => "pause",
                 Media::Next => "next",
-                Media::Back => "back",
+                Media::Back => "previous",
             }),
             Order::Screen(step) => !self.chat.guest && self.state.read().settings.use_tools && crate::screen::order(step),
             Order::Volume(volume) => match volume {
@@ -672,7 +735,12 @@ impl Desk<'_> {
                 self.voice.speaking_now = true;
                 self.voice.part.clear();
             }
-            Event::Part(text) => self.voice.part = text,
+            Event::Part(text) => {
+                if (self.voice.once || self.steers()) && !text.trim().is_empty() {
+                    show::hear(Some(&text));
+                }
+                self.voice.part = text;
+            }
             Event::Pause(text) => {
                 self.voice.part = text.clone();
                 self.voice.read_ahead(text);
@@ -680,6 +748,9 @@ impl Desk<'_> {
             Event::Heard(heard, quick) => self.heard(&heard, quick),
             Event::Nothing => {
                 self.voice.speaking_now = false;
+                if !self.voice.once {
+                    show::hear(None);
+                }
                 self.after_hold();
             }
             Event::Woke => self.call(),
@@ -687,11 +758,13 @@ impl Desk<'_> {
                 self.voice.mode = Mode::Off;
                 self.voice.speaking_now = false;
                 self.voice.call = false;
+                self.leave_it();
             }
             Event::Failed(problem) => {
-                self.quiet();
+                self.leave_it();
+                self.hush();
                 self.voice.mode = Mode::Off;
-                if !self.voice.open && !self.voice.floating {
+                if !self.voice.open && !self.voice.floating && self.voice.tries == 0 {
                     self.out.push(Effect::Say(problem.clone()));
                 }
                 self.voice.problem = Some(problem);
@@ -774,6 +847,7 @@ impl Desk<'_> {
         };
         let setup = self.voice.files.now();
         let ready = setup == Setup::Ready;
+        show::can_hear(ready && (cfg!(not(target_os = "android")) || crate::platform::permissions::check("microphone")));
         let mut changed = false;
         if matches!(setup, Setup::Getting(_)) || matches!(self.voice.pack.now(), Setup::Getting(_)) {
             self.out.push(Effect::After(Duration::from_millis(250)));
@@ -791,6 +865,9 @@ impl Desk<'_> {
         }
         changed |= self.seen();
         self.run_routines();
+        if let Some((_, next)) = self.chat.followed().filter(|(last, _)| self.voice.reply == Some(*last)) {
+            self.follow(next);
+        }
 
         for event in self.voice.events() {
             changed = true;
@@ -803,6 +880,13 @@ impl Desk<'_> {
         self.rest();
         changed |= shown != self.voice.floating;
 
+        if self.voice.problem.is_some()
+            && !self.voice.open
+            && !self.voice.floating
+            && let Some(left) = self.voice.recover()
+        {
+            self.out.push(Effect::After(left));
+        }
         let idle = !self.voice.active() && !self.voice.muted;
         let aside = ASIDE.load(Ordering::Acquire);
         let wanted = if self.voice.apart { aside } else { wanted && !aside };

@@ -1,6 +1,8 @@
+mod afar;
 mod errand;
 mod gate;
 mod pace;
+mod steer;
 #[cfg(test)]
 pub use errand::parts_in;
 
@@ -13,6 +15,8 @@ use std::time::{Duration, Instant};
 pub use gate::Past;
 use gate::{Gate, NOT_SENT, holds};
 use pace::Pace;
+pub use steer::{Stop, said};
+use steer::{Ears, NEW_WORDS, steering};
 use parking_lot::{Condvar, Mutex};
 use serde::{Deserialize, Serialize};
 
@@ -65,6 +69,7 @@ pub enum StepKind {
     Model,
     Generate,
     Helper,
+    Said,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -133,6 +138,10 @@ impl AgentStep {
                 | StepKind::File
                 | StepKind::Helper
         )
+    }
+
+    pub fn acts(&self) -> bool {
+        matches!(self.kind, StepKind::Tool | StepKind::Web | StepKind::File | StepKind::Helper)
     }
 
     fn told(kind: StepKind, label: String, text: &str, elapsed_ms: Option<u64>) -> Self {
@@ -255,6 +264,8 @@ pub struct Progress {
     pub guarded: bool,
     pub ask: Option<Approval>,
     pub helping: bool,
+    pub borrowed: bool,
+    pub unheard: Vec<String>,
     pub finished: Option<Option<Result<GenerationStats, String>>>,
 }
 
@@ -267,9 +278,10 @@ impl Progress {
 
     fn keep_inside(&mut self) {
         if self.helping
-            && let Some(at) = self.steps.iter().rposition(|step| step.kind == StepKind::Helper)
+            && let Some(at) = self.steps.iter().rposition(|step| step.kind == StepKind::Helper && !step.inner)
         {
-            self.steps[at + 1..].iter_mut().for_each(|step| step.inner = true);
+            let inside = self.steps[at + 1..].iter_mut().filter(|step| step.kind != StepKind::Said);
+            inside.for_each(|step| step.inner = true);
         }
     }
 }
@@ -306,6 +318,7 @@ pub struct Request {
     pub steps: Vec<AgentStep>,
     pub spoken: Option<Spoken>,
     pub added: bool,
+    pub lent: bool,
     pub skill: Option<String>,
 }
 
@@ -391,7 +404,8 @@ pub type Wake = Arc<dyn Fn() + Send + Sync>;
 #[derive(Clone)]
 pub struct Turn {
     progress: Arc<Mutex<Progress>>,
-    cancel: Arc<AtomicBool>,
+    stop: Stop,
+    ears: Arc<Mutex<Ears>>,
     answer: Arc<Reply>,
     trusted: Arc<AtomicBool>,
 }
@@ -410,17 +424,23 @@ struct Reply {
 }
 
 impl Turn {
-    pub fn start(request: Request, state: SharedState, wake: Wake) -> Self {
-        let turn = Self {
+    pub fn still() -> Self {
+        Self {
             progress: Arc::default(),
-            cancel: Arc::default(),
+            stop: Stop::default(),
+            ears: Arc::default(),
             answer: Arc::default(),
             trusted: Arc::default(),
-        };
+        }
+    }
+
+    pub fn start(request: Request, state: SharedState, wake: Wake) -> Self {
+        let turn = Self::still();
         {
             let mut progress = turn.progress.lock();
             progress.text = request.partial.clone();
             progress.steps = request.steps.clone();
+            progress.borrowed = state.read().in_cloud().is_some_and(|(account, _)| account.mine());
         }
         let worker = Worker {
             gate: Gate::new(&state),
@@ -439,7 +459,7 @@ impl Turn {
                 let result = std::panic::catch_unwind(work).unwrap_or_else(|_| {
                     Some(Err("A step stopped working. Send the message again".into()))
                 });
-                worker.publish(|p| p.finished = Some(result));
+                worker.end(result);
                 worker.checkpoint();
             });
         if let Err(err) = spawned {
@@ -449,7 +469,7 @@ impl Turn {
     }
 
     pub fn cancel(&self) {
-        self.cancel.store(true, Ordering::Relaxed);
+        self.stop.end();
         self.answer.changed.notify_all();
     }
 
@@ -459,7 +479,7 @@ impl Turn {
     }
 
     pub fn cancelled(&self) -> bool {
-        self.cancel.load(Ordering::Relaxed)
+        self.stop.over()
     }
 
     pub fn snapshot(&self) -> Progress {
@@ -501,13 +521,13 @@ impl Worker {
     }
 
     fn cancelled(&self) -> bool {
-        self.turn.cancel.load(Ordering::Relaxed)
+        self.turn.stop.over()
     }
 
     fn run(&self, request: Request) -> Option<Result<GenerationStats, String>> {
         let _demand = llm::Demand::new();
         let Request {
-            prompt,
+            mut prompt,
             mut history,
             mut memory_context,
             mut memory_count,
@@ -526,6 +546,7 @@ impl Worker {
             partial,
             mut spoken,
             added,
+            lent,
             skill,
             ..
         } = request;
@@ -558,7 +579,8 @@ impl Worker {
         let history: Vec<ChatMsg> = history.into_iter().map(Past::told).collect();
         let offered = Arc::new(if added {
             crate::state::refresh_skills(&self.state);
-            Added::of(&self.state.read())
+            let all = Added::of(&self.state.read());
+            if lent { all.alone() } else { all }
         } else {
             Added::default()
         });
@@ -822,7 +844,7 @@ impl Worker {
         let mut served: HashSet<String> = HashSet::new();
         let mut cleared: HashSet<String> = HashSet::new();
         let mut asked = 0u64;
-        let mut work = screen::Work::toward(&prompt, self.turn.cancel.clone());
+        let mut work = screen::Work::toward(&prompt, self.turn.stop.clone());
         work.sees = engine.sees();
         screen::show::tune(self.state.read().settings.pointer);
         let practised = (device_tools && !page && !contents)
@@ -842,7 +864,7 @@ impl Worker {
         let mut recovered = false;
         let mut failures: HashMap<String, usize> = HashMap::new();
         let mut web_allowed: Option<bool> = None;
-        let links: Vec<String> = messages
+        let mut links: Vec<String> = messages
             .iter()
             .filter_map(|m| match m {
                 ChatMsg::User { text, .. } => Some(reader::urls_in(text)),
@@ -859,6 +881,10 @@ impl Worker {
         let mut worked = false;
         let mut pressed = 0usize;
         let mut must_call = false;
+        let mut steered = false;
+        if !writing && base.is_none() && partial.is_empty() {
+            self.listen();
+        }
         if let Some(url) = first.filter(|_| web_tools && !private && !self.cancelled()) {
             let call = ToolCall::Browse {
                 url: url.clone(),
@@ -892,7 +918,7 @@ impl Worker {
             self.control(steps.iter().cloned(), &mut hands, &[], &mut asked, false, &mut work, &mut cited);
             let out = hands.finish(&steps, "", &mut work);
             declined = out.summary_label == tools::SKIPPED;
-            if !out.ok && !declined {
+            if !out.ok && !declined && !self.turn.stop.paused() {
                 self.state.write().forget_task(&prompt);
             }
             (acted, worked, stepping) = (out.ok, out.ok, out.ok);
@@ -914,6 +940,28 @@ impl Worker {
         for round in 0usize.. {
             if self.cancelled() {
                 break;
+            }
+            if let Some(words) = self.hear() {
+                steered = true;
+                let note = steering(&words);
+                pace.heard(&note);
+                match messages.last_mut() {
+                    Some(ChatMsg::User { text, .. }) => {
+                        text.push_str("\n\n");
+                        text.push_str(&note);
+                    }
+                    _ => messages.push(ChatMsg::user(note)),
+                }
+                links.extend(reader::urls_in(&words));
+                prompt = format!("{prompt}\n{words}");
+                work.steer(&words);
+                seen_calls.clear();
+                turned_down.clear();
+                failures.clear();
+                (force_synthesis, hurried, reminded, blank, nudged, declined) = (false, false, false, false, false, false);
+                (worked, must_call) = (false, false);
+                (stuck, repeats, unread, pressed) = (0, 0, 0, 0);
+                web_allowed = web_allowed.filter(|sure| *sure);
             }
             let allow_tools = !schemas.is_empty() && !force_synthesis;
 
@@ -999,7 +1047,7 @@ impl Worker {
                 &messages,
                 &schemas,
                 &context,
-                &self.turn.cancel,
+                self.turn.stop.moment(),
                 &mut |chunk| {
                     chunks += 1;
                     raw.push_str(chunk);
@@ -1086,6 +1134,19 @@ impl Worker {
                 }
             }
 
+            if self.turn.stop.paused() && hands.ran.is_empty() {
+                let words = tools::without_calls(&raw);
+                let answer = reasoning::answer(&words).trim().to_string();
+                if !answer.is_empty() && !self.turn.progress.lock().steps.iter().any(AgentStep::acts) {
+                    self.publish(|p| p.text = words);
+                    break;
+                }
+                self.keep(mark, &words, round_start.elapsed(), true);
+                if !answer.is_empty() {
+                    messages.push(ChatMsg::Assistant { thought: String::new(), content: answer, tool_calls: Vec::new() });
+                }
+                continue;
+            }
             let mut cleaned = tools::strip_tool_blocks(&raw);
             if let Some(base) = base.as_ref().filter(|_| !self.cancelled()) {
                 let answer = reasoning::answer(&cleaned).to_string();
@@ -1154,38 +1215,12 @@ impl Worker {
             };
             let thought = reasoning::split(&cleaned).thought.to_string();
 
-            let keep = |whole: bool| {
-                let parts = reasoning::split(&cleaned);
-                let took = round_start.elapsed();
-                self.publish(|p| {
-                    p.steps.retain(|s| s.kind != StepKind::Generate);
-                    let mut told = Vec::new();
-                    if !parts.thought.is_empty() {
-                        told.push(AgentStep::told(
-                            StepKind::Thought,
-                            format!("Thought for {:.0}s", took.as_secs_f32().max(1.0)),
-                            parts.thought,
-                            None,
-                        ));
-                    }
-                    if whole && !parts.answer.trim().is_empty() {
-                        told.push(AgentStep::told(
-                            StepKind::Note,
-                            "Orryn".into(),
-                            parts.answer,
-                            None,
-                        ));
-                    }
-                    let at = mark.min(p.steps.len());
-                    p.steps.splice(at..at, told);
-                    p.text.clear();
-                });
-            };
+            let keep = |whole: bool| self.keep(mark, &cleaned, round_start.elapsed(), whole);
             if calls.is_empty() {
                 let answer = reasoning::answer(&cleaned);
                 let garbled =
                     unread < REPEATS && tools::contains_tool_start(reasoning::answer(&raw));
-                let waiting = (stepping && !declined && !reminded)
+                let waiting = (stepping && !declined && !reminded && !steered)
                     .then(|| screen::unsent(&work))
                     .flatten();
                 let mut about_reply = true;
@@ -1293,6 +1328,15 @@ impl Worker {
                 if self.cancelled() {
                     break;
                 }
+                if self.turn.stop.paused() && hands.ran.is_empty() {
+                    results.push(ChatMsg::Tool {
+                        call_id: record.id.clone(),
+                        name: record.name.clone(),
+                        content: NEW_WORDS.into(),
+                    });
+                    records.push(record);
+                    continue;
+                }
                 let call = match call {
                     Ok(call) => call,
                     Err(problem) => {
@@ -1330,7 +1374,7 @@ impl Worker {
                 let on_web = matches!(call, ToolCall::Browse { .. })
                     || screen::on_web()
                         && call.on_screen()
-                        && !matches!(call, ToolCall::UseApp { .. });
+                        && !matches!(call, ToolCall::UseApp { .. } | ToolCall::Screenshot { .. });
                 let known = match &call {
                     ToolCall::ReadPage { url } => links.contains(url) || cited.contains(url),
                     _ => true,
@@ -1363,15 +1407,15 @@ impl Worker {
                 } else if let Some(kind) = holds(&call, on_web)
                     && !self.may_send(kind, call.step_label().trim_end_matches('…'))
                 {
-                    Some(NOT_SENT)
+                    Some(self.no(NOT_SENT))
                 } else {
                     let mut read = Read { contents, web: web_read, private, secret, allowed: web_allowed };
                     let sure = self.agreed(&call, on_web, shown && opens_map, &mut read, &mut asked);
                     web_allowed = read.allowed;
-                    if !sure && !on_web && !call.looks_up() {
+                    if !sure && !on_web && !call.looks_up() && !self.turn.stop.paused() {
                         turned_down.insert(key.clone());
                     }
-                    (!sure).then_some(DECLINED)
+                    (!sure).then(|| self.no(DECLINED))
                 };
                 if let Some(reason) = refused {
                     results.push(ChatMsg::Tool {
@@ -1416,7 +1460,7 @@ impl Worker {
                     ToolCall::RunCommand { .. } | ToolCall::WriteFile { .. } | ToolCall::Service(_)
                 );
                 let out = if call.on_screen() {
-                    moved = true;
+                    moved |= !call.only_shoots();
                     let free = match call.link() {
                         Some(url) => {
                             browse::searched(url).is_some()
@@ -1496,6 +1540,9 @@ impl Worker {
                     outside |= contents;
                     elsewhere |= web_read || private;
                     out
+                } else if let ToolCall::AskComputer { id, job, .. } = &call {
+                    work.trail.fumble();
+                    self.hand_over(id, job, &mut asked)
                 } else {
                     work.trail.fumble();
                     self.run_tool_step(&call, None, false)
@@ -1521,6 +1568,7 @@ impl Worker {
                         || matches!(
                             call,
                             ToolCall::OpenApp { .. }
+                                | ToolCall::AskComputer { .. }
                                 | ToolCall::OpenFile { .. }
                                 | ToolCall::ChangeSetting { .. }
                         ));
@@ -1534,7 +1582,7 @@ impl Worker {
                     private |= call.private() || web_read;
                     secret |= call.private();
                 }
-                let payload = if call.on_screen() && !on_web && !out.llm_context.is_empty() {
+                let payload = if call.on_screen() && !call.only_shoots() && !on_web && !out.llm_context.is_empty() {
                     with_steps_guide(out.llm_context, &[&messages[..], &results].concat(), work.sees)
                 } else if on_web && out.ok {
                     with_guide(out.llm_context, &[&messages[..], &results].concat())
@@ -1552,8 +1600,9 @@ impl Worker {
                 records.push(record);
             }
             let picture = work.take_picture().filter(|_| {
-                work.sees = self.may_send(Kind::Photos, "A picture of the screen");
-                work.sees
+                let sure = self.may_send(Kind::Photos, "A picture of the screen");
+                work.sees = sure || self.turn.stop.paused();
+                sure
             });
             pace.went(&records, &results, picture.as_deref(), went_well);
             messages.push(ChatMsg::Assistant {
@@ -1578,7 +1627,7 @@ impl Worker {
         }
 
         if failure.is_none()
-            && !declined
+            && !(declined || steered)
             && !self.cancelled()
             && let Some(task) = work.trail.learned(&prompt)
         {
@@ -1658,6 +1707,24 @@ impl Worker {
         })
     }
 
+    fn keep(&self, mark: usize, words: &str, took: Duration, whole: bool) {
+        let parts = reasoning::split(words);
+        self.publish(|p| {
+            p.steps.retain(|s| s.kind != StepKind::Generate);
+            let mut told = Vec::new();
+            if !parts.thought.is_empty() {
+                let label = format!("Thought for {:.0}s", took.as_secs_f32().max(1.0));
+                told.push(AgentStep::told(StepKind::Thought, label, parts.thought, None));
+            }
+            if whole && !parts.answer.trim().is_empty() {
+                told.push(AgentStep::told(StepKind::Note, "Orryn".into(), parts.answer, None));
+            }
+            let at = mark.min(p.steps.len());
+            p.steps.splice(at..at, told);
+            p.text.clear();
+        });
+    }
+
     fn room(&self) -> usize {
         let most = if self.cloud().is_some() { CLOUD_RESULTS } else { KEPT_RESULTS };
         llm::context().map_or(most, |(_, size)| size as usize * 3 / 2).min(most)
@@ -1680,12 +1747,12 @@ impl Worker {
         asked.push(ChatMsg::user(check));
         let mut verdict = String::new();
         llm::build_shaped_engine(&self.state, None, llm::Shape::Verdict)
-            .generate_stream(&asked, schemas, context, &self.turn.cancel, &mut |piece| {
+            .generate_stream(&asked, schemas, context, self.turn.stop.moment(), &mut |piece| {
                 verdict.push_str(piece);
                 true
             })
             .ok()?;
-        (!self.cancelled()).then(|| reasoning::answer(&verdict).trim() == "yes")
+        (!self.turn.stop.now()).then(|| reasoning::answer(&verdict).trim() == "yes")
     }
 
     fn source(&self, url: &str, title: &str, snippet: &str) {
@@ -1802,6 +1869,7 @@ impl Worker {
     fn permit(&self, call: &ToolCall, title: &'static str, note: &str, asked: &mut u64) -> bool {
         let about = match call {
             ToolCall::Browse { url, .. } => url.clone(),
+            ToolCall::AskComputer { name, job, .. } => format!("Give this to {name}: {job}"),
             _ => call.step_label().trim_end_matches('…').to_string(),
         };
         self.show_step("Waiting for your OK".into(), about.clone());
@@ -1821,38 +1889,47 @@ impl Worker {
                     .retain(|s| !(s.kind == StepKind::Tool && s.status == StepStatus::Running));
             });
         } else {
-            self.close_step(call, &mut tools::skipped(), Instant::now());
+            self.close_step(call, &mut self.skipped(), Instant::now());
         }
         yes
     }
 
     fn allowed(&self, approval: Approval) -> bool {
         let id = approval.id;
-        let turn = self.turn.clone();
-        screen::show::ask(&self.turn.cancel, &approval, move |yes| turn.answer(id, if yes { Answer::Yes } else { Answer::No }));
-        self.publish(|p| p.ask = Some(approval));
-        let reply = &self.turn.answer;
-        let mut given = reply.given.lock();
+        self.raise(approval);
         let answer = loop {
-            if self.cancelled() {
+            if self.turn.stop.now() {
                 break Answer::No;
             }
-            match given.take() {
-                Some((at, answer)) if at == id => break answer,
-                _ => {
-                    reply
-                        .changed
-                        .wait_for(&mut given, Duration::from_millis(500));
-                }
+            if let Some(answer) = self.given(id, Duration::from_millis(500)) {
+                break answer;
             }
         };
-        drop(given);
-        screen::show::answered(id);
-        self.publish(|p| p.ask = None);
+        self.lower(id);
         if answer == Answer::All {
             self.turn.trusted.store(true, Ordering::Relaxed);
         }
         answer != Answer::No
+    }
+
+    fn raise(&self, approval: Approval) {
+        let (id, turn) = (approval.id, self.turn.clone());
+        screen::show::ask(&self.turn.stop, &approval, move |yes| turn.answer(id, if yes { Answer::Yes } else { Answer::No }));
+        self.publish(|p| p.ask = Some(approval));
+    }
+
+    fn given(&self, id: u64, wait: Duration) -> Option<Answer> {
+        let reply = &self.turn.answer;
+        let mut given = reply.given.lock();
+        if given.is_none() {
+            reply.changed.wait_for(&mut given, wait);
+        }
+        given.take().filter(|(at, _)| *at == id).map(|(_, answer)| answer)
+    }
+
+    fn lower(&self, id: u64) {
+        screen::show::answered(id);
+        self.publish(|p| p.ask = None);
     }
 
     fn open_skill(&self, name: &str, prompt: &str, material: &mut String) -> Option<(bool, String)> {
@@ -1895,7 +1972,7 @@ impl Worker {
             Check::Refuse(out) => Some(out),
             Check::Ask(approval) => {
                 show("Waiting for your OK".into());
-                (!self.allowed(Approval { id, ..approval })).then(tools::skipped)
+                (!self.allowed(Approval { id, ..approval })).then(|| self.skipped())
             }
         };
         let start = Instant::now();
@@ -1904,8 +1981,8 @@ impl Worker {
             None => {
                 show(call.step_label());
                 match call {
-                    ToolCall::Service(one) => tools::added::run(one, &self.state, &self.turn.cancel),
-                    _ => tools::run_action(call, &self.turn.cancel),
+                    ToolCall::Service(one) => tools::added::run(one, &self.state, self.turn.stop.whole()),
+                    _ => tools::run_action(call, self.turn.stop.whole()),
                 }
             }
         };
@@ -1985,7 +2062,7 @@ impl Worker {
         }
         let asked = Instant::now();
         let mut granted = tools::request_permission(perm);
-        while !granted && !PHONE && !self.cancelled() && asked.elapsed() < CONTROL_WAIT {
+        while !granted && !PHONE && !self.turn.stop.now() && asked.elapsed() < CONTROL_WAIT {
             std::thread::sleep(Duration::from_secs(1));
             granted = tools::check_permission(perm);
         }
@@ -2047,7 +2124,7 @@ impl Worker {
         cited: &mut Vec<String>,
     ) -> ToolOutput {
         let Some(url) = call.link().map(str::to_string) else {
-            return tools::skipped();
+            return self.skipped();
         };
         self.show_step("Waiting for your OK".into(), url.clone());
         *asked += 1;
@@ -2065,7 +2142,7 @@ impl Worker {
         if allowed {
             return self.explore(call, prompt, asked, true, work, cited);
         }
-        let mut out = tools::skipped();
+        let mut out = self.skipped();
         self.close_step(call, &mut out, Instant::now());
         out
     }
@@ -2085,7 +2162,7 @@ impl Worker {
             return;
         }
         for step in steps {
-            if self.cancelled() {
+            if self.turn.stop.now() {
                 hands.over = true;
                 break;
             }
@@ -2137,9 +2214,10 @@ impl Worker {
         self.show_step(call.step_label(), app.clone());
         *asked += 1;
         let web = matches!(call, ToolCall::Browse { .. })
-            || screen::on_web() && !matches!(call, ToolCall::UseApp { .. });
-        let mut out = if !web && !self.controls(*asked) {
-            tools::permission_needed_output(DevicePerm::Control, DevicePerm::Control.subtitle())
+            || screen::on_web() && !matches!(call, ToolCall::UseApp { .. } | ToolCall::Screenshot { .. });
+        let free = web || call.only_shoots() && !screen::PHONE;
+        let mut out = if !free && !self.controls(*asked) {
+            if self.turn.stop.paused() { self.skipped() } else { tools::permission_needed_output(DevicePerm::Control, DevicePerm::Control.subtitle()) }
         } else {
             let access = self.access();
             let resumed = (web && !matches!(call, ToolCall::Browse { .. }))
@@ -2155,7 +2233,7 @@ impl Worker {
                     screen::approach(call, work);
                     (!self.allowed(Approval { id, ..approval })).then(|| {
                         screen::show::rest();
-                        tools::skipped()
+                        self.skipped()
                     })
                 }
             };
@@ -2394,7 +2472,8 @@ impl Hands {
         let mut notes = Vec::new();
         if !left.is_empty() {
             let left: Vec<String> = left.iter().map(Step::to_string).collect();
-            notes.push(format!("Not done yet, because the step before them did not work: {}.", left.join("; ")));
+            let why = if out.ok { "the user said something new" } else { "the step before them did not work" };
+            notes.push(format!("Not done yet, because {why}: {}.", left.join("; ")));
         }
         if !problem.is_empty() && out.ok {
             notes.push(problem.to_string());

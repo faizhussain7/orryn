@@ -1,8 +1,10 @@
 package com.mfhapps.orryn;
 
 import android.accessibilityservice.AccessibilityService;
+import android.animation.ValueAnimator;
 import android.content.Intent;
 import android.content.res.ColorStateList;
+import android.content.res.Configuration;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Insets;
@@ -18,18 +20,27 @@ import android.graphics.drawable.RippleDrawable;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.text.Editable;
+import android.text.InputType;
 import android.text.StaticLayout;
 import android.text.TextPaint;
 import android.text.TextUtils;
+import android.text.TextWatcher;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewConfiguration;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
 import android.view.WindowManager;
 import android.view.WindowMetrics;
+import android.view.accessibility.AccessibilityWindowInfo;
 import android.view.animation.PathInterpolator;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputMethodManager;
+import android.widget.EditText;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -60,7 +71,10 @@ final class OrrynOverlay {
             | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
     private static final int WHOLE = WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
             | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS;
+    private static final long GLIDE_MS = 320;
+    private static final long KEYS_MS = 250;
     private static final PathInterpolator IN = new PathInterpolator(0.16f, 1f, 0.3f, 1f);
+    private static final PathInterpolator ALONG = new PathInterpolator(0.3f, 0f, 0.1f, 1f);
     private static final Typeface MEDIUM = Typeface.create("sans-serif-medium", Typeface.NORMAL);
 
     private final AccessibilityService service;
@@ -72,6 +86,7 @@ final class OrrynOverlay {
     private volatile Bar bar;
     private Sky sky;
     private View card;
+    private ValueAnimator glide;
     private long asked;
     private volatile long touched;
     private volatile long began;
@@ -81,7 +96,15 @@ final class OrrynOverlay {
 
     static native float[] nativePicture(float homeX, float homeY);
 
+    static native float[] nativePlace(float[] free, float width, float height);
+
+    static native void nativeMoved(float[] free, float width, float height, float x, float y);
+
+    static native void nativeAsked(float x, float y, float width, float height);
+
     static native void nativeDo(String what);
+
+    static native void nativeTell(String words);
 
     static native void nativeAnswer(long id, boolean yes);
 
@@ -119,6 +142,11 @@ final class OrrynOverlay {
     boolean busy() {
         long at = touched;
         return at > 0 && SystemClock.uptimeMillis() - at < REST_MS;
+    }
+
+    boolean writing() {
+        Bar now = bar;
+        return now != null && now.writing;
     }
 
     void playing(boolean on) {
@@ -188,6 +216,7 @@ final class OrrynOverlay {
             bar.show(shown);
             sky.show(shown.optJSONObject("note"));
             ask(shown.optJSONObject("card"));
+            settle(false);
         } catch (JSONException | WindowManager.BadTokenException refused) {
             leave();
         }
@@ -212,21 +241,121 @@ final class OrrynOverlay {
     private void arrive() {
         touched = 0;
         Bar made = new Bar();
-        WindowManager.LayoutParams top = window(wide(), WindowManager.LayoutParams.WRAP_CONTENT,
+        WindowManager.LayoutParams top = whole(wide(), WindowManager.LayoutParams.WRAP_CONTENT,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                        | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
                         | WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH);
-        top.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
-        top.y = dp(8);
+        top.gravity = Gravity.TOP | Gravity.LEFT;
+        int[] place = place(made);
+        top.x = place[0];
+        top.y = place[1];
         windows.addView(made, top);
         bar = made;
         Sky above = new Sky();
         windows.addView(above, whole(WindowManager.LayoutParams.MATCH_PARENT,
                 WindowManager.LayoutParams.MATCH_PARENT, THROUGH));
         sky = above;
-        rise(made, -16);
+        rise(made, top.y > windows.getMaximumWindowMetrics().getBounds().height() / 2 ? 16 : -16);
+    }
+
+    private float[] free() {
+        WindowMetrics room = windows.getMaximumWindowMetrics();
+        Insets edge = room.getWindowInsets().getInsetsIgnoringVisibility(
+                WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+        Rect whole = room.getBounds();
+        int side = dp(EDGE);
+        int gap = dp(8);
+        int low = Math.min(whole.height() - edge.bottom, keyboard(whole.height()));
+        return new float[] {
+            (edge.left + side) / density,
+            (edge.top + gap) / density,
+            (whole.width() - edge.left - edge.right - side * 2) / density,
+            (low - edge.top - gap * 2) / density
+        };
+    }
+
+    private int keyboard(int none) {
+        if (!writing()) {
+            return none;
+        }
+        for (AccessibilityWindowInfo window : service.getWindows()) {
+            if (window.getType() == AccessibilityWindowInfo.TYPE_INPUT_METHOD) {
+                Rect place = new Rect();
+                window.getBoundsInScreen(place);
+                return place.height() < none * 2 / 3 ? place.top : none;
+            }
+        }
+        return none;
+    }
+
+    private void measure(View view) {
+        view.measure(View.MeasureSpec.makeMeasureSpec(wide(), View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
+    }
+
+    private int[] place(Bar strip) {
+        measure(strip);
+        float[] at = nativePlace(free(), strip.getMeasuredWidth() / density, strip.getMeasuredHeight() / density);
+        return new int[] {dp(at[0]), dp(at[1])};
+    }
+
+    private void settle(boolean jump) {
+        Bar strip = bar;
+        if (strip == null || strip.held || !strip.isAttachedToWindow()) {
+            return;
+        }
+        int[] to = place(strip);
+        if (glide != null && !jump && to[0] == strip.toX && to[1] == strip.toY) {
+            return;
+        }
+        halt();
+        WindowManager.LayoutParams now = (WindowManager.LayoutParams) strip.getLayoutParams();
+        int fromX = now.x;
+        int fromY = now.y;
+        if (fromX == to[0] && fromY == to[1]) {
+            return;
+        }
+        if (jump || !ValueAnimator.areAnimatorsEnabled()) {
+            move(strip, to[0], to[1]);
+            return;
+        }
+        strip.toX = to[0];
+        strip.toY = to[1];
+        ValueAnimator along = ValueAnimator.ofFloat(0, 1).setDuration(GLIDE_MS);
+        along.setInterpolator(ALONG);
+        along.addUpdateListener(step -> {
+            float part = step.getAnimatedFraction();
+            move(strip, Math.round(fromX + (to[0] - fromX) * part), Math.round(fromY + (to[1] - fromY) * part));
+        });
+        glide = along;
+        along.start();
+    }
+
+    private void halt() {
+        if (glide != null) {
+            glide.cancel();
+            glide = null;
+        }
+    }
+
+    private void move(Bar strip, int x, int y) {
+        if (!strip.isAttachedToWindow()) {
+            return;
+        }
+        WindowManager.LayoutParams place = (WindowManager.LayoutParams) strip.getLayoutParams();
+        place.x = x;
+        place.y = y;
+        windows.updateViewLayout(strip, place);
+        if (sky != null) {
+            sky.invalidate();
+        }
     }
 
     private void leave() {
+        halt();
+        if (bar != null) {
+            bar.write(false);
+        }
         for (View view : new View[] {bar, sky, card}) {
             fade(view);
         }
@@ -291,14 +420,15 @@ final class OrrynOverlay {
         place.y = height(sheet, question.optJSONArray("beside"));
         windows.addView(sheet, place);
         card = sheet;
+        float left = (windows.getMaximumWindowMetrics().getBounds().width() - wide()) / 2f;
+        nativeAsked(left / density, place.y / density, wide() / density, sheet.getMeasuredHeight() / density);
         rise(sheet, 24);
     }
 
     private int height(View sheet, JSONArray beside) throws JSONException {
         WindowMetrics room = windows.getMaximumWindowMetrics();
         Insets bars = room.getWindowInsets().getInsetsIgnoringVisibility(WindowInsets.Type.systemBars());
-        sheet.measure(View.MeasureSpec.makeMeasureSpec(wide(), View.MeasureSpec.EXACTLY),
-                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
+        measure(sheet);
         Rect whole = room.getBounds();
         int high = sheet.getMeasuredHeight();
         int low = whole.height() - bars.bottom - dp(16) - high;
@@ -306,7 +436,7 @@ final class OrrynOverlay {
             return low;
         }
         int above = dp((float) beside.getDouble(1)) - dp(20) - high;
-        return above > bars.top + dp(72) ? above : low;
+        return above > bars.top + dp(16) ? above : low;
     }
 
     private TextView answer(String title, int ground, int ink, long id, boolean yes) {
@@ -358,9 +488,19 @@ final class OrrynOverlay {
         TextView made = words(title, 15, ink, true, 1);
         made.setGravity(Gravity.CENTER);
         made.setPadding(dp(14), 0, dp(14), 0);
-        made.setBackground(new RippleDrawable(
-                ColorStateList.valueOf(0x33FFFFFF), shape(ground, radius, 0), null));
+        made.setBackground(pill(ground, radius));
         return made;
+    }
+
+    private ImageView round(Runnable act) {
+        ImageView made = new ImageView(service);
+        made.setScaleType(ImageView.ScaleType.CENTER);
+        made.setOnClickListener(pressed -> act.run());
+        return made;
+    }
+
+    private RippleDrawable pill(int ground, float radius) {
+        return new RippleDrawable(ColorStateList.valueOf(0x33FFFFFF), shape(ground, radius, 0), null);
     }
 
     private final class Bar extends LinearLayout {
@@ -370,17 +510,37 @@ final class OrrynOverlay {
         private final TextView on = small("Carry on", KEY, PAPER, () -> nativeDo("on"));
         private final TextView undo = small("Undo", KEY, PAPER, () -> nativeDo("undo"));
         private final TextView open = small("Open", AMBER, INK, OrrynOverlay.this::open);
-        private final ImageView end = new ImageView(service);
+        private final ImageView talk = round(this::talk);
+        private final ImageView end = round(this::end);
         private final LinearLayout both = new LinearLayout(service);
+        private final LinearLayout row = new LinearLayout(service);
+        private final EditText input = new EditText(service);
+        private final ImageView lead = round(this::lead);
+        private final InputMethodManager keys = service.getSystemService(InputMethodManager.class);
+        private final Runnable watch = this::watch;
+        private final int slop = ViewConfiguration.get(service).getScaledTouchSlop();
+        private volatile boolean writing;
         private boolean done;
+        private boolean talking;
+        private boolean listening;
+        private boolean mic;
+        private boolean held;
+        private float downX;
+        private float downY;
+        private int fromX;
+        private int fromY;
+        private int toX;
+        private int toY;
 
         Bar() {
             super(service);
-            setGravity(Gravity.CENTER_VERTICAL);
-            setMinimumHeight(dp(48));
-            setPadding(dp(16), 0, 0, 0);
+            setOrientation(VERTICAL);
             setBackground(shape(NIGHT, 24, LINE));
-            addView(mark, new LayoutParams(dp(24), dp(24)));
+            LinearLayout line = new LinearLayout(service);
+            line.setGravity(Gravity.CENTER_VERTICAL);
+            line.setMinimumHeight(dp(48));
+            line.setPadding(dp(16), 0, 0, 0);
+            line.addView(mark, new LayoutParams(dp(24), dp(24)));
             both.setOrientation(VERTICAL);
             both.setPadding(0, dp(8), 0, dp(8));
             both.addView(title);
@@ -390,21 +550,249 @@ final class OrrynOverlay {
             LayoutParams middle = new LayoutParams(0, LayoutParams.WRAP_CONTENT, 1);
             middle.setMarginStart(dp(12));
             middle.setMarginEnd(dp(8));
-            addView(both, middle);
-            addView(on, new LayoutParams(LayoutParams.WRAP_CONTENT, dp(48)));
-            addView(undo, new LayoutParams(LayoutParams.WRAP_CONTENT, dp(48)));
-            addView(open, new LayoutParams(LayoutParams.WRAP_CONTENT, dp(48)));
-            end.setScaleType(ImageView.ScaleType.CENTER);
-            end.setBackground(new InsetDrawable(new RippleDrawable(
-                    ColorStateList.valueOf(0x33FFFFFF), shape(RAISED, 16, 0), null), dp(8)));
-            end.setOnClickListener(pressed -> nativeDo(done ? "close" : "stop"));
-            addView(end, new LayoutParams(dp(48), dp(48)));
+            line.addView(both, middle);
+            for (View one : new View[] {on, undo, open}) {
+                line.addView(one, new LayoutParams(LayoutParams.WRAP_CONTENT, dp(48)));
+            }
+            for (ImageView one : new ImageView[] {talk, end}) {
+                one.setBackground(new InsetDrawable(pill(RAISED, 16), dp(8)));
+                line.addView(one, new LayoutParams(dp(48), dp(48)));
+            }
+            talk.setImageTintList(ColorStateList.valueOf(QUIET));
+            addView(line);
+            addView(speak());
             setOnTouchListener((view, event) -> {
-                if (event.getAction() == MotionEvent.ACTION_OUTSIDE) {
+                if (event.getAction() == MotionEvent.ACTION_OUTSIDE && !writing) {
                     touchedAt(event.getDownTime());
                 }
                 return false;
             });
+        }
+
+        private View speak() {
+            input.setBackground(shape(RAISED, 24, LINE));
+            input.setTextColor(PAPER);
+            input.setHintTextColor(QUIET);
+            input.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+            input.setPadding(dp(16), dp(12), dp(16), dp(12));
+            input.setMinHeight(dp(48));
+            input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
+            input.setHorizontallyScrolling(false);
+            input.setMaxLines(3);
+            input.setImeOptions(EditorInfo.IME_ACTION_SEND | EditorInfo.IME_FLAG_NO_EXTRACT_UI
+                    | EditorInfo.IME_FLAG_NO_FULLSCREEN);
+            input.setOnEditorActionListener((view, action, event) -> {
+                send();
+                return true;
+            });
+            input.setOnTouchListener((view, event) -> {
+                if (event.getActionMasked() == MotionEvent.ACTION_UP) {
+                    write(true);
+                }
+                return false;
+            });
+            input.addTextChangedListener(new TextWatcher() {
+                @Override
+                public void beforeTextChanged(CharSequence before, int at, int count, int after) {}
+
+                @Override
+                public void onTextChanged(CharSequence now, int at, int before, int count) {}
+
+                @Override
+                public void afterTextChanged(Editable now) {
+                    if (writing) {
+                        nativeDo("waits");
+                    }
+                    face();
+                }
+            });
+            row.setGravity(Gravity.BOTTOM);
+            row.setPadding(dp(8), 0, dp(8), dp(8));
+            row.addView(input, new LayoutParams(0, LayoutParams.WRAP_CONTENT, 1));
+            LayoutParams last = new LayoutParams(dp(48), dp(48));
+            last.setMarginStart(dp(8));
+            row.addView(lead, last);
+            row.setVisibility(GONE);
+            return row;
+        }
+
+        private void talk() {
+            nativeDo(talking ? "quiet" : "talk");
+        }
+
+        private void end() {
+            nativeDo(done ? "close" : "stop");
+        }
+
+        private void lead() {
+            if (input.length() > 0) {
+                send();
+            } else {
+                write(false);
+                nativeDo(listening ? "hush" : "listen");
+            }
+        }
+
+        private void send() {
+            String said = input.getText().toString().trim();
+            if (!said.isEmpty()) {
+                write(false);
+                nativeTell(said);
+            }
+        }
+
+        private void write(boolean on) {
+            if (writing == on || !isAttachedToWindow()) {
+                return;
+            }
+            writing = on;
+            WindowManager.LayoutParams place = (WindowManager.LayoutParams) getLayoutParams();
+            int flag = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE;
+            if (on) {
+                nativeDo("hush");
+                input.requestFocus();
+                main.postDelayed(watch, KEYS_MS);
+            } else {
+                keys.hideSoftInputFromWindow(getWindowToken(), 0);
+                input.clearFocus();
+                input.setText("");
+            }
+            place.flags = on ? place.flags & ~flag : place.flags | flag;
+            windows.updateViewLayout(this, place);
+        }
+
+        private void watch() {
+            settle(false);
+            if (writing) {
+                main.postDelayed(watch, KEYS_MS);
+            }
+        }
+
+        @Override
+        public void onWindowFocusChanged(boolean has) {
+            super.onWindowFocusChanged(has);
+            if (has && writing) {
+                input.post(() -> keys.showSoftInput(input, 0));
+            }
+        }
+
+        @Override
+        public boolean dispatchKeyEvent(KeyEvent event) {
+            if (event.getKeyCode() != KeyEvent.KEYCODE_BACK) {
+                return super.dispatchKeyEvent(event);
+            }
+            if (event.getAction() == KeyEvent.ACTION_UP) {
+                nativeDo("quiet");
+            }
+            return true;
+        }
+
+        private void face() {
+            boolean said = input.getText().toString().trim().length() > 0;
+            boolean lit = said || listening;
+            lead.setVisibility(said || mic ? VISIBLE : GONE);
+            lead.setImageResource(said ? R.drawable.ic_panel_send : R.drawable.ic_panel_mic);
+            lead.setImageTintList(ColorStateList.valueOf(lit ? INK : QUIET));
+            lead.setBackground(pill(lit ? AMBER : RAISED, 24));
+            lead.setContentDescription(said ? "Send" : listening ? "Stop listening" : "Talk instead");
+        }
+
+        private void hear(JSONObject hearing) throws JSONException {
+            boolean was = talking;
+            talking = hearing != null && hearing.getBoolean("open");
+            listening = talking && hearing.getBoolean("mic");
+            row.setVisibility(talking ? VISIBLE : GONE);
+            talk.setVisibility(done ? GONE : VISIBLE);
+            talk.setImageResource(talking ? R.drawable.ic_panel_small_close
+                    : mic ? R.drawable.ic_panel_mic : R.drawable.ic_panel_keyboard);
+            talk.setContentDescription(talking ? "Close without saying anything"
+                    : mic ? "Say or type what to change" : "Type what to change");
+            if (!talking) {
+                write(false);
+                return;
+            }
+            String said = hearing.getString("words");
+            String hint = !listening ? "Type what to change"
+                    : said.isEmpty() ? "Say or type what to change" : said;
+            if (!hint.contentEquals(input.getHint() == null ? "" : input.getHint())) {
+                input.setHint(hint);
+                input.requestLayout();
+            }
+            face();
+            if (!was) {
+                row.setAlpha(0);
+                row.animate().alpha(1).setDuration(180).setInterpolator(IN);
+                if (!mic) {
+                    write(true);
+                }
+            }
+        }
+
+        @Override
+        public boolean onInterceptTouchEvent(MotionEvent event) {
+            return pull(event);
+        }
+
+        @Override
+        public boolean onTouchEvent(MotionEvent event) {
+            pull(event);
+            return true;
+        }
+
+        @Override
+        protected void onConfigurationChanged(Configuration now) {
+            super.onConfigurationChanged(now);
+            main.post(() -> {
+                if (isAttachedToWindow()) {
+                    ((WindowManager.LayoutParams) getLayoutParams()).width = wide();
+                    settle(true);
+                }
+            });
+        }
+
+        private boolean pull(MotionEvent event) {
+            switch (event.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    WindowManager.LayoutParams place = (WindowManager.LayoutParams) getLayoutParams();
+                    downX = event.getRawX();
+                    downY = event.getRawY();
+                    fromX = place.x;
+                    fromY = place.y;
+                    held = false;
+                    return false;
+                case MotionEvent.ACTION_MOVE:
+                    float byX = event.getRawX() - downX;
+                    float byY = event.getRawY() - downY;
+                    if (!held && Math.hypot(byX, byY) > slop) {
+                        held = true;
+                        halt();
+                    }
+                    if (held) {
+                        float[] free = free();
+                        float right = (free[0] + free[2]) * density - getWidth();
+                        float low = (free[1] + free[3]) * density - getHeight();
+                        move(this, dp(within(fromX + byX, free[0] * density, right) / density),
+                                dp(within(fromY + byY, free[1] * density, low) / density));
+                    }
+                    return held;
+                case MotionEvent.ACTION_UP:
+                case MotionEvent.ACTION_CANCEL:
+                    boolean was = held;
+                    held = false;
+                    if (was) {
+                        WindowManager.LayoutParams at = (WindowManager.LayoutParams) getLayoutParams();
+                        nativeMoved(free(), getWidth() / density, getHeight() / density,
+                                at.x / density, at.y / density);
+                        settle(false);
+                    }
+                    return was;
+                default:
+                    return held;
+            }
+        }
+
+        private float within(float at, float least, float most) {
+            return Math.max(least, Math.min(most, at));
         }
 
         private TextView small(String name, int ground, int ink, Runnable act) {
@@ -432,6 +820,8 @@ final class OrrynOverlay {
             end.setImageTintList(ColorStateList.valueOf(done ? QUIET : AMBER));
             end.setContentDescription(done ? "Close" : "Stop");
             mark.away(shown.getBoolean("away"));
+            mic = shown.getBoolean("mic");
+            hear(shown.optJSONObject("hearing"));
         }
     }
 

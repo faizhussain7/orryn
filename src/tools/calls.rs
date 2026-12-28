@@ -15,7 +15,7 @@ const ON_SCREEN: &[&str] = &[
     "press", "press_key", "key", "scroll", "scroll_down", "scroll_up", "swipe", "drag", "zoom", "look", "back",
     "go_back", "home", "go_home", "wait", "point",
 ];
-const LONGEST_JOB: usize = 3_000;
+pub(super) const LONGEST_JOB: usize = 3_000;
 const OPEN: &str = "<tool_call>";
 const CLOSE: &str = "</tool_call>";
 const MARKS: &[(&str, &str)] = &[
@@ -708,6 +708,10 @@ fn parse_tool_value(val: &Value, seq: usize) -> Option<Read> {
                     ToolCall::UseApp { app, task, link }
                 }
             })
+        }
+        "screenshot" | "take_screenshot" | "capture_screen" => {
+            let to = ["send_to", "share_to", "to"].iter().map(|key| arg_str(key)).find(|to| !to.is_empty());
+            Some(ToolCall::Screenshot { to: to.unwrap_or_default() })
         }
         "control" => {
             let given = ["steps", "step", "actions", "action"].iter().find_map(|key| args.get(*key));

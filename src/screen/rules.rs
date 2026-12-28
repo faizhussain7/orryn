@@ -361,6 +361,17 @@ pub fn check(call: &ToolCall, access: Access, outside: bool, work: &mut Work) ->
                 Err(error) => refuse(error),
             };
         }
+        ToolCall::Screenshot { to } if to.is_empty() => return Check::Go,
+        ToolCall::Screenshot { to } => {
+            return match find(to) {
+                Ok(found) => {
+                    let check = meet(&found.id, &found.name, access, outside, work);
+                    work.toward = Some(found);
+                    check
+                }
+                Err(error) => refuse(error),
+            };
+        }
         ToolCall::Step(Step::Look | Step::Picture) if !web_now => {
             return match screens::look() {
                 Ok(screen) => meet(&screen.id, &screen.name, access, outside, work),

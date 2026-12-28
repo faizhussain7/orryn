@@ -18,6 +18,8 @@ mod palette;
 mod photos;
 mod recall;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
+mod float;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub mod panel;
 mod scenes;
 mod settings;
@@ -213,6 +215,7 @@ pub struct App {
     pub services: settings::Services,
     pub shelf: settings::Shelf,
     pub clouds: settings::Clouds,
+    pub devices: settings::Devices,
     #[cfg(target_os = "android")]
     pub standing: crate::platform::assist::Standing,
     #[cfg(target_os = "android")]
@@ -303,6 +306,7 @@ impl App {
             services: Default::default(),
             shelf: Default::default(),
             clouds: Default::default(),
+            devices: Default::default(),
             #[cfg(target_os = "android")]
             standing: Default::default(),
             #[cfg(target_os = "android")]
@@ -334,6 +338,8 @@ impl App {
             crate::browse::listen(app.wake());
             crate::mcp::listen(app.wake());
             crate::cloud::listen(app.wake());
+            crate::link::listen(app.wake());
+            let _ = crate::link::host::sync(&app.state);
         }
         app
     }
@@ -636,8 +642,24 @@ impl App {
     }
 
     pub fn send(&mut self, prompt: String, tx: &mut Tx) {
+        self.sent(prompt, tx);
+    }
+
+    fn sent(&mut self, prompt: String, tx: &mut Tx) -> bool {
+        if self.chat.pending() {
+            let wake = self.wake();
+            let sent = self.chat.send(&prompt, &self.state, wake);
+            if sent {
+                self.tap(tx);
+                tx.scroll_to_bottom("transcript");
+            } else {
+                self.say("Send this when Orryn is done, or stop it first", tx);
+            }
+            return sent;
+        }
         if let Some(why) = self.unseen() {
-            return self.say(why, tx);
+            self.say(why, tx);
+            return false;
         }
         let routine = crate::routines::called(&self.state.read().settings.routines, &prompt).map(|one| one.ask.clone());
         let prompt = routine.unwrap_or(prompt);
@@ -656,26 +678,30 @@ impl App {
             self.chat.look(name, text);
         }
         let wake = self.wake();
-        if self.chat.send(&prompt, &self.state, wake) {
+        let sent = self.chat.send(&prompt, &self.state, wake);
+        if sent {
             self.tap(tx);
             tx.scroll_to_bottom("transcript");
         }
+        sent
     }
 
     pub fn send_composer(&mut self, tx: &mut Tx) {
-        if self.chat.pending() || self.composer.text.trim().is_empty() && self.chat.photos.is_empty() {
+        if self.composer.text.trim().is_empty() && self.chat.photos.is_empty() {
             return;
         }
         if let Some(why) = self.unseen() {
             return self.say(why, tx);
         }
         let prompt = self.composer.text.clone();
+        if !self.sent(prompt, tx) {
+            return;
+        }
         self.composer.clear();
         self.extras = composer::Extras::default();
         if MOBILE {
             tx.blur();
         }
-        self.send(prompt, tx);
     }
 
     pub fn new_chat(&mut self, tx: &mut Tx) {
@@ -1058,6 +1084,7 @@ impl App {
             }
         }
         changed |= self.watch_clouds();
+        changed |= self.watch_devices(tx);
         changed |= crate::mcp::changed() | self.services.found.changed() | self.shelf.changed();
 
         self.save_frame(tx);
@@ -1250,8 +1277,9 @@ fn view(app: &App, cx: &mut Cx<App>) -> El {
     }
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     if app.frozen && app.voice.floating {
-        let card = panel::still(app, &pal, &kit);
-        return col().w_full().h_full().fill(pal.border).items_center().pt(24.0).child(card);
+        let card = panel::still(app);
+        let above = if cfg!(target_os = "macos") { 0.0 } else { 24.0 };
+        return col().w_full().h_full().fill(pal.border).items_center().pt(above).child(card);
     }
     app.zoom(cx);
     let (width, full_height) = cx.window_size();
@@ -1571,10 +1599,10 @@ fn view(app: &App, cx: &mut Cx<App>) -> El {
 fn engine_chip(app: &App, pal: &Pal) -> El {
     let (ready, cloud) = {
         let state = app.state.read();
-        (state.engine_ready, state.in_cloud().is_some())
+        (state.engine_ready, state.in_cloud().map(|(account, _)| if account.mine() { &icons::DEVICES } else { &icons::CLOUD }))
     };
-    let mark = if cloud {
-        icon(&icons::CLOUD, 14.0).color(pal.accent)
+    let mark = if let Some(cloud) = cloud {
+        icon(cloud, 14.0).color(pal.accent)
     } else {
         el().size(7.0, 7.0).radius(3.5).fill(if ready { pal.success } else { pal.muted })
     };

@@ -1,22 +1,28 @@
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, LazyLock, OnceLock};
+use std::sync::{LazyLock, OnceLock};
 use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 
 use super::pointer::{Area, Look, Picture, Pointer, Spot};
+use super::spot::Share;
+use crate::agent::Stop;
 use crate::files::{self, Saved};
+use crate::state::shared_state;
 use crate::tools::Approval;
 
 const TITLE: usize = 90;
 const SUB: usize = 140;
+const MOST: f32 = 0.3;
 const STAYS: f64 = 3.0;
 const CHOOSING: f64 = 6.0;
 const READING: f64 = 0.045;
 const AGREED: f64 = 2.5;
+const PATIENCE: f64 = 45.0;
 const YOURS: &str = if super::PHONE { "Your turn" } else { "You have the mouse" };
 const STOPPING: &str = "Stopping…";
+const LISTENING: &str = "Listening…";
+const WAITING: &str = "Go ahead, Orryn is waiting";
 
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
 pub struct Place {
@@ -74,6 +80,13 @@ pub struct Note {
     pub beside: Area,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct Hearing {
+    pub words: String,
+    pub open: bool,
+    pub mic: bool,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct Shown {
     pub mode: Mode,
@@ -85,8 +98,12 @@ pub struct Shown {
     pub room: Spot,
     pub away: bool,
     pub undo: bool,
+    pub hearing: Option<Hearing>,
+    pub mic: bool,
     #[serde(skip)]
-    pub holds: Option<Area>,
+    pub avoid: Vec<Area>,
+    #[serde(skip)]
+    pub aside: bool,
 }
 
 impl Shown {
@@ -99,17 +116,21 @@ type Reply = Box<dyn FnOnce(bool) + Send>;
 
 #[derive(Default)]
 struct Show {
-    stops: Vec<Arc<AtomicBool>>,
+    stops: Vec<Stop>,
     shown: Shown,
     doing: String,
     pointer: Pointer,
     home: Option<(i64, Spot)>,
+    near: Option<Area>,
+    asks_at: Option<Area>,
     reply: Option<Reply>,
     ends: Option<f64>,
     spoken: bool,
     agreed: Option<f64>,
+    heard: f64,
     saved: Vec<Saved>,
     small: String,
+    mic: bool,
 }
 
 static SHOW: LazyLock<Mutex<Show>> = LazyLock::new(Mutex::default);
@@ -136,7 +157,7 @@ impl Show {
         self.home.filter(|(display, _)| *display == self.shown.display).map_or(start, |(_, home)| home)
     }
 
-    fn begin(&mut self, now: f64, stop: &Arc<AtomicBool>) {
+    fn begin(&mut self, now: f64, stop: &Stop) {
         if !self.on() {
             self.pointer.look = Look::Full;
             let (display, room) = if self.pointer.away(now) { (self.shown.display, self.shown.room) } else { Default::default() };
@@ -168,7 +189,16 @@ impl Show {
             self.shown.room = place.room;
             self.pointer = self.pointer.fresh();
         }
+        self.near = Some(place.area);
         self.pointer.aim(now, self.home(), place.area)
+    }
+
+    fn avoid(&self) -> Vec<Area> {
+        let [wide, high] = self.shown.room;
+        let small = |area: &Area| area[2] * area[3] < wide * high * MOST;
+        let near = self.near.filter(|_| self.pointer.rests().is_some()).filter(small);
+        let asks = self.asks_at.filter(|_| self.shown.card.is_some());
+        [self.pointer.body(), near, asks].into_iter().flatten().collect()
     }
 
     fn yours(&mut self, on: bool) {
@@ -189,8 +219,8 @@ impl Show {
         }
     }
 
-    fn ask(&mut self, stop: &Arc<AtomicBool>, approval: &Approval, reply: Reply) {
-        if !self.stops.iter().any(|known| Arc::ptr_eq(known, stop)) {
+    fn ask(&mut self, stop: &Stop, approval: &Approval, reply: Reply) {
+        if !self.stops.iter().any(|known| known.same(stop)) {
             return;
         }
         self.yours(false);
@@ -211,6 +241,32 @@ impl Show {
         self.reply = Some(reply);
     }
 
+    fn told(&mut self, stop: &Stop, words: &str) {
+        self.shown.hearing = None;
+        if self.stops.iter().any(|known| known.same(stop)) {
+            self.say(&format!("“{}”", words.trim()));
+            self.agreed = Some(now());
+        }
+    }
+
+    fn hears(&self, now: f64) -> bool {
+        self.shown.hearing.is_some() && now - self.heard < PATIENCE
+    }
+
+    fn talk(&mut self, now: f64, open: bool) {
+        self.heard = now;
+        self.shown.hearing = (open && self.shown.mode != Mode::Rest).then(|| Hearing { open, ..Hearing::default() });
+    }
+
+    fn hear(&mut self, now: f64, words: Option<&str>) {
+        self.heard = now;
+        let open = self.shown.hearing.as_ref().is_some_and(|hearing| hearing.open);
+        self.shown.hearing = match words {
+            Some(words) if open || self.on() => Some(Hearing { words: words.trim().to_string(), open, mic: true }),
+            _ => open.then(|| Hearing { open, ..Hearing::default() }),
+        };
+    }
+
     fn agrees(&self, now: f64) -> bool {
         self.agreed.is_some_and(|at| now - at < AGREED)
     }
@@ -218,6 +274,7 @@ impl Show {
     fn answered(&mut self, now: f64, id: u64) {
         if self.shown.card.take_if(|card| card.id == id).is_some() {
             self.reply = None;
+            self.asks_at = None;
             self.agreed = Some(now);
             self.shown.title.clone_from(&self.doing);
         }
@@ -239,9 +296,9 @@ impl Show {
         }
     }
 
-    fn finish(&mut self, now: f64, stop: &Arc<AtomicBool>, end: End) {
+    fn finish(&mut self, now: f64, stop: &Stop, end: End) {
         let before = self.stops.len();
-        self.stops.retain(|known| !Arc::ptr_eq(known, stop));
+        self.stops.retain(|known| !known.same(stop));
         if self.stops.len() == before || self.on() {
             return;
         }
@@ -250,6 +307,7 @@ impl Show {
         self.shown.card = None;
         self.shown.note = None;
         self.reply = None;
+        self.asks_at = None;
         if self.spoken || end.title.is_empty() {
             self.ends = Some(now + long);
             return;
@@ -290,17 +348,32 @@ impl Show {
     }
 
     fn view(&mut self, now: f64) -> (Shown, Option<Duration>) {
-        if self.ends.take_if(|ends| *ends <= now).is_some() {
+        let hears = self.hears(now);
+        let holds = hears && self.shown.hearing.as_ref().is_some_and(|hearing| hearing.open);
+        if !hears && self.shown.hearing.as_ref().is_some_and(|hearing| !hearing.open) {
+            self.shown.hearing = None;
+        }
+        if !holds && self.ends.take_if(|ends| *ends <= now).is_some() {
             self.shown.mode = Mode::Rest;
+            self.shown.hearing = None;
         }
         self.shown.away = self.pointer.away(now);
-        self.shown.holds = self.pointer.holding();
-        let left = [self.ends.map(|ends| ends - now), self.pointer.returns(now)];
+        self.shown.avoid = self.avoid();
+        let waits = hears.then_some(self.heard + PATIENCE - now);
+        let left = [self.ends.filter(|_| !holds).map(|ends| ends - now), waits, self.pointer.returns(now)];
         let next = left.into_iter().flatten().reduce(f64::min);
         let shown = if self.shown.mode == Mode::Rest && !self.small.is_empty() && !self.spoken {
             Shown { mode: Mode::Small, title: self.small.clone(), ..Shown::default() }
         } else {
-            self.shown.clone()
+            let mut shown = Shown { mic: self.mic, ..self.shown.clone() };
+            if let Some(hearing) = shown.hearing.as_ref().filter(|_| hears && shown.working() && shown.card.is_none()) {
+                shown.title = if hearing.mic { LISTENING } else { WAITING }.into();
+                shown.sub.clear();
+                if !hearing.open {
+                    shown.sub.clone_from(&hearing.words);
+                }
+            }
+            shown
         };
         (shown, next.map(|next| Duration::from_secs_f64(next.max(0.001))))
     }
@@ -345,7 +418,7 @@ impl End {
     }
 }
 
-pub struct Turn(Arc<AtomicBool>);
+pub struct Turn(Stop);
 
 impl Drop for Turn {
     fn drop(&mut self) {
@@ -365,12 +438,12 @@ pub fn painted_by(paint: fn()) {
     let _ = PAINTER.set(paint);
 }
 
-pub fn begin(stop: &Arc<AtomicBool>) -> Turn {
+pub fn begin(stop: &Stop) -> Turn {
     change(|show| show.begin(now(), stop));
     Turn(stop.clone())
 }
 
-pub fn finish(stop: &Arc<AtomicBool>, end: End) {
+pub fn finish(stop: &Stop, end: End) {
     change(|show| show.finish(now(), stop, end));
 }
 
@@ -403,6 +476,7 @@ pub fn carry(place: &Place) {
     change(|show| {
         if show.on() && show.shown.display == place.display {
             let home = show.home();
+            show.near = Some(place.area);
             show.pointer.carry(now(), home, place.area);
             show.pointer.drop(now());
         }
@@ -428,6 +502,47 @@ pub fn yours(on: bool) {
     change(|show| show.yours(on));
 }
 
+pub fn aside(on: bool) -> bool {
+    change(|show| {
+        show.shown.aside = on;
+        show.spoken || show.shown.mode != Mode::Rest
+    })
+}
+
+pub fn hidden() -> bool {
+    SHOW.lock().shown.aside
+}
+
+pub fn told(stop: &Stop, words: &str) {
+    change(|show| show.told(stop, words));
+}
+
+pub fn talk(open: bool) {
+    change(|show| show.talk(now(), open));
+}
+
+pub fn hear(words: Option<&str>) {
+    change(|show| show.hear(now(), words));
+}
+
+pub fn can_hear(on: bool) {
+    if SHOW.lock().mic != on {
+        change(|show| show.mic = on);
+    }
+}
+
+pub fn waits() {
+    change(|show| show.heard = now());
+}
+
+pub fn hears() -> bool {
+    SHOW.lock().hears(now())
+}
+
+pub fn works(stop: &Stop) -> bool {
+    SHOW.lock().stops.iter().any(|known| known.same(stop))
+}
+
 pub fn went_on() -> bool {
     SHOW.lock().agrees(now())
 }
@@ -443,7 +558,7 @@ pub fn lost(problem: &str) {
     change(|show| show.lost(problem));
 }
 
-pub fn ask(stop: &Arc<AtomicBool>, approval: &Approval, reply: impl FnOnce(bool) + Send + 'static) {
+pub fn ask(stop: &Stop, approval: &Approval, reply: impl FnOnce(bool) + Send + 'static) {
     change(|show| show.ask(stop, approval, Box::new(reply)));
 }
 
@@ -460,7 +575,7 @@ pub fn answer(id: u64, yes: bool) {
 pub fn stop() {
     change(|show| {
         for stop in &show.stops {
-            stop.store(true, Ordering::Relaxed);
+            stop.end();
         }
         if show.on() {
             show.doing = STOPPING.into();
@@ -508,6 +623,34 @@ pub fn home_at(display: i64, spot: Spot) {
     SHOW.lock().home = Some((display, spot));
 }
 
+pub fn asks_at(area: Area) {
+    let known = std::mem::replace(&mut SHOW.lock().asks_at, Some(area));
+    if known != Some(area) {
+        change(|_| {});
+    }
+}
+
+pub fn avoid() -> Vec<Area> {
+    SHOW.lock().avoid()
+}
+
+pub fn place() -> Option<Share> {
+    shared_state().read().settings.place
+}
+
+pub fn keep_place(place: Option<Share>) {
+    let state = shared_state();
+    let mut state = state.write();
+    if state.settings.place != place {
+        state.settings.place = place;
+        state.save_settings();
+    }
+}
+
+pub fn still() -> bool {
+    SHOW.lock().pointer.still
+}
+
 pub fn working() -> bool {
     SHOW.lock().shown.working()
 }
@@ -531,11 +674,48 @@ mod tests {
         Approval { id, title: "Press “Send”?", text: "In Mail".into(), note: None, accept: "Send", always: None, rest: true }
     }
 
-    fn working() -> (Show, Arc<AtomicBool>) {
-        let (mut show, stop) = (Show::default(), Arc::default());
+    fn working() -> (Show, Stop) {
+        let (mut show, stop) = (Show::default(), Stop::default());
         show.begin(0.5, &stop);
         show.say("Pressing “Send” in Mail");
         (show, stop)
+    }
+
+    #[test]
+    fn it_waits_while_the_user_speaks_and_shows_what_was_said() {
+        let (mut show, stop) = working();
+        show.hear(1.0, Some("send it to"));
+        assert!(show.hears(2.0));
+        let (shown, next) = show.view(2.0);
+        assert_eq!((shown.title.as_str(), shown.sub.as_str()), (LISTENING, "send it to"));
+        assert!(next.is_some());
+        show.told(&stop, "Send it to Omar");
+        assert!(!show.hears(3.0) && show.agrees(now()));
+        assert_eq!(show.view(3.0).0.title, "“Send it to Omar”");
+    }
+
+    #[test]
+    fn it_goes_on_when_nobody_says_anything_after_all() {
+        let (mut show, _stop) = working();
+        show.hear(1.0, Some(""));
+        assert!(!show.hears(1.0 + PATIENCE));
+        assert_eq!(show.view(1.0 + PATIENCE).0.title, "Pressing “Send” in Mail");
+        assert_eq!(show.shown.hearing, None);
+    }
+
+    #[test]
+    fn a_row_that_is_open_for_typing_stays_until_it_is_closed() {
+        let (mut show, stop) = working();
+        show.talk(1.0, true);
+        assert_eq!(show.view(2.0).0.title, WAITING);
+        show.hear(2.0, Some("to Omar"));
+        show.hear(3.0, None);
+        let hearing = show.view(4.0).0.hearing.unwrap();
+        assert!(hearing.open && !hearing.mic && hearing.words.is_empty());
+        show.finish(5.0, &stop, End::told("Sent.", true));
+        assert_eq!(show.view(20.0).0.mode, Mode::Done, "the row does not vanish under the user's hands");
+        show.talk(21.0, false);
+        assert_eq!(show.view(60.0).0.mode, Mode::Rest);
     }
 
     #[test]
@@ -558,7 +738,7 @@ mod tests {
     fn a_question_stands_beside_the_button_and_is_answered_once() {
         let (mut show, stop) = working();
         show.aim(1.0, &PLACE);
-        let said = Arc::new(Mutex::new(Vec::new()));
+        let said = std::sync::Arc::new(Mutex::new(Vec::new()));
         let heard = said.clone();
         show.ask(&stop, &asking(7), Box::new(move |yes| heard.lock().push(yes)));
         let card = show.view(1.2).0.card.unwrap();
@@ -570,8 +750,28 @@ mod tests {
         assert!(show.agrees(1.5) && !show.agrees(9.0));
         assert_eq!(*said.lock(), [true]);
         assert!(show.view(1.3).0.card.is_none());
-        show.ask(&Arc::default(), &asking(8), Box::new(|_| {}));
+        show.ask(&Stop::default(), &asking(8), Box::new(|_| {}));
         assert!(show.view(1.4).0.card.is_none());
+    }
+
+    #[test]
+    fn it_names_what_the_bar_must_not_cover() {
+        let (mut show, stop) = working();
+        assert!(show.view(0.9).0.avoid.is_empty());
+        show.aim(1.0, &PLACE);
+        let avoid = show.view(1.1).0.avoid;
+        assert_eq!(avoid.len(), 2);
+        assert_eq!(avoid[1], PLACE.area);
+        show.pointer.press(2.0);
+        assert_eq!(show.view(4.0).0.avoid.len(), 2);
+        show.ask(&stop, &asking(3), Box::new(|_| {}));
+        show.asks_at = Some([500.0, 500.0, 300.0, 200.0]);
+        assert_eq!(show.view(4.1).0.avoid.len(), 3);
+        show.answered(4.2, 3);
+        show.aim(5.0, &Place { area: [0.0, 0.0, 1440.0, 800.0], ..PLACE });
+        assert_eq!(show.view(5.1).0.avoid.len(), 1);
+        show.finish(6.0, &stop, End::told("Done.", true));
+        assert!(show.view(6.1).0.avoid.is_empty());
     }
 
     #[test]
@@ -607,7 +807,7 @@ mod tests {
         let shown = show.view(4.5).0;
         assert_eq!((shown.title.as_str(), shown.sub.as_str()), ("Not all of it was undone", "b.md was changed"));
         assert_eq!(show.view(40.0).0.mode, Mode::Rest);
-        show.begin(41.0, &Arc::default());
+        show.begin(41.0, &Stop::default());
         assert!(!show.view(41.1).0.undo);
     }
 
@@ -623,7 +823,7 @@ mod tests {
         let mut show = Show { small: "3 of 5".into(), ..Show::default() };
         let shown = show.view(1.0).0;
         assert_eq!((shown.mode, shown.title.as_str(), shown.working()), (Mode::Small, "3 of 5", false));
-        let stop = Arc::default();
+        let stop = Stop::default();
         show.begin(1.1, &stop);
         assert_eq!(show.view(1.2).0.mode, Mode::Work);
         show.finish(2.0, &stop, End::told("Done.", true));
@@ -636,7 +836,7 @@ mod tests {
     #[test]
     fn two_tasks_share_the_bar_until_both_end() {
         let (mut show, first) = working();
-        let second = Arc::default();
+        let second = Stop::default();
         show.begin(0.6, &second);
         show.finish(2.0, &first, End::told("One is ready.", true));
         assert!(show.view(2.1).0.working());

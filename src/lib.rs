@@ -21,6 +21,7 @@ pub mod genui;
 pub mod helper;
 pub mod legacy;
 pub mod library;
+pub mod link;
 pub mod llm;
 mod loopback;
 pub mod mcp;

@@ -91,7 +91,8 @@ impl App {
         let Some(lesson) = self.lesson() else {
             return;
         };
-        let outside = self.chat.messages.last().and_then(|reply| reply.model_tag.as_deref()).is_some_and(crate::cloud::was_cloud);
+        let outside = self.chat.messages.last().and_then(|reply| reply.model_tag.as_deref()).is_some_and(crate::cloud::was_cloud)
+            || self.state.read().in_cloud().is_some_and(|(account, _)| account.mine());
         self.settle_lesson();
         self.go(Tab::Settings, tx);
         self.open_setting(Page::Skills, tx);

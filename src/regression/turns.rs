@@ -269,11 +269,11 @@ fn a_locked_phone_gets_no_memories_and_no_device_tools() {
     assert!(!locked.tools.iter().any(|tool| tool == "list_events"), "{:?}", locked.tools);
 }
 
-fn call(name: &str, arguments: serde_json::Value) -> String {
+pub(super) fn call(name: &str, arguments: serde_json::Value) -> String {
     format!("<tool_call>{}</tool_call>", serde_json::json!({ "name": name, "arguments": arguments }))
 }
 
-fn at_the_desk(replies: &[&str], answers: usize) -> (super::stage::Stage, Run) {
+pub(super) fn at_the_desk(replies: &[&str], answers: usize) -> (super::stage::Stage, Run) {
     let stage = super::stage::Stage::set();
     let mut run = Run::with(replies);
     let mut state = run.state.write();
@@ -368,6 +368,54 @@ fn the_user_sees_each_step_in_another_app_and_answers_beside_the_button() {
     assert!(typing < asks && asks < done && pressing < done, "{typing} {asks} {pressing} {done}");
     assert_eq!((sights[done].title.as_str(), sights[done].sub.as_str()), ("It was sent to Sara", "She has it now."));
     assert!(!sights.iter().any(|one| one.mode == show::Mode::Yours));
+}
+
+#[test]
+fn a_screenshot_is_taken_shown_and_saved() {
+    let shot = call("screenshot", serde_json::json!({}));
+    let (stage, mut run) = at_the_desk(&[&shot, "Here is your screenshot."], 2);
+    assert_eq!(run.ask("Take a screenshot"), "Here is your screenshot.");
+    let did = stage.took();
+    assert_eq!(did, ["pictured: the screen", "a picture was saved"]);
+    let result = run.model.script.seen(1).results.last().unwrap().clone();
+    assert!(result.contains("Pictures/Screenshots/Screenshot 2") && result.contains("the user sees it"), "{result}");
+    let shown = &run.chat.messages.last().unwrap().blocks;
+    let pictures = shown.iter().filter(|block| matches!(block, crate::genui::UiBlock::Gallery { items, .. } if items.len() == 1));
+    assert_eq!(pictures.count(), 1, "{shown:?}");
+}
+
+#[test]
+fn a_screenshot_is_handed_to_an_app_and_sending_it_still_needs_a_yes() {
+    let shot = call("screenshot", serde_json::json!({ "send_to": "WhatsApp" }));
+    let send = call("control", serde_json::json!({ "steps": ["tap 4"] }));
+    let (stage, mut run) = at_the_desk(&[&shot, &send, "Sara has the screenshot."], 6);
+    assert_eq!(run.ask("Take a screenshot and send it to Sara Khan on WhatsApp"), "Sara has the screenshot.");
+    let did = stage.took();
+    let at = |what: &str| did.iter().position(|one| one.starts_with(what)).unwrap_or_else(|| panic!("{what}: {did:?}"));
+    assert!(at("pictured") < at("a picture was saved") && at("a picture was saved") < at("handed over: /Screenshot"), "{did:?}");
+    assert!(at("handed over") < at("WhatsApp pressed: Send"), "{did:?}");
+    assert!(run.asked.iter().any(|ask| ask.text.contains("“Send”") || ask.title.contains("Send")), "{:?}", run.asked);
+}
+
+#[test]
+fn the_music_is_paused_and_a_silent_player_is_not_called_a_success() {
+    let music = |value: &str| call("change_setting", serde_json::json!({ "setting": "music", "value": value }));
+    let (stage, mut run) = at_the_desk(&[&music("pause"), "Paused.", &music("play"), "No player is open."], 2);
+    assert_eq!(run.ask("Pause the music"), "Paused.");
+    assert_eq!(run.ask("Play the music again"), "No player is open.");
+    assert_eq!(stage.took(), ["music set to pause", "music set to play"]);
+    let result = |turn: usize| run.model.script.seen(turn).results.last().unwrap().clone();
+    assert!(result(1).contains("The music is paused"), "{}", result(1));
+    assert!(result(3).contains("No music player answered"), "{}", result(3));
+}
+
+#[test]
+fn a_model_that_says_it_cannot_take_a_screenshot_is_sent_back_to_the_tool() {
+    let shot = call("screenshot", serde_json::json!({}));
+    let (stage, mut run) = at_the_desk(&["I cannot take screenshots.", &shot, "Here it is."], 2);
+    run.model.script.judge(&[true, false]);
+    assert_eq!(run.ask("Take a screenshot of my screen"), "Here it is.");
+    assert!(stage.took().contains(&"a picture was saved".to_string()));
 }
 
 #[test]

@@ -59,7 +59,7 @@ fn heavy(text: &str) -> usize {
     text.chars().map(weight).sum()
 }
 
-fn clip(text: &str, most: usize) -> String {
+pub(super) fn clip(text: &str, most: usize) -> String {
     let mut held = 0;
     let end = text.char_indices().find(|(_, c)| {
         held += weight(*c);
@@ -111,6 +111,10 @@ fn nothing(note: &str) -> bool {
 }
 
 impl Worker {
+    pub(super) fn stopped(&self) -> String {
+        if self.turn.stop.paused() { "It was stopped, because the user said something new" } else { STOPPED }.into()
+    }
+
     pub(super) fn help(
         &self,
         errand: &Errand<'_>,
@@ -119,15 +123,7 @@ impl Worker {
         asked: &mut u64,
     ) -> ToolOutput {
         let start = Instant::now();
-        let detail = clip(&errand.job.split_whitespace().collect::<Vec<_>>().join(" "), 240);
-        self.publish(|p| {
-            p.steps.push(AgentStep::running(
-                StepKind::Helper,
-                "A helper is working on this…",
-                Some(detail.clone()),
-            ));
-            p.helping = true;
-        });
+        let detail = self.begin_help("A helper is working on this…".into(), errand.job);
         let aside = llm::set_aside();
         let mut desk = Desk { errand, model: self.other_model(), seen: HashSet::new(), held: BTreeSet::new() };
         let mut found = self.work_on(&mut desk, read, cited, asked);
@@ -143,17 +139,7 @@ impl Worker {
             Err(_) => (format!("Asked {who}, but it did not finish"), false),
         };
         let (Ok(text) | Err(text)) = &found;
-        self.publish(|p| {
-            p.helping = false;
-            p.steps.retain(|step| !(step.inner && step.status == StepStatus::Running));
-            p.step(StepKind::Helper, |step| {
-                step.label.clone_from(&label);
-                step.output = Some(kept(text));
-                step.status = if ok { StepStatus::Done } else { StepStatus::Failed };
-                step.elapsed_ms = Some(start.elapsed().as_millis() as u64);
-            });
-        });
-        self.checkpoint();
+        self.end_help(&label, text, ok, start);
         ToolOutput {
             summary_label: label,
             detail,
@@ -166,6 +152,29 @@ impl Worker {
             fallback_reply: if ok { text.clone() } else { String::new() },
             ui_blocks: Vec::new(),
         }
+    }
+
+    pub(super) fn begin_help(&self, label: String, job: &str) -> String {
+        let detail = clip(&job.split_whitespace().collect::<Vec<_>>().join(" "), 240);
+        self.publish(|p| {
+            p.steps.push(AgentStep::running(StepKind::Helper, label, Some(detail.clone())));
+            p.helping = true;
+        });
+        detail
+    }
+
+    pub(super) fn end_help(&self, label: &str, text: &str, ok: bool, start: Instant) {
+        self.publish(|p| {
+            p.helping = false;
+            p.steps.retain(|step| !(step.inner && step.status == StepStatus::Running));
+            if let Some(step) = p.steps.iter_mut().rev().find(|step| step.kind == StepKind::Helper && !step.inner) {
+                step.label = label.into();
+                step.output = Some(kept(text));
+                step.status = if ok { StepStatus::Done } else { StepStatus::Failed };
+                step.elapsed_ms = Some(start.elapsed().as_millis() as u64);
+            }
+        });
+        self.checkpoint();
     }
 
     fn other_model(&self) -> Option<ModelInfo> {
@@ -205,7 +214,7 @@ impl Worker {
         let think = desk.errand.think.filter(|_| shape == Shape::Free && !tools.is_empty());
         let engine = llm::build_helper_engine(&self.state, self.cloud(), desk.model.as_ref(), shape, think)?;
         let mut raw = String::new();
-        let stats = engine.generate_stream(messages, tools, context, &self.turn.cancel, &mut |piece| {
+        let stats = engine.generate_stream(messages, tools, context, self.turn.stop.moment(), &mut |piece| {
             raw.push_str(piece);
             let said = reasoning::answer(&raw);
             if tools::contains_tool_start(said) {
@@ -213,8 +222,8 @@ impl Worker {
             }
             heavy(said) <= most
         })?;
-        if self.cancelled() {
-            return Err(STOPPED.into());
+        if self.turn.stop.now() {
+            return Err(self.stopped());
         }
         if stats.looped {
             llm::loops::trim(&mut raw);
@@ -238,7 +247,7 @@ impl Worker {
             append(&mut first, &format!("The user attached \"{name}\". If the job is about it, call read_file with that name."));
         }
         let mut messages = vec![ChatMsg::user(first)];
-        let mut work = screen::Work::toward(errand.job, self.turn.cancel.clone());
+        let mut work = screen::Work::toward(errand.job, self.turn.stop.clone());
         let mut idle = 0;
         let mut pace = Pace::default();
         loop {
@@ -268,8 +277,8 @@ impl Worker {
             let mut results = Vec::with_capacity(calls.len());
             let before = desk.seen.len();
             for (record, call) in calls {
-                if self.cancelled() {
-                    return Err(STOPPED.into());
+                if self.turn.stop.now() {
+                    return Err(self.stopped());
                 }
                 let content = match call {
                     Ok(call) => self.look_up(&call, desk, read, cited, asked)?,
@@ -317,11 +326,11 @@ impl Worker {
             if desk.model.is_some() {
                 desk.held.insert(kind);
             } else if !self.may_send(kind, call.step_label().trim_end_matches('…')) {
-                return Ok(NOT_SENT.into());
+                return Ok(self.no(NOT_SENT).into());
             }
         }
         if !self.agreed(call, on_web, false, read, asked) {
-            return Ok(DECLINED.into());
+            return Ok(self.no(DECLINED).into());
         }
         if on_web {
             read.web = true;

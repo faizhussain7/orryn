@@ -66,6 +66,30 @@ pub fn named(pal: &Pal, title: &'static str, input: El) -> El {
     col().w_full().gap(6.0).child(label(title, 12.5, pal.muted).w_full().wrap()).child(input)
 }
 
+pub fn opener(pal: &Pal, key: &str, title: &str, words: String, ink: rune::Color, open: bool) -> El {
+    row()
+        .key(format!("{key}-open"))
+        .role("button")
+        .label(format!("{title}, {words}"))
+        .focusable(true)
+        .w_full()
+        .min_h(64.0)
+        .px(16.0)
+        .py(10.0)
+        .gap(12.0)
+        .center_y()
+        .hover(pal.raised.alpha(0.5))
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(2.0)
+                .child(label(title, 14.0, pal.text).w_full().truncate())
+                .child(label(words, 12.5, ink).w_full().wrap().max_lines(3)),
+        )
+        .child(chevron(pal, key, open))
+}
+
 pub fn pressable(pal: &Pal, row: El, name: &str) -> El {
     row.key(format!("row-{name}"))
         .role("button")

@@ -9,7 +9,7 @@ use objc2::runtime::{AnyObject, Bool, ProtocolObject};
 use objc2::{
     AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, class, define_class, msg_send, sel,
 };
-use objc2_app_kit::{NSRunningApplication, NSScreen};
+use objc2_app_kit::{NSPasteboard, NSPasteboardTypePNG, NSRunningApplication, NSScreen};
 use objc2_av_foundation::{AVAuthorizationStatus, AVCaptureDevice, AVMediaTypeAudio};
 use objc2_contacts::{
     CNAuthorizationStatus, CNContact, CNContactEmailAddressesKey, CNContactFamilyNameKey,
@@ -21,7 +21,7 @@ use objc2_core_location::{
 };
 use objc2_event_kit::{EKAuthorizationStatus, EKEntityType, EKEvent, EKEventStore, EKSpan};
 use objc2_foundation::{
-    NSArray, NSDate, NSDictionary, NSError, NSNumber, NSObject, NSObjectProtocol, NSOperationQueue,
+    NSArray, NSData, NSDate, NSDictionary, NSError, NSNumber, NSObject, NSObjectProtocol, NSOperationQueue,
     NSProcessInfo, NSProcessInfoThermalState, NSSortDescriptor, NSString, NSURL, ns_string,
 };
 use objc2_photos::{
@@ -558,6 +558,20 @@ pub fn clipboard() -> Result<String, String> {
     super::desktop::capture("/usr/bin/pbpaste", &["-Prefer", "txt"])
 }
 
+fn put_picture(board: &NSPasteboard, path: &str) -> Result<(), String> {
+    let data = NSData::dataWithContentsOfFile(&NSString::from_str(path)).ok_or("The picture could not be read")?;
+    board.clearContents();
+    if board.setData_forType(Some(&data), unsafe { NSPasteboardTypePNG }) {
+        Ok(())
+    } else {
+        Err("The picture could not be copied".into())
+    }
+}
+
+pub fn copy_picture(path: &str) -> Result<(), String> {
+    put_picture(&NSPasteboard::generalPasteboard(), path)
+}
+
 fn script(line: &str) -> bool {
     std::process::Command::new("/usr/bin/osascript")
         .args(["-e", line])
@@ -583,7 +597,7 @@ pub fn media(action: &str) -> bool {
         "play" => "play",
         "pause" => "pause",
         "next" => "next track",
-        "back" => "previous track",
+        "previous" => "previous track",
         _ => return false,
     };
     let players = [("com.spotify.client", "Spotify"), ("com.apple.Music", "Music")];
@@ -727,4 +741,22 @@ pub fn notch(wide: f32, high: f32) -> f32 {
         (size.width as f32 - wide).abs() < 1.0 && (size.height as f32 - high).abs() < 1.0
     };
     NSScreen::screens(main).iter().filter(|screen| same(screen)).map(|screen| screen.safeAreaInsets().top as f32).fold(0.0, f32::max)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_picture_is_put_on_the_clipboard_as_a_picture() {
+        let path = std::env::temp_dir().join(format!("orryn-{}.png", uuid::Uuid::new_v4().simple()));
+        image::DynamicImage::new_rgb8(8, 8).save(&path).unwrap();
+        let board = NSPasteboard::pasteboardWithUniqueName();
+        put_picture(&board, &path.to_string_lossy()).unwrap();
+        let there = board.dataForType(unsafe { NSPasteboardTypePNG }).map(|data| data.to_vec());
+        assert_eq!(there, std::fs::read(&path).ok());
+        assert!(put_picture(&board, "/nowhere.png").is_err());
+        std::fs::remove_file(path).unwrap();
+        unsafe { objc2::msg_send![&board, releaseGlobally] }
+    }
 }

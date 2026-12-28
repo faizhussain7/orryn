@@ -6,7 +6,7 @@ use rune_kit::{Kit, Switch};
 use super::super::theme::{Kind, Pal, button, display, label, pill, strong};
 use super::super::{App, Disk, MOBILE, Sheet, icons, logo};
 use super::rows::{choice, fact, fold, group, leads, line, pressable, switch, system};
-use super::{Page, about, activity, backup, cloud, mcp, mobile, routines, skills};
+use super::{Page, about, activity, backup, cloud, devices, mcp, mobile, routines, skills};
 use crate::access::Access;
 use crate::device::human_bytes;
 use crate::chat::short_model_name;
@@ -27,6 +27,7 @@ pub fn page(app: &App, pal: &Pal, kit: &Kit, page: Page, width: f32) -> El {
         Page::Voice => voice(app, pal, kit, &settings, width),
         Page::Routines => routines::page(app, pal, kit),
         Page::Cloud => cloud::page(app, pal, kit),
+        Page::Devices => devices::page(app, pal, kit),
         Page::Mcp => mcp::page(app, pal, kit),
         Page::Skills => skills::page(app, pal, kit),
         Page::Activity => activity::page(app, pal, kit),
@@ -192,10 +193,10 @@ fn voice(app: &App, pal: &Pal, kit: &Kit, settings: &AppSettings, width: f32) ->
     let (title, hint, control) = match files {
         Setup::Ready => (
             "Talk with Orryn",
-            if app.state.read().in_cloud().is_some() {
-                "Your voice stays on this device. Your words go to the cloud model you chose"
-            } else {
-                "What you say stays on this device"
+            match app.state.read().in_cloud() {
+                Some((account, _)) if account.mine() => "Your voice stays on this device. Your words go to your own computer",
+                Some(_) => "Your voice stays on this device. Your words go to the cloud model you chose",
+                None => "What you say stays on this device",
             }
             .to_string(),
             button(pal, "voice-try", "Talk", Kind::Primary)
@@ -223,7 +224,7 @@ fn voice(app: &App, pal: &Pal, kit: &Kit, settings: &AppSettings, width: f32) ->
     };
     let mut parts = vec![group(pal, "", "", [line(pal, title, hint, control)])];
     #[cfg(target_os = "android")]
-    parts.push(outside(app, pal, kit, ready));
+    parts.push(outside(app, pal));
     if !ready {
         return parts;
     }
@@ -262,7 +263,7 @@ fn voice(app: &App, pal: &Pal, kit: &Kit, settings: &AppSettings, width: f32) ->
             pal,
             kit,
             "Hey Orryn",
-            "Say the name to start. The microphone stays on while Orryn is open",
+            "Say “Hey Orryn” or “Hi Orryn” to start. The microphone stays on while Orryn is open",
             settings.hey_orryn,
             |s| s.hey_orryn = !s.hey_orryn,
         ),
@@ -275,6 +276,8 @@ fn voice(app: &App, pal: &Pal, kit: &Kit, settings: &AppSettings, width: f32) ->
             |s| s.voice_reminders = !s.voice_reminders,
         ),
     ];
+    #[cfg(target_os = "android")]
+    free.insert(1, everywhere(app, pal, kit));
     if !MOBILE {
         free.push(line(pal, "Hold to talk from any app", "", keys(pal, super::super::TALK_KEYS)));
         free.push(line(
@@ -315,11 +318,23 @@ fn voice(app: &App, pal: &Pal, kit: &Kit, settings: &AppSettings, width: f32) ->
 }
 
 #[cfg(target_os = "android")]
-fn outside(app: &App, pal: &Pal, kit: &Kit, ready: bool) -> El {
+fn everywhere(app: &App, pal: &Pal, kit: &Kit) -> El {
     use crate::platform::assist;
-    let chosen = app.standing.chosen;
+    const NAME: &str = "Hey Orryn in every app";
+    if !app.standing.chosen {
+        let choose = button(pal, "assist-choose-name", "Choose", Kind::Secondary).on_press(|app: &mut App, tx: &mut Tx| {
+            assist::choose();
+            app.tap(tx);
+        });
+        return line(pal, NAME, "Choose Orryn as your phone's assistant first", choose);
+    }
     let listening = app.standing.listening;
     let flip = move |app: &mut App, tx: &mut Tx| {
+        if !listening {
+            let mut state = app.state.write();
+            state.settings.hey_orryn = true;
+            state.save_settings();
+        }
         app.background(move || {
             use crate::platform::permissions;
             let heard = listening || permissions::check("microphone") || permissions::request("microphone");
@@ -337,6 +352,23 @@ fn outside(app: &App, pal: &Pal, kit: &Kit, ready: bool) -> El {
         });
         app.tap(tx);
     };
+    line(
+        pal,
+        NAME,
+        "Also when Orryn is closed. The microphone stays on, with a notification that turns it off",
+        Switch::new(listening)
+            .label(NAME)
+            .hide_label()
+            .on_toggle_tx(flip)
+            .build(kit)
+            .key("switch-assist-listen"),
+    )
+}
+
+#[cfg(target_os = "android")]
+fn outside(app: &App, pal: &Pal) -> El {
+    use crate::platform::assist;
+    let chosen = app.standing.chosen;
     let mut lines = vec![
         line(
             pal,
@@ -358,19 +390,6 @@ fn outside(app: &App, pal: &Pal, kit: &Kit, ready: bool) -> El {
             }),
         ),
     ];
-    if ready {
-        lines.push(line(
-            pal,
-            "Hey Orryn in other apps",
-            "The microphone stays on, with a notification that turns it off",
-            Switch::new(listening)
-                .label("Hey Orryn in other apps")
-                .hide_label()
-                .on_toggle_tx(flip)
-                .build(kit)
-                .key("switch-assist-listen"),
-        ));
-    }
     if app.standing.tile {
         lines.push(line(
             pal,
@@ -814,10 +833,10 @@ fn alerts(pal: &Pal, kit: &Kit, settings: &AppSettings) -> Vec<El> {
 
 fn permissions(app: &App, pal: &Pal) -> Vec<El> {
     let (allowed, waiting): (Vec<_>, Vec<_>) = app.permissions.iter().partition(|(_, ok)| *ok);
-    let kept = if app.state.read().in_cloud().is_some() {
-        "The cloud model you chose sees only what you allow in Cloud models."
-    } else {
-        "Your data stays on this device."
+    let kept = match app.state.read().in_cloud() {
+        Some((account, _)) if account.mine() => "What a question needs goes to your own computer, encrypted, and nowhere else.",
+        Some(_) => "The cloud model you chose sees only what you allow in Cloud models.",
+        None => "Your data stays on this device.",
     };
     let mut parts = Vec::new();
     if waiting.is_empty() {

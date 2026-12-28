@@ -98,6 +98,8 @@ unsafe extern "C" {
     fn CGEventSetIntegerValueField(event: *const CFType, field: u32, value: i64);
     fn CGEventPost(tap: u32, event: *const CFType);
     fn CGEventSetLocation(event: *const CFType, at: CGPoint);
+    fn CGEventCreate(source: *const c_void) -> *mut CFType;
+    fn CGEventGetLocation(event: *const CFType) -> CGPoint;
     fn CGEventCreateScrollWheelEvent2(
         source: *const c_void,
         unit: u32,
@@ -150,7 +152,7 @@ pub fn media_key(action: &str) -> bool {
     let key: isize = match action {
         "play" | "pause" => 16,
         "next" => 17,
-        "back" => 18,
+        "previous" => 18,
         _ => return false,
     };
     if !super::macos::controls(false) {
@@ -1158,17 +1160,32 @@ fn belongs(now: &Front, at: CGPoint) -> Result<CGPoint, String> {
     if covered { Err("Something else covers that place".into()) } else { Ok(at) }
 }
 
+fn display_at(place: CGPoint) -> (u32, CGRect) {
+    let (mut display, mut found) = (0, 0);
+    let outcome = unsafe { CGGetDisplaysWithPoint(place, 1, &mut display, &mut found) };
+    if outcome != 0 || found == 0 {
+        display = unsafe { CGMainDisplayID() };
+    }
+    (display, unsafe { CGDisplayBounds(display) })
+}
+
+pub fn pointed() -> Option<[f64; 2]> {
+    let at = pointer_at();
+    Some([at.x, at.y])
+}
+
+fn pointer_at() -> CGPoint {
+    owned(unsafe { CGEventCreate(null()) })
+        .map(|event| unsafe { CGEventGetLocation(CFRetained::as_ptr(&event).as_ptr()) })
+        .unwrap_or_default()
+}
+
 pub fn aim(id: &str, [x, y, wide, high]: [f64; 4]) -> Result<Value, String> {
     let whole = frame(&ensure(id)?)?;
     let at = whole.at(x, y);
     let (wide, high) = (whole.wide * wide / 1000.0, whole.high * high / 1000.0);
     let middle = CGPoint { x: at.x + wide / 2.0, y: at.y + high / 2.0 };
-    let (mut display, mut found) = (0, 0);
-    let outcome = unsafe { CGGetDisplaysWithPoint(middle, 1, &mut display, &mut found) };
-    if outcome != 0 || found == 0 {
-        display = unsafe { CGMainDisplayID() };
-    }
-    let room = unsafe { CGDisplayBounds(display) };
+    let (display, room) = display_at(middle);
     Ok(json!({
         "display": display,
         "area": [at.x - room.origin.x, at.y - room.origin.y, wide, high],
@@ -1177,7 +1194,12 @@ pub fn aim(id: &str, [x, y, wide, high]: [f64; 4]) -> Result<Value, String> {
 }
 
 pub fn picture(id: &str, path: &str) -> Result<(), String> {
-    let whole = frame(&ensure(id)?)?;
+    let whole = if id.is_empty() {
+        let CGRect { origin, size } = display_at(pointer_at()).1;
+        Place { x: origin.x, y: origin.y, wide: size.width, high: size.height }
+    } else {
+        frame(&ensure(id)?)?
+    };
     if !unsafe { CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess() } {
         return Err("Orryn may not take pictures of the screen yet. Switch it on in System Settings, Privacy & Security, Screen Recording".into());
     }

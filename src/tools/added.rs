@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use serde_json::{Map, Value, json};
 
-use super::calls::{fitted_to, loose_json};
+use super::calls::{LONGEST_JOB, fitted_to, loose_json};
 use super::registry::{ON_PHONE, TOOLS};
 use super::{Always, Approval, Check, ToolCall, ToolOutput, plain_output};
 use crate::access::Access;
@@ -33,6 +33,7 @@ const PATIENCE: Duration = Duration::from_secs(2);
 pub const FIND: &str = "find_tools";
 pub const USE: &str = "use_tool";
 pub const SKILL: &str = "use_skill";
+pub const COMPUTER: &str = "ask_computer";
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Offered {
@@ -60,6 +61,7 @@ pub struct Use {
 pub struct Added {
     pub tools: Vec<Offered>,
     skills: Vec<(String, String)>,
+    computers: Vec<(String, String)>,
     direct: bool,
 }
 
@@ -88,13 +90,14 @@ pub(super) fn knows(name: &str) -> bool {
     match name {
         FIND | USE => !here.tools.is_empty() && !here.direct,
         SKILL => !here.skills.is_empty(),
+        COMPUTER => !here.computers.is_empty(),
         name => here.tools.iter().any(|tool| tool.name == name),
     }
 }
 
 pub(super) fn names() -> Vec<String> {
     let here = here();
-    let mut names: Vec<String> = [FIND, USE, SKILL].into_iter().filter(|name| knows(name)).map(str::to_string).collect();
+    let mut names: Vec<String> = [FIND, USE, SKILL, COMPUTER].into_iter().filter(|name| knows(name)).map(str::to_string).collect();
     if here.direct {
         names.extend(here.tools.iter().map(|tool| tool.name.clone()));
     }
@@ -268,7 +271,7 @@ fn best<T>(asked: &str, all: &[T], strong: impl Fn(&T) -> String, weak: impl Fn(
 impl Added {
     pub fn of(state: &OrrynState) -> Self {
         let mut taken: HashSet<String> = TOOLS.iter().map(|spec| spec.name.to_string()).collect();
-        taken.extend([FIND, USE, SKILL].map(str::to_string));
+        taken.extend([FIND, USE, SKILL, COMPUTER].map(str::to_string));
         let mut tools = Vec::new();
         for server in state.servers.iter().filter(|server| server.on && (mcp::LOCAL || matches!(server.way, Way::Link { .. }))) {
             let lead = Some(slug(&server.name)).filter(|lead| !lead.is_empty()).unwrap_or_else(|| "service".into());
@@ -301,11 +304,16 @@ impl Added {
             .filter(|skill| state.skill_on(skill))
             .map(|skill| (skill.name.clone(), skill.about.clone()))
             .collect();
-        Self { tools, skills, direct: size <= TOOL_ROOM }
+        let computers = state.computers().filter(|one| one.tasks && one.open()).map(|one| (one.id.clone(), one.name.clone()));
+        Self { tools, skills, computers: computers.collect(), direct: size <= TOOL_ROOM }
+    }
+
+    pub fn alone(self) -> Self {
+        Self { computers: Vec::new(), ..self }
     }
 
     pub fn is_empty(&self) -> bool {
-        self.tools.is_empty() && self.skills.is_empty()
+        self.tools.is_empty() && self.skills.is_empty() && self.computers.is_empty()
     }
 
     fn listed_skills(&self) -> (String, usize) {
@@ -354,6 +362,23 @@ impl Added {
                 SKILL,
                 &format!("Reads instructions the user added for a kind of task. Use it first when the request fits one.{listed}"),
                 json!({ "type": "object", "properties": { "name": name, "file": { "type": "string", "description": "A file of the skill, only if its instructions name it" } }, "required": ["name"] }),
+            ));
+        }
+        if !self.computers.is_empty() {
+            let names: Vec<&str> = self.computers.iter().map(|(_, name)| name.as_str()).collect();
+            let mut fields = json!({ "job": { "type": "string", "description": "The whole task in the user's language, with every name and detail it needs, as it cannot see this chat" } });
+            let mut needed = vec!["job"];
+            if names.len() > 1 {
+                fields["computer"] = json!({ "type": "string", "enum": names });
+                needed.push("computer");
+            }
+            all.push(function(
+                COMPUTER,
+                &format!(
+                    "Gives a task to Orryn on the user's other computer: {}. It uses the files, apps and commands of that computer and returns the result. Use it when the user wants something from there or done there.",
+                    names.join(", ")
+                ),
+                json!({ "type": "object", "properties": fields, "required": needed }),
             ));
         }
         all
@@ -469,6 +494,10 @@ pub(super) fn read(name: &str, given: Option<&Value>, whole: &Value) -> Option<R
             let name = args.as_str().map_or_else(|| text("name"), str::to_string);
             Ok(ToolCall::Skill { name: crate::skills::name_of(&name), file: text("file") })
         }
+        COMPUTER => {
+            let job = args.as_str().map_or_else(|| text("job"), str::to_string);
+            here.handed(&text("computer"), &job)
+        }
         USE => match here.named(&text("tool")) {
             Some(tool) => {
                 let inner = args.get("arguments").or_else(|| args.get("args")).cloned().unwrap_or_else(|| {
@@ -492,6 +521,19 @@ pub(super) fn near(name: &str, given: Option<&Value>, whole: &Value) -> Option<R
 }
 
 impl Added {
+    fn handed(&self, asked: &str, job: &str) -> Result<ToolCall, String> {
+        let same = |(_, name): &&(String, String)| name.trim().eq_ignore_ascii_case(asked);
+        let only = || self.computers.first().filter(|_| self.computers.len() == 1);
+        let Some((id, name)) = self.computers.iter().find(same).or_else(only) else {
+            let names: Vec<&str> = self.computers.iter().map(|(_, name)| name.as_str()).collect();
+            return Err(format!("Nothing was done. Say which computer: {}.", names.join(" or ")));
+        };
+        if job.is_empty() {
+            return Err(format!("Nothing was done. {COMPUTER} needs the job, written out in full."));
+        }
+        Ok(ToolCall::AskComputer { id: id.clone(), name: name.clone(), job: job.chars().take(LONGEST_JOB).collect() })
+    }
+
     fn unknown(&self, name: &str) -> String {
         let close: Vec<String> = self.best_tools(&name.replace(['_', '-', '.'], " "), HINTS).map(Offered::line).collect();
         if close.is_empty() {
