@@ -13,14 +13,14 @@ impl Worker {
         };
         let name = &account.name;
         let start = Instant::now();
-        let detail = self.begin_help(format!("{name} is working on this…"), job);
+        let detail = self.begin_part(StepKind::Helper, format!("{name} is working on this…"), job);
         let found = Lent::give(&account, job, &self.state).and_then(|lent| self.follow(lent, name, asked));
         let (label, ok) = match &found {
             Ok(_) => (format!("Done on {name}"), true),
             Err(_) => (format!("{name} did not finish this"), false),
         };
         let (Ok(text) | Err(text)) = &found;
-        self.end_help(&label, text, ok, start);
+        self.end_part(&label, text, ok, start);
         ToolOutput {
             summary_label: label,
             detail,
@@ -89,7 +89,7 @@ impl Worker {
         let work = steps.into_iter().filter(|step| step.work() || step.status == StepStatus::Running);
         let work = work.map(|step| AgentStep { inner: true, call: None, ..step });
         self.publish(|p| {
-            if let Some(at) = p.steps.iter().rposition(|step| step.kind == StepKind::Helper && !step.inner) {
+            if let Some(at) = p.steps.iter().rposition(AgentStep::holds) {
                 let said = p.steps.split_off(at + 1).into_iter().filter(|step| step.kind == StepKind::Said);
                 p.steps.extend(work.chain(said));
             }

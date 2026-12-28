@@ -12,9 +12,9 @@ use crate::testutil::{TempDir, good, serve};
 use crate::tools::added::{Added, compact, offer};
 use crate::tools::{Always, ToolCall, extract_llm_tool_calls};
 
-type Log = Arc<Mutex<Vec<Value>>>;
+pub(super) type Log = Arc<Mutex<Vec<Value>>>;
 
-fn notes() -> (String, Log) {
+pub(super) fn notes() -> (String, Log) {
     let log = Log::default();
     let calls = log.clone();
     let home = serve(move |_, asked| {
@@ -30,7 +30,7 @@ fn notes() -> (String, Log) {
     (home, log)
 }
 
-fn tool(name: &str, about: &str) -> Tool {
+pub(super) fn tool(name: &str, about: &str) -> Tool {
     Tool {
         name: name.into(),
         about: about.into(),
@@ -39,7 +39,7 @@ fn tool(name: &str, about: &str) -> Tool {
     }
 }
 
-fn connected(run: &Run, name: &str, url: &str, tools: Vec<Tool>) -> String {
+pub(super) fn connected(run: &Run, name: &str, url: &str, tools: Vec<Tool>) -> String {
     let mut server = Server::new(name, Way::Link { url: url.into(), headers: BTreeMap::new() });
     server.learn(tools);
     run.state.write().add_server(server)

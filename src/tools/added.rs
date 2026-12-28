@@ -8,17 +8,20 @@ use serde_json::{Map, Value, json};
 
 use super::calls::{LONGEST_JOB, fitted_to, loose_json};
 use super::registry::{ON_PHONE, TOOLS};
+use super::code::{self, CODE};
 use super::{Always, Approval, Check, ToolCall, ToolOutput, plain_output};
 use crate::access::Access;
 use crate::genui::{Picture, UiBlock};
 use crate::mcp::view::{self, Shown};
 use crate::mcp::{self, Rule, Way};
+use crate::sandbox::Tool;
 use crate::skills::{Origin, Skill};
 use crate::state::{OrrynState, SharedState};
 
 const TOOL_ROOM: usize = if ON_PHONE { 1_600 } else { 6_000 };
 const SKILL_ROOM: usize = if ON_PHONE { 900 } else { 2_400 };
 const RESULT: usize = if ON_PHONE { 2_500 } else { 8_000 };
+const WHOLE: usize = 1_000_000;
 const BODY: usize = if ON_PHONE { 4_000 } else { 16_000 };
 const ABOUT: usize = if ON_PHONE { 90 } else { 160 };
 const HINTS: usize = if ON_PHONE { 3 } else { 6 };
@@ -63,6 +66,7 @@ pub struct Added {
     skills: Vec<(String, String)>,
     computers: Vec<(String, String)>,
     direct: bool,
+    code: Option<Vec<Tool>>,
 }
 
 thread_local! {
@@ -91,13 +95,14 @@ pub(super) fn knows(name: &str) -> bool {
         FIND | USE => !here.tools.is_empty() && !here.direct,
         SKILL => !here.skills.is_empty(),
         COMPUTER => !here.computers.is_empty(),
+        CODE => here.code.is_some(),
         name => here.tools.iter().any(|tool| tool.name == name),
     }
 }
 
 pub(super) fn names() -> Vec<String> {
     let here = here();
-    let mut names: Vec<String> = [FIND, USE, SKILL, COMPUTER].into_iter().filter(|name| knows(name)).map(str::to_string).collect();
+    let mut names: Vec<String> = [FIND, USE, SKILL, COMPUTER, CODE].into_iter().filter(|name| knows(name)).map(str::to_string).collect();
     if here.direct {
         names.extend(here.tools.iter().map(|tool| tool.name.clone()));
     }
@@ -271,7 +276,7 @@ fn best<T>(asked: &str, all: &[T], strong: impl Fn(&T) -> String, weak: impl Fn(
 impl Added {
     pub fn of(state: &OrrynState) -> Self {
         let mut taken: HashSet<String> = TOOLS.iter().map(|spec| spec.name.to_string()).collect();
-        taken.extend([FIND, USE, SKILL, COMPUTER].map(str::to_string));
+        taken.extend([FIND, USE, SKILL, COMPUTER, CODE].map(str::to_string));
         let mut tools = Vec::new();
         for server in state.servers.iter().filter(|server| server.on && (mcp::LOCAL || matches!(server.way, Way::Link { .. }))) {
             let lead = Some(slug(&server.name)).filter(|lead| !lead.is_empty()).unwrap_or_else(|| "service".into());
@@ -305,11 +310,21 @@ impl Added {
             .map(|skill| (skill.name.clone(), skill.about.clone()))
             .collect();
         let computers = state.computers().filter(|one| one.tasks && one.open()).map(|one| (one.id.clone(), one.name.clone()));
-        Self { tools, skills, computers: computers.collect(), direct: size <= TOOL_ROOM }
+        Self { tools, skills, computers: computers.collect(), direct: size <= TOOL_ROOM, code: None }
     }
 
     pub fn alone(self) -> Self {
         Self { computers: Vec::new(), ..self }
+    }
+
+    pub fn with_code(self, device: bool, web: bool) -> Self {
+        let own = code::own(device, web);
+        Self { code: (!own.is_empty() || !self.tools.is_empty()).then_some(own), ..self }
+    }
+
+    pub fn functions(&self) -> Vec<Tool> {
+        let services = self.tools.iter().map(|tool| Tool { name: tool.name.clone(), fields: code::fields(&tool.input) });
+        self.code.iter().flatten().cloned().chain(services).collect()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -381,6 +396,7 @@ impl Added {
                 json!({ "type": "object", "properties": fields, "required": needed }),
             ));
         }
+        all.extend(self.code.iter().map(|own| code::schema(own, !self.tools.is_empty(), self.direct)));
         all
     }
 
@@ -493,6 +509,10 @@ pub(super) fn read(name: &str, given: Option<&Value>, whole: &Value) -> Option<R
         SKILL => {
             let name = args.as_str().map_or_else(|| text("name"), str::to_string);
             Ok(ToolCall::Skill { name: crate::skills::name_of(&name), file: text("file") })
+        }
+        CODE => {
+            let code = args.as_str().map_or_else(|| text("code"), str::to_string);
+            if code.is_empty() { Err(format!("Nothing was done. {CODE} needs the code.")) } else { Ok(ToolCall::Code { about: text("about"), code }) }
         }
         COMPUTER => {
             let job = args.as_str().map_or_else(|| text("job"), str::to_string);
@@ -655,16 +675,17 @@ pub fn check(one: &Use, rule: Rule, access: Access, mixed: bool) -> Check {
     })
 }
 
-pub fn run(one: &Use, state: &SharedState, stop: &AtomicBool) -> ToolOutput {
+pub fn run(one: &Use, whole: bool, state: &SharedState, stop: &AtomicBool) -> ToolOutput {
     let told = mcp::call(&one.server, &one.tool, &one.arguments, state, stop);
-    let shown = told.as_ref().ok().and_then(|result| one.page(result, state));
+    let shown = told.as_ref().ok().filter(|_| !whole).and_then(|result| one.page(result, state));
     match told.and_then(|result| mcp::answer(&result)) {
         Ok(answer) => {
-            let text = long(answer.text.trim(), RESULT);
+            let text = long(answer.text.trim(), if whole { WHOLE } else { RESULT });
             let text = if text.is_empty() { "It finished and returned nothing.".into() } else { text };
             let items: Vec<Picture> = answer
                 .pictures
                 .iter()
+                .filter(|_| !whole)
                 .filter_map(|bytes| crate::photo::prepare(bytes).ok())
                 .map(|bytes| crate::photo::attached(one.title.clone(), bytes))
                 .collect();

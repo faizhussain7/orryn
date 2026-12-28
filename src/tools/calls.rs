@@ -558,6 +558,10 @@ fn design(args: &Value) -> Design {
     }
 }
 
+pub(super) fn read_value(written: &Value) -> Option<Result<ToolCall, String>> {
+    parse_tool_value(written, 1).map(|(_, read)| read)
+}
+
 fn parse_tool_value(val: &Value, seq: usize) -> Option<Read> {
     let inner = val.get("function").unwrap_or(val);
     let raw_name = ["name", "tool", "tool_name"]

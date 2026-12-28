@@ -651,6 +651,7 @@ fn step_icon(kind: StepKind) -> &'static rune::Icon {
         StepKind::Model => &icons::MODELS,
         StepKind::Generate => &icons::SPARK,
         StepKind::Helper => &icons::HELPER,
+        StepKind::Code => &icons::CODE,
         StepKind::Said => &icons::CHAT,
     }
 }

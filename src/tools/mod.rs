@@ -15,6 +15,7 @@ use crate::state::SharedState;
 
 pub mod added;
 mod calls;
+pub mod code;
 pub mod rating;
 #[cfg(test)]
 mod regression;
@@ -487,6 +488,10 @@ pub enum ToolCall {
         file: String,
     },
     Service(Box<added::Use>),
+    Code {
+        about: String,
+        code: String,
+    },
 }
 
 impl ToolCall {
@@ -539,6 +544,7 @@ impl ToolCall {
                     | Self::FindTools { .. }
                     | Self::Skill { .. }
                     | Self::Service(_)
+                    | Self::Code { .. }
             )
     }
 
@@ -657,6 +663,7 @@ impl ToolCall {
             Self::Skill { name, file } if file.is_empty() => format!("Reading the skill {name}…"),
             Self::Skill { file, .. } => format!("Reading \"{file}\"…"),
             Self::Service(one) => format!("{}…", one.label()),
+            Self::Code { .. } => "Running a small program…".into(),
         }
     }
 }
@@ -861,6 +868,7 @@ pub fn run_tool(call: &ToolCall, state: &SharedState, chat: &str) -> ToolOutput 
         | ToolCall::Control { .. }
         | ToolCall::Step(_)
         | ToolCall::Service(_)
+        | ToolCall::Code { .. }
         | ToolCall::Browser { .. } => {
             plain_output("Needs your OK", false, "Nothing was done.".into())
         }
@@ -1289,7 +1297,7 @@ fn files_output(title: String, entries: &[crate::files::Entry], note: &str) -> T
 }
 
 fn run_find_files(query: &str) -> Result<ToolOutput, String> {
-    let found = crate::files::find(query)?;
+    let found = crate::files::find(query, crate::files::MAX_FOUND)?;
     let title = match (found.len(), query.is_empty()) {
         (0, true) => "No files found".to_string(),
         (0, false) => format!("No files match \"{query}\""),
@@ -1300,7 +1308,7 @@ fn run_find_files(query: &str) -> Result<ToolOutput, String> {
 }
 
 fn run_list_folder(path: &str) -> Result<ToolOutput, String> {
-    let (folder, found, total) = crate::files::list(path)?;
+    let (folder, found, total) = crate::files::list(path, crate::files::MAX_LISTED)?;
     let name = if folder.is_empty() {
         "Your files".to_string()
     } else {

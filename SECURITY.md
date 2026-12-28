@@ -48,6 +48,19 @@ Only the latest release on `main` receives security fixes.
   the model here and, unless you switch that off for it, give this computer
   tasks with its files and apps. Steps that need a yes are asked on that device,
   so whoever holds it can give one. Remove a device and it can no longer connect.
+- Keeping chats in sync is off until you switch it on, on both devices. Then
+  chats, memories and projects go over that same encrypted connection, and
+  nothing goes to a server. Keys, sign-ins and settings are not included.
+- Projects and their files are encrypted at rest like chats. In a chat of a
+  project, its files follow your rule for files when you use a cloud model.
+- Meeting notes keep the microphone open until you stop them, also with the
+  window closed. The sound is turned into text on the device and is not saved.
+  The words are encrypted, line by line. Writing the summary uses the model you
+  chose, so with a cloud model the words go there under your rule for files.
+- A small program that a cloud model writes runs in a separate JavaScript engine
+  with limits on time and memory. It has no files, network or system functions of
+  its own, only Orryn's tools, each with the same questions as outside a program.
+  What it prints goes to the model under your rules for the data it read.
 - What you say is turned into text on the device and the sound is not saved. The
   microphone is open only while you talk with Orryn or it speaks, or all the
   time Orryn is open if you switch on "Hey Orryn". Turning voice on downloads its files from

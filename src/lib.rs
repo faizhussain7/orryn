@@ -43,6 +43,7 @@ pub mod qr;
 pub mod reader;
 pub mod reasoning;
 pub mod routines;
+mod sandbox;
 pub mod screen;
 pub mod skills;
 pub mod state;

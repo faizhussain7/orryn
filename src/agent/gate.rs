@@ -75,6 +75,12 @@ impl Gate {
     }
 }
 
+impl Gate {
+    pub fn outside(&self) -> bool {
+        self.to.is_some()
+    }
+}
+
 pub(super) fn holds(call: &ToolCall, on_web: bool) -> Option<Kind> {
     match call {
         _ if on_web => None,
@@ -119,6 +125,7 @@ pub(super) fn holds(call: &ToolCall, on_web: bool) -> Option<Kind> {
         | ToolCall::ReadPage { .. }
         | ToolCall::FindPictures { .. }
         | ToolCall::FindTools { .. }
+        | ToolCall::Code { .. }
         | ToolCall::Skill { .. } => None,
     }
 }

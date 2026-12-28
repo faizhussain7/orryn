@@ -2,6 +2,7 @@ mod afar;
 mod errand;
 mod gate;
 mod pace;
+mod program;
 mod steer;
 #[cfg(test)]
 pub use errand::parts_in;
@@ -70,6 +71,7 @@ pub enum StepKind {
     Model,
     Generate,
     Helper,
+    Code,
     Said,
 }
 
@@ -138,11 +140,16 @@ impl AgentStep {
                 | StepKind::Web
                 | StepKind::File
                 | StepKind::Helper
+                | StepKind::Code
         )
     }
 
+    pub fn holds(&self) -> bool {
+        matches!(self.kind, StepKind::Helper | StepKind::Code) && !self.inner
+    }
+
     pub fn acts(&self) -> bool {
-        matches!(self.kind, StepKind::Tool | StepKind::Web | StepKind::File | StepKind::Helper)
+        matches!(self.kind, StepKind::Tool | StepKind::Web | StepKind::File | StepKind::Helper | StepKind::Code)
     }
 
     fn told(kind: StepKind, label: String, text: &str, elapsed_ms: Option<u64>) -> Self {
@@ -277,9 +284,18 @@ impl Progress {
         }
     }
 
+    fn add(&mut self, blocks: Vec<UiBlock>) {
+        let fits = |block: &UiBlock| match block {
+            UiBlock::ActionCard { native_action, .. } => native_action.is_some(),
+            UiBlock::Saved { .. } => true,
+            _ => false,
+        };
+        self.blocks.extend(blocks.into_iter().filter(|block| !self.helping || fits(block)));
+    }
+
     fn keep_inside(&mut self) {
         if self.helping
-            && let Some(at) = self.steps.iter().rposition(|step| step.kind == StepKind::Helper && !step.inner)
+            && let Some(at) = self.steps.iter().rposition(AgentStep::holds)
         {
             let inside = self.steps[at + 1..].iter_mut().filter(|step| step.kind != StepKind::Said);
             inside.for_each(|step| step.inner = true);
@@ -287,13 +303,41 @@ impl Progress {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 struct Read {
     contents: bool,
     web: bool,
     private: bool,
     secret: bool,
+    outside: bool,
+    elsewhere: bool,
     allowed: Option<bool>,
+    served: HashSet<String>,
+    cleared: HashSet<String>,
+}
+
+impl Read {
+    fn mixed(&self, call: &ToolCall) -> bool {
+        match call {
+            ToolCall::Service(one) => {
+                !self.cleared.contains(&one.server)
+                    && (self.elsewhere || self.web || self.served.iter().any(|known| *known != one.server))
+            }
+            _ => self.outside || self.web,
+        }
+    }
+
+    fn after(&mut self, call: &ToolCall, on_web: bool) {
+        self.elsewhere |= on_web || call.private() && !matches!(call, ToolCall::Service(_));
+        if on_web {
+            self.web = true;
+        } else if !matches!(call, ToolCall::AskHelper { .. }) {
+            self.contents |= call.reads_contents();
+            self.outside |= call.reads_contents();
+            self.private |= call.private() || self.web;
+            self.secret |= call.private();
+        }
+    }
 }
 
 pub struct Request {
@@ -588,7 +632,9 @@ impl Worker {
         let offered = Arc::new(if added {
             crate::state::refresh_skills(&self.state);
             let all = Added::of(&self.state.read());
-            if lent { all.alone() } else { all }
+            let all = if lent { all.alone() } else { all };
+            let codes = self.gate.outside() && (device_tools || web_tools);
+            if codes { all.with_code(device_tools, web_tools) } else { all }
         } else {
             Added::default()
         });
@@ -861,17 +907,22 @@ impl Worker {
         let mut fallbacks: Vec<String> = Vec::new();
         let mut seen_calls: HashSet<String> = HashSet::new();
         let mut force_synthesis = false;
-        let mut private = contents || known;
-        let mut secret = contents || known;
-        let mut outside = contents && !ran || guided.is_some_and(|(foreign, _)| foreign);
-        let mut elsewhere = private || outside;
-        let mut served: HashSet<String> = HashSet::new();
-        let mut cleared: HashSet<String> = HashSet::new();
+        let private = contents || known;
+        let outside = contents && !ran || guided.is_some_and(|(foreign, _)| foreign);
+        let mut read = Read {
+            contents,
+            web: web_read,
+            private,
+            secret: private,
+            outside,
+            elsewhere: private || outside,
+            ..Read::default()
+        };
         let mut asked = 0u64;
         let mut work = screen::Work::toward(&prompt, self.turn.stop.clone());
         work.sees = engine.sees();
         screen::show::tune(self.state.read().settings.pointer);
-        let practised = (device_tools && !page && !contents)
+        let practised = (device_tools && !page && !read.contents)
             .then(|| self.state.read().practised(&prompt))
             .flatten()
             .filter(|_| self.may_send(Kind::Device, "What the screen shows during the steps"));
@@ -887,7 +938,6 @@ impl Worker {
         let mut blank = false;
         let mut recovered = false;
         let mut failures: HashMap<String, usize> = HashMap::new();
-        let mut web_allowed: Option<bool> = None;
         let mut links: Vec<String> = messages
             .iter()
             .filter_map(|m| match m {
@@ -909,7 +959,7 @@ impl Worker {
         if !writing && base.is_none() && partial.is_empty() {
             self.listen();
         }
-        if let Some(url) = first.filter(|_| web_tools && !private && !self.cancelled()) {
+        if let Some(url) = first.filter(|_| web_tools && !read.private && !self.cancelled()) {
             let call = ToolCall::Browse {
                 url: url.clone(),
                 find: String::new(),
@@ -918,7 +968,7 @@ impl Worker {
             acted = out.ok;
             worked = out.ok;
             stepping = out.ok;
-            web_read = true;
+            read.web = true;
             let record = llm::ToolCallRecord {
                 id: "call_open".into(),
                 name: "browse".into(),
@@ -946,7 +996,7 @@ impl Worker {
                 self.state.write().forget_task(&prompt);
             }
             (acted, worked, stepping) = (out.ok, out.ok, out.ok);
-            (contents, private, secret, outside, elsewhere) = (true, true, true, true, true);
+            (read.contents, read.private, read.secret, read.outside, read.elsewhere) = (true, true, true, true, true);
             let record = written_steps(&steps);
             self.remember(&record);
             messages.push(ChatMsg::Assistant {
@@ -985,7 +1035,7 @@ impl Worker {
                 (force_synthesis, hurried, reminded, blank, nudged, declined) = (false, false, false, false, false, false);
                 (worked, must_call) = (false, false);
                 (stuck, repeats, unread, pressed) = (0, 0, 0, 0);
-                web_allowed = web_allowed.filter(|sure| *sure);
+                read.allowed = read.allowed.filter(|sure| *sure);
             }
             let allow_tools = !schemas.is_empty() && !force_synthesis;
 
@@ -1048,7 +1098,7 @@ impl Worker {
             let mark = self.turn.progress.lock().steps.len().saturating_sub(1);
             let outcome = std::thread::scope(|scope| {
                 let driver = early.then(|| {
-                    let outside = outside || web_read;
+                    let outside = read.outside || read.web;
                     let (hands, work, asked, cited) = (&mut hands, &mut work, &mut asked, &mut cited);
                     let before = &before;
                     scope.spawn(move || self.control(handed.into_iter(), hands, before, asked, outside, work, cited))
@@ -1433,9 +1483,7 @@ impl Worker {
                 {
                     Some(self.no(NOT_SENT))
                 } else {
-                    let mut read = Read { contents, web: web_read, private, secret, allowed: web_allowed };
                     let sure = self.agreed(&call, on_web, shown && opens_map, &mut read, &mut asked);
-                    web_allowed = read.allowed;
                     if !sure && !on_web && !call.looks_up() && !self.turn.stop.paused() {
                         turned_down.insert(key.clone());
                     }
@@ -1466,8 +1514,8 @@ impl Worker {
                         }
                         _ => {}
                     }
-                    web_read = true;
-                    elsewhere = true;
+                    read.web = true;
+                    read.elsewhere = true;
                     worked = true;
                     went_well = true;
                     self.remember(&record);
@@ -1491,8 +1539,8 @@ impl Worker {
                                 || links.iter().chain(&cited).any(|known| known == url)
                                 || match self.access() {
                                     Access::Full => true,
-                                    Access::Run => !secret,
-                                    _ => !(outside || web_read),
+                                    Access::Run => !read.secret,
+                                    _ => !(read.outside || read.web),
                                 }
                                 || browse::named_in(&prompt, url)
                         }
@@ -1501,16 +1549,16 @@ impl Worker {
                     let mut out = if let ToolCall::Control { steps, problem } = &call {
                         let mut hands = std::mem::take(&mut hands);
                         let left: Vec<Step> = steps.iter().skip(hands.ran.len()).cloned().collect();
-                        let outside = outside || web_read;
+                        let outside = read.outside || read.web;
                         self.control(left.into_iter(), &mut hands, &before, &mut asked, outside, &mut work, &mut cited);
                         hands.finish(steps, problem, &mut work)
                     } else if !free {
                         self.visit(&call, &prompt, &mut asked, &mut work, &mut cited)
                     } else if on_web {
-                        let outside = outside || web_read;
+                        let outside = read.outside || read.web;
                         self.explore(&call, &prompt, &mut asked, outside, &mut work, &mut cited)
                     } else {
-                        self.use_screen(&call, &mut asked, outside || web_read, &mut work)
+                        self.use_screen(&call, &mut asked, read.outside || read.web, &mut work)
                     };
                     declined |= out.summary_label == tools::SKIPPED;
                     stuck = if out.ok && work.moved { 0 } else { stuck + 1 };
@@ -1520,29 +1568,11 @@ impl Worker {
                     out
                 } else if acts {
                     work.trail.fumble();
-                    asked += 1;
-                    let service = match &call {
-                        ToolCall::Service(one) => Some(one),
-                        _ => None,
-                    };
-                    let mixed = match service {
-                        Some(one) => {
-                            !cleared.contains(&one.server)
-                                && (elsewhere || web_read || served.iter().any(|known| *known != one.server))
-                        }
-                        None => outside || web_read,
-                    };
-                    let out = self.act(&call, asked, mixed);
-                    if let Some(one) = service.filter(|_| out.summary_label != tools::SKIPPED) {
-                        served.insert(one.server.clone());
-                        if mixed {
-                            cleared.insert(one.server.clone());
-                        }
-                    }
+                    let out = self.act_on(&call, false, &mut read, &mut asked);
                     if out.summary_label == tools::SKIPPED {
                         turned_down.insert(key.clone());
                     }
-                    if out.ok && service.is_none_or(|one| !one.reads) {
+                    if out.ok && !matches!(&call, ToolCall::Service(one) if one.reads) {
                         seen_calls.clear();
                         seen_calls.insert(key.clone());
                     }
@@ -1558,11 +1588,28 @@ impl Worker {
                         web: web_tools,
                         think: quick,
                     };
-                    let mut read = Read { contents, web: web_read, private, secret, allowed: web_allowed };
                     let out = self.help(&errand, &mut read, &mut cited, &mut asked);
-                    Read { contents, web: web_read, private, secret, allowed: web_allowed } = read;
-                    outside |= contents;
-                    elsewhere |= web_read || private;
+                    read.outside |= read.contents;
+                    read.elsewhere |= read.web || read.private;
+                    out
+                } else if let ToolCall::Code { about, code } = &call {
+                    work.trail.fumble();
+                    let errand = errand::Errand {
+                        job: about,
+                        prompt: &prompt,
+                        links: &links,
+                        attached: &attached,
+                        device: device_tools,
+                        web: web_tools,
+                        think: None,
+                    };
+                    let program = program::Program { code, tools: &offered.functions(), errand };
+                    let (out, changed) = self.run_program(&program, &mut turned_down, &mut read, &mut cited, &mut asked);
+                    acted |= changed;
+                    if changed {
+                        seen_calls.clear();
+                        seen_calls.insert(key.clone());
+                    }
                     out
                 } else if let ToolCall::AskComputer { id, job, .. } = &call {
                     work.trail.fumble();
@@ -1601,16 +1648,8 @@ impl Worker {
                                 | ToolCall::OpenFile { .. }
                                 | ToolCall::ChangeSetting { .. }
                         ));
-                outside |= tools::added::foreign(&call, &self.state.read());
-                elsewhere |= on_web || call.private() && !matches!(call, ToolCall::Service(_));
-                if on_web {
-                    web_read = true;
-                } else if !matches!(call, ToolCall::AskHelper { .. }) {
-                    contents |= call.reads_contents();
-                    outside |= call.reads_contents();
-                    private |= call.private() || web_read;
-                    secret |= call.private();
-                }
+                read.outside |= tools::added::foreign(&call, &self.state.read());
+                read.after(&call, on_web);
                 let payload = if call.on_screen() && !call.only_shoots() && !on_web && !out.llm_context.is_empty() {
                     with_steps_guide(out.llm_context, &[&messages[..], &results].concat(), work.sees)
                 } else if on_web && out.ok {
@@ -1686,7 +1725,7 @@ impl Worker {
                     );
                 }
             }
-            p.guarded = private || contents || shown;
+            p.guarded = read.private || read.contents || shown;
             reasoning::close(&mut p.text);
             p.text = if shapes {
                 source_cards(p, &cited);
@@ -1821,7 +1860,7 @@ impl Worker {
                 .iter_mut()
                 .rev()
                 .find(|step| {
-                    !step.inner && matches!(step.kind, StepKind::Tool | StepKind::Web | StepKind::Helper)
+                    step.holds() || !step.inner && matches!(step.kind, StepKind::Tool | StepKind::Web)
                 });
             if let Some(step) = latest.filter(|step| step.call.is_none()) {
                 step.call = Some(call);
@@ -1980,7 +2019,22 @@ impl Worker {
         Some((skill.origin != Origin::Own, asked))
     }
 
-    fn act(&self, call: &ToolCall, id: u64, outside: bool) -> ToolOutput {
+    fn act_on(&self, call: &ToolCall, whole: bool, read: &mut Read, asked: &mut u64) -> ToolOutput {
+        *asked += 1;
+        let mixed = read.mixed(call);
+        let out = self.act(call, *asked, mixed, whole);
+        if let ToolCall::Service(one) = call
+            && out.summary_label != tools::SKIPPED
+        {
+            read.served.insert(one.server.clone());
+            if mixed {
+                read.cleared.insert(one.server.clone());
+            }
+        }
+        out
+    }
+
+    fn act(&self, call: &ToolCall, id: u64, outside: bool, whole: bool) -> ToolOutput {
         let detail = match call {
             ToolCall::RunCommand { command } => command.trim().to_string(),
             ToolCall::WriteFile { path, .. } => path.clone(),
@@ -2010,7 +2064,7 @@ impl Worker {
             None => {
                 show(call.step_label());
                 match call {
-                    ToolCall::Service(one) => tools::added::run(one, &self.state, self.turn.stop.whole()),
+                    ToolCall::Service(one) => tools::added::run(one, whole, &self.state, self.turn.stop.whole()),
                     _ => tools::run_action(call, self.turn.stop.whole()),
                 }
             }
@@ -2058,7 +2112,7 @@ impl Worker {
                 };
                 match again {
                     Some((last, written)) => *last = written,
-                    None => p.blocks.push(block),
+                    None => p.add(vec![block]),
                 }
             }
         });
@@ -2302,11 +2356,8 @@ impl Worker {
         };
         let elapsed = start.elapsed().as_millis() as u64;
         let output = kept(&result(call, &out));
-        let mut blocks = std::mem::take(&mut out.ui_blocks);
+        let blocks = std::mem::take(&mut out.ui_blocks);
         self.publish(|p| {
-            if p.helping {
-                blocks.retain(|block| matches!(block, UiBlock::ActionCard { native_action: Some(_), .. }));
-            }
             p.step(StepKind::Tool, |s| {
                 s.output = Some(output.clone()).filter(|text| !text.is_empty() && !direct);
                 s.label = out.summary_label.clone();
@@ -2318,7 +2369,7 @@ impl Worker {
                 };
                 s.elapsed_ms = Some(elapsed);
             });
-            p.blocks.extend(blocks);
+            p.add(blocks);
             if direct {
                 p.text = out.fallback_reply.clone();
             }

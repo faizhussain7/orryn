@@ -18,11 +18,11 @@ fn at(mut run: Run, service: Service, base: &str) -> Run {
     run
 }
 
-fn far(replies: &[&str]) -> Run {
+pub(super) fn far(replies: &[&str]) -> Run {
     at(Run::with(replies), Service::OpenRouter, "")
 }
 
-fn everything(run: &Run) -> String {
+pub(super) fn everything(run: &Run) -> String {
     let seen = run.model.script.seen.lock().unwrap();
     seen.iter().map(|one| format!("{} {:?} {:?}\n", one.context, one.users, one.results)).collect()
 }

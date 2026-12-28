@@ -130,7 +130,7 @@ impl Worker {
         asked: &mut u64,
     ) -> ToolOutput {
         let start = Instant::now();
-        let detail = self.begin_help("A helper is working on this…".into(), errand.job);
+        let detail = self.begin_part(StepKind::Helper, "A helper is working on this…".into(), errand.job);
         let aside = llm::set_aside();
         let mut desk = Desk { errand, model: self.other_model(), seen: HashSet::new(), held: BTreeSet::new() };
         let mut found = self.work_on(&mut desk, read, cited, asked);
@@ -146,7 +146,7 @@ impl Worker {
             Err(_) => (format!("Asked {who}, but it did not finish"), false),
         };
         let (Ok(text) | Err(text)) = &found;
-        self.end_help(&label, text, ok, start);
+        self.end_part(&label, text, ok, start);
         ToolOutput {
             summary_label: label,
             detail,
@@ -161,20 +161,20 @@ impl Worker {
         }
     }
 
-    pub(super) fn begin_help(&self, label: String, job: &str) -> String {
+    pub(super) fn begin_part(&self, kind: StepKind, label: String, job: &str) -> String {
         let detail = clip(&job.split_whitespace().collect::<Vec<_>>().join(" "), 240);
         self.publish(|p| {
-            p.steps.push(AgentStep::running(StepKind::Helper, label, Some(detail.clone())));
+            p.steps.push(AgentStep::running(kind, label, Some(detail.clone())));
             p.helping = true;
         });
         detail
     }
 
-    pub(super) fn end_help(&self, label: &str, text: &str, ok: bool, start: Instant) {
+    pub(super) fn end_part(&self, label: &str, text: &str, ok: bool, start: Instant) {
         self.publish(|p| {
             p.helping = false;
             p.steps.retain(|step| !(step.inner && step.status == StepStatus::Running));
-            if let Some(step) = p.steps.iter_mut().rev().find(|step| step.kind == StepKind::Helper && !step.inner) {
+            if let Some(step) = p.steps.iter_mut().rev().find(|step| step.holds()) {
                 step.label = label.into();
                 step.output = Some(kept(text));
                 step.status = if ok { StepStatus::Done } else { StepStatus::Failed };
@@ -351,13 +351,13 @@ impl Worker {
             ToolCall::ReadFile { path } => self.read_through(path, desk),
             ToolCall::RunCommand { .. } => {
                 *asked += 1;
-                Ok(told(&self.act(call, *asked, false)))
+                Ok(told(&self.act(call, *asked, false, false)))
             }
             _ => Ok(told(&self.run_tool_step(call, None, false))),
         }
     }
 
-    fn look_online(&self, call: &ToolCall, errand: &Errand<'_>, cited: &mut Vec<String>) -> String {
+    pub(super) fn look_online(&self, call: &ToolCall, errand: &Errand<'_>, cited: &mut Vec<String>) -> String {
         let mut found = String::new();
         let url = match call {
             ToolCall::WebSearch { query } => Err(query.clone()),

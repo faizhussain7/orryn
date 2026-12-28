@@ -150,19 +150,23 @@ Settings, downloaded models and browsing data are ordinary files. The details ar
 **Chat and models**
 - Every step of a reply is kept in order: thoughts, tools, searches and results.
 - Two models can answer the same question side by side.
-- Editing a message keeps every version. Chats can be named, pinned and put in folders.
+- Editing a message keeps every version. Chats can be named, pinned and put in projects, which share instructions and files.
 - Attachments up to 60 MB, and up to four photos in a message with a model that can see.
 - Thinking on Auto, always on, off or limited in length. Long tasks have no fixed number of steps.
+- Chats, memories and projects can stay the same on your phone and computer, over your own network and without an account. Off until you switch it on, on both.
 - A backup that only your password opens, for moving to another phone or computer.
 
 **Getting things done**
 - Reads your calendar, contacts, battery, location and more, and changes settings such as volume, theme or Wi-Fi. Each private source needs your permission. Windows has no contacts or calendar access.
 - Finds, reads and saves files, with **Undo** for the files it saved. It can also use the terminal step by step.
 - Helpers take a separate job, such as reading a whole long file, and bring back a short result.
+- A cloud model can write a small program that uses many tools in one go. It runs in a closed space, follows the same permissions, and only what it prints goes to the model.
+- Takes a screenshot when you ask, plays, pauses and skips music, and sets alarms on Android.
 - You set the pace: **Ask first**, **Auto edits**, **Auto run** or **Full auto**. Full auto does almost everything without asking, so use it only for work you trust.
 
 **Talking**
 - Talk over it and it stops to listen. Ten voices, live translation between two languages, and "Hey Orryn" if you turn it on.
+- Meeting notes: Orryn listens, writes down what is said, and turns it into a summary, decisions and tasks. The sound is never saved.
 - Routines start with a short phrase or at a set time while Orryn is running.
 - "What is on this screen?" reads the app in front. **Insert** puts a reply into the box you were typing in.
 
@@ -224,7 +228,8 @@ cargo build --release --manifest-path browser/Cargo.toml --target-dir target
 ## Known limits
 
 - Speed and quality depend on the model and the device. Models that fit on a phone or laptop are small, so check answers that matter.
-- The pointer in your apps, the cloud sign-ins and linking your devices are new and have not been tried by hand on many devices yet.
+- The pointer in your apps, the cloud sign-ins, linking your devices and meeting notes are new and have not been tried by hand on many devices yet.
+- Meeting notes hear only what the microphone hears, so with headphones on a call the other people are missing. They do not mark who spoke.
 - On Android, models run on the processor. Graphics card support on Windows has been tried only with a software card on a build server.
 - Voice was tested on recordings, not with many real people and rooms. It needs about 407 MB of downloads.
 - Some services accept only apps they already know, so they cannot be connected yet.
