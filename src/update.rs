@@ -466,6 +466,17 @@ fn run(command: &mut std::process::Command) -> Result<(), String> {
 }
 
 #[cfg(target_os = "macos")]
+fn unpack(app: &Path, fresh: &Path) -> Result<(), String> {
+    use std::process::Command;
+
+    let _ = std::fs::remove_dir_all(fresh);
+    run(Command::new("/usr/bin/ditto").arg(app).arg(fresh))?;
+    run(Command::new("/usr/bin/xattr").arg("-cr").arg(fresh))?;
+    run(Command::new("/usr/bin/codesign").args(["--verify", "--deep", "--strict"]).arg(fresh))
+        .map_err(|_| "The update is damaged, so Orryn did not install it. Try again".into())
+}
+
+#[cfg(target_os = "macos")]
 fn install(image: &Path, work: &Path) -> Result<(), String> {
     use std::process::Command;
 
@@ -482,15 +493,7 @@ fn install(image: &Path, work: &Path) -> Result<(), String> {
         ])
         .arg(&mount)
         .arg(image))?;
-    let _ = std::fs::remove_dir_all(&fresh);
-    let copied = run(Command::new("/usr/bin/ditto")
-        .arg(mount.join("Orryn.app"))
-        .arg(&fresh))
-    .and_then(|()| {
-        run(Command::new("/usr/bin/codesign")
-            .args(["--verify", "--deep", "--strict"])
-            .arg(&fresh))
-    });
+    let copied = unpack(&mount.join("Orryn.app"), &fresh);
     let _ = run(Command::new("/usr/bin/hdiutil")
         .args(["detach", "-force"])
         .arg(&mount));
@@ -589,6 +592,34 @@ mod tests {
         ];
         assert_eq!(newest(releases, "0.7.0").unwrap().version, "0.10.0");
         assert!(newest(vec![listed("v0.7.0", false, "0.7.0")], "0.7.0").is_none());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn an_app_with_a_finder_tag_can_still_be_installed() {
+        use std::process::Command;
+
+        let dir = std::env::temp_dir().join(format!("orryn-update-{}", std::process::id()));
+        let (app, fresh) = (dir.join("Orryn.app"), dir.join(".Orryn-new.app"));
+        let inside = app.join("Contents/MacOS");
+        std::fs::create_dir_all(&inside).unwrap();
+        std::fs::copy("/usr/bin/true", inside.join("orryn")).unwrap();
+        std::fs::write(
+            app.join("Contents/Info.plist"),
+            "<?xml version=\"1.0\"?><plist version=\"1.0\"><dict><key>CFBundleExecutable</key><string>orryn</string><key>CFBundleIdentifier</key><string>test.orryn</string></dict></plist>",
+        )
+        .unwrap();
+        run(Command::new("/usr/bin/codesign").args(["--force", "--sign", "-"]).arg(&app)).unwrap();
+        let tag = format!("{}10{}", "0".repeat(16), "0".repeat(46));
+        run(Command::new("/usr/bin/xattr").args(["-wx", "com.apple.FinderInfo", &tag]).arg(&app)).unwrap();
+        let tagged = run(Command::new("/usr/bin/codesign").args(["--verify", "--deep", "--strict"]).arg(&app));
+        let done = unpack(&app, &fresh);
+        std::fs::write(fresh.join("Contents/Info.plist"), "changed").unwrap();
+        let changed = unpack(&fresh, &dir.join("again.app"));
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(tagged.is_err(), "the tag no longer matters, so this test proves nothing");
+        assert_eq!(done, Ok(()));
+        assert!(changed.is_err(), "a changed app was accepted");
     }
 
     #[test]

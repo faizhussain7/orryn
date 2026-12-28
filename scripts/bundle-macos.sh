@@ -95,4 +95,14 @@ rm -rf "$DMG"
 python3 -m venv "$TOOLS"
 "$TOOLS/bin/pip" install --quiet --disable-pip-version-check dmgbuild==2.0.0 ds_store==1.3.4 mac_alias==2.2.4
 "$TOOLS/bin/dmgbuild" -s packaging/macos/disk.py -D app="$APP" -D here="$ROOT/packaging/macos" Orryn "$DMG" >/dev/null
+MOUNT="$ROOT/dist/dmg-check"
+mkdir -p "$MOUNT"
+hdiutil attach -nobrowse -readonly -noautoopen -mountpoint "$MOUNT" "$DMG" >/dev/null
+CHECKED=0
+codesign --verify --deep --strict "$MOUNT/Orryn.app" || CHECKED=1
+hdiutil detach -force "$MOUNT" >/dev/null
+if [[ "$CHECKED" != 0 ]]; then
+  echo "Installed copies of Orryn could not update from this disk image" >&2
+  exit 1
+fi
 echo "Built $DMG"
