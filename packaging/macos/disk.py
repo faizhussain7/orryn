@@ -6,7 +6,6 @@ APP = Path(defines["app"])
 format = "UDZO"
 files = [str(APP)]
 symlinks = {"Applications": "/Applications"}
-hide_extensions = [APP.name]
 icon = str(HERE / "Orryn.icns")
 
 background = str(HERE / "background.png")
