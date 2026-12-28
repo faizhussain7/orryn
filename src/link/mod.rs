@@ -2,8 +2,10 @@ pub mod find;
 pub mod guest;
 pub mod host;
 pub mod meet;
+pub mod share;
 #[cfg(test)]
 mod tests;
+pub mod things;
 mod wire;
 
 use std::borrow::Cow;
@@ -34,6 +36,8 @@ pub struct Device {
     pub seen: i64,
     #[serde(default)]
     pub tasks: bool,
+    #[serde(default)]
+    pub sync: bool,
 }
 
 impl Device {
@@ -76,6 +80,11 @@ enum Asked<'a> {
     Work { job: Cow<'a, str> },
     Answer { id: u64, yes: bool },
     Stop,
+    Index,
+    Fetch(Vec<things::Key>),
+    Picture(String),
+    Keep(Vec<things::Change>),
+    Given(Option<String>),
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -98,6 +107,11 @@ enum Told {
     Settled,
     Done(String),
     Refused(String),
+    Index(things::Index),
+    Things(Vec<Option<things::Found>>),
+    Picture(Option<String>),
+    Want(String),
+    Kept(Vec<Option<String>>),
 }
 
 static CHANGED: AtomicBool = AtomicBool::new(false);

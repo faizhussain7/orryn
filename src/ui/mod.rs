@@ -1057,6 +1057,7 @@ impl App {
             tx.haptic(Haptic::Notify(rune::HapticOutcome::Success));
             self.suggest_follow_ups();
             self.learn_chats();
+            crate::link::share::hurry();
         }
         changed |= self.follow.changed();
         changed |= self.ring_timers(tx);
@@ -1117,6 +1118,11 @@ impl App {
         changed |= self.keep_notes(false);
         changed |= self.watch_clouds();
         changed |= self.watch_devices(tx);
+        if !self.frozen
+            && let Some(left) = crate::link::share::tend(&self.state)
+        {
+            tx.wake_after(left);
+        }
         changed |= crate::mcp::changed() | self.services.found.changed() | self.shelf.changed();
 
         self.save_frame(tx);

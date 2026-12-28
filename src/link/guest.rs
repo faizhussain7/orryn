@@ -14,7 +14,7 @@ use crate::llm::{self, ChatMsg, GenerationStats, InferenceEngine, Wish};
 use crate::state::SharedState;
 
 const TICK: Duration = Duration::from_millis(100);
-const SILENCE: Duration = Duration::from_secs(25);
+pub(super) const SILENCE: Duration = Duration::from_secs(25);
 const GOODBYE: Duration = Duration::from_secs(6);
 const NOW: &str = "now";
 
@@ -27,7 +27,7 @@ pub(super) fn keep(partner: &Partner, at: SocketAddr, state: &SharedState) {
     crate::cloud::refresh(&id, state);
 }
 
-fn explain(name: &str, trouble: &Trouble) -> String {
+pub(super) fn explain(name: &str, trouble: &Trouble) -> String {
     match trouble {
         Trouble::Away => format!("{name} cannot be reached. It may be asleep, or on another network"),
         Trouble::Unknown => format!("{name} does not know this device any more. Remove it here and connect it again"),
@@ -35,7 +35,7 @@ fn explain(name: &str, trouble: &Trouble) -> String {
     }
 }
 
-fn reach(account: &Account, state: &SharedState) -> Result<Line, String> {
+pub(super) fn reach(account: &Account, state: &SharedState) -> Result<Line, String> {
     let secret = key(&account.key).ok_or_else(|| explain(&account.name, &Trouble::Unknown))?;
     let known = account.base.parse::<SocketAddr>().ok();
     let first = known.map(|at| Line::call(at, Some(&secret)));

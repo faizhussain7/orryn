@@ -395,13 +395,18 @@ impl Chat {
         if self.pending() {
             return false;
         }
-        let newer = {
+        let brought = !state.read().brought.is_empty()
+            && std::mem::take(&mut state.write().brought).contains(&self.session_id);
+        let mine = {
             let state = state.read();
             let mine = state.sessions.iter().find(|session| session.id == self.session_id);
-            mine.filter(|session| session.newest() >= self.next_id).cloned()
+            mine.filter(|session| brought || session.newest() >= self.next_id).cloned()
         };
-        let Some(session) = newer else {
-            return false;
+        let Some(session) = mine else {
+            if brought {
+                self.clear();
+            }
+            return brought;
         };
         let (attachment, photos) = (self.attachment.take(), std::mem::take(&mut self.photos));
         self.load(session);

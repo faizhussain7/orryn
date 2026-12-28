@@ -10,6 +10,7 @@ use super::rows::{group, line, opener, pressable, waits};
 use crate::cloud::{self as hub, Account, Phase};
 use crate::link::find::{self, Found};
 use crate::link::meet::{self, Stage};
+use crate::link::share::{self, SYNC};
 use crate::link::{Device, PORT, SERVES, guest, host, own_address};
 
 const SHARE: &str = "Let my other devices use this computer";
@@ -295,19 +296,30 @@ fn unfolds(app: &App, pal: &Pal, id: &str, title: &str, words: String, ink: rune
     (head, open)
 }
 
+fn clock(at: i64) -> String {
+    use chrono::{Local, TimeZone};
+    Local.timestamp_opt(at, 0).single().map(|at| at.format("%H:%M").to_string()).unwrap_or_default()
+}
+
 fn device(app: &App, pal: &Pal, kit: &Kit, device: &Device) -> El {
     let (head, open) = unfolds(app, pal, &device.id, &device.name, last(device), pal.muted);
     let all = col().key(format!("device-{}", device.id)).w_full().shrink().child(head);
     if !open {
         return all;
     }
-    let (id, gone) = (device.id.clone(), device.id.clone());
+    let (id, gone, same) = (device.id.clone(), device.id.clone(), device.id.clone());
     let flip = move |app: &mut App, tx: &mut Tx| {
         app.state.write().change_device(&id, |device| device.tasks = !device.tasks);
         app.tap(tx);
     };
     let control = Switch::new(device.tasks).label(TASKS).hide_label().on_toggle_tx(flip.clone()).build(kit).key("device-tasks");
     let hint = "It works here with this computer's apps and files. Anything that needs your OK is asked on that device";
+    let join = move |app: &mut App, tx: &mut Tx| {
+        app.state.write().change_device(&same, |device| device.sync = !device.sync);
+        app.tap(tx);
+    };
+    let both = Switch::new(device.sync).label(SYNC).hide_label().on_toggle_tx(join.clone()).build(kit).key("device-sync");
+    let same = "Chats, memories and projects become the same on both. Turn it on there too";
     let remove = button(pal, "device-remove", "Remove", Kind::Danger).on_press(move |app: &mut App, tx: &mut Tx| {
         app.state.write().drop_device(&gone);
         app.devices.open = None;
@@ -319,6 +331,7 @@ fn device(app: &App, pal: &Pal, kit: &Kit, device: &Device) -> El {
             .w_full()
             .transition(unfold())
             .child(pressable(pal, line(pal, TASKS, hint, control), TASKS).on_press(flip))
+            .child(pressable(pal, line(pal, SYNC, same, both), SYNC).on_press(join))
             .child(acts([remove]).px(16.0).pt(4.0).pb(16.0)),
     )
 }
@@ -338,7 +351,30 @@ fn state_of(app: &App, pal: &Pal, account: &Account, phase: &Phase) -> (String, 
     (words, pal.muted)
 }
 
-fn computer(app: &App, pal: &Pal, account: &Account) -> El {
+fn in_step(pal: &Pal, kit: &Kit, account: &Account) -> El {
+    let name = &account.name;
+    let id = account.id.clone();
+    let flip = move |app: &mut App, tx: &mut Tx| {
+        app.state.write().change_cloud(&id, |account| account.sync = !account.sync);
+        share::start(&id, &app.state);
+        app.tap(tx);
+        tx.request_poll();
+    };
+    let phase = share::phase(&account.id).filter(|_| account.sync);
+    let trouble = match &phase {
+        Some(share::Phase::Failed(words)) => Some(label(words, 12.5, pal.danger).w_full().wrap().px(16.0).pb(8.0).role("alert")),
+        _ => None,
+    };
+    let hint = match phase {
+        Some(share::Phase::Busy) => "Syncing now…".to_string(),
+        Some(share::Phase::Done(at)) => format!("The same on both, checked at {}", clock(at)),
+        _ => format!("Chats, memories and projects become the same here and on {name}. Turning it on deletes nothing"),
+    };
+    let control = Switch::new(account.sync).label(SYNC).hide_label().on_toggle_tx(flip.clone()).build(kit).key("device-sync");
+    col().w_full().child(pressable(pal, line(pal, SYNC, hint, control), SYNC).on_press(flip)).children(trouble)
+}
+
+fn computer(app: &App, pal: &Pal, kit: &Kit, account: &Account) -> El {
     let phase = hub::phase(&account.id);
     let (words, ink) = state_of(app, pal, account, &phase);
     let (head, open) = unfolds(app, pal, &account.id, &account.name, words, ink);
@@ -371,6 +407,7 @@ fn computer(app: &App, pal: &Pal, account: &Account) -> El {
     let (again, gone) = (account.id.clone(), account.id.clone());
     let refresh = button(pal, "device-refresh", "Check again", Kind::Secondary).on_press(move |app: &mut App, tx: &mut Tx| {
         hub::refresh(&again, &app.state);
+        share::start(&again, &app.state);
         app.tap(tx);
         tx.request_poll();
     });
@@ -385,6 +422,7 @@ fn computer(app: &App, pal: &Pal, account: &Account) -> El {
             .w_full()
             .transition(unfold())
             .child(model)
+            .child(in_step(pal, kit, account))
             .child(said(pal, tasks).px(16.0).py(4.0))
             .child(acts([refresh, remove]).px(16.0).pt(8.0).pb(16.0)),
     )
@@ -413,8 +451,8 @@ pub fn page(app: &App, pal: &Pal, kit: &Kit) -> Vec<El> {
     let mut parts = vec![
         label(
             mobile(
-                "Use the bigger model on your own computer from this phone, and give that computer tasks. It works over your own network, without an account, and everything between the two is encrypted.",
-                "Use this computer's model from your phone or another computer, and give it tasks from there. It works over your own network, without an account, and everything between the two is encrypted.",
+                "Use the bigger model on your own computer from this phone, and give that computer tasks, and keep your chats the same on both. It works over your own network, without an account, and everything between the two is encrypted.",
+                "Use this computer's model from your phone or another computer, and give it tasks from there, and keep your chats the same on both. It works over your own network, without an account, and everything between the two is encrypted.",
             ),
             14.0,
             pal.secondary,
@@ -430,7 +468,7 @@ pub fn page(app: &App, pal: &Pal, kit: &Kit) -> Vec<El> {
     } else {
         "When a computer cannot be reached, a model on this device answers instead, unless you turned that off in Cloud models."
     };
-    let mut rows: Vec<El> = computers.iter().map(|one| computer(app, pal, one)).collect();
+    let mut rows: Vec<El> = computers.iter().map(|one| computer(app, pal, kit, one)).collect();
     rows.push(visiting(app, pal, kit));
     parts.push(group(pal, mobile("Your computers", "Your other computers"), note, rows));
     parts

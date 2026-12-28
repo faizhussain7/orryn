@@ -348,6 +348,7 @@ pub(super) fn greet(line: &Line, state: &SharedState) {
                 since: chrono::Utc::now().timestamp(),
                 seen: 0,
                 tasks: true,
+                sync: false,
             };
             state.write().add_device(device);
             HERE.turn_if(turn, Stage::Met(partner.name.clone()));

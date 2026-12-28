@@ -6,13 +6,14 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::cloud::{self, Account, Service};
-use crate::link::Device;
 use crate::crypto::VaultKey;
 use crate::device::DeviceProfile;
 use crate::models::{
     CatalogFilter, DownloadProgress, ModelId, ModelInfo, ModelStatus, fallback_catalog,
     is_runnable_gguf, local_path,
 };
+use crate::link::Device;
+use crate::link::things::{Grave, Key, Kind, Tie};
 use crate::mcp::Server;
 use crate::paths;
 use crate::projects::Project;
@@ -21,6 +22,10 @@ use crate::skills::{Origin, Skill, served};
 use crate::storage;
 use crate::ahead::Ahead;
 use crate::suggest::Starters;
+
+mod together;
+
+pub use together::Brought;
 
 const TASKS: usize = 60;
 
@@ -334,6 +339,9 @@ pub struct OrrynState {
     pub clouds: Vec<Account>,
     pub devices: Vec<Device>,
     pub projects: Vec<Project>,
+    pub ties: Vec<Tie>,
+    pub graves: Vec<Grave>,
+    pub brought: Vec<String>,
     pub skills: Vec<Skill>,
     pub model_status: HashMap<ModelId, ModelStatus>,
     pub downloads: HashMap<ModelId, DownloadProgress>,
@@ -402,6 +410,8 @@ impl OrrynState {
         let clouds = storage::load_vault::<Account>(&dir, storage::CLOUDS_ENC, storage::CLOUDS_PLAIN, &key);
         let devices = storage::load_vault::<Device>(&dir, storage::DEVICES_ENC, storage::DEVICES_PLAIN, &key);
         let projects = storage::load_vault::<Project>(&dir, storage::PROJECTS_ENC, storage::PROJECTS_PLAIN, &key);
+        let ties = storage::load_vault::<Tie>(&dir, storage::TIES_ENC, storage::TIES_PLAIN, &key);
+        let graves = storage::load_vault::<Grave>(&dir, storage::GRAVES_ENC, storage::GRAVES_PLAIN, &key);
 
         let mut state = Self {
             starters: starters.items,
@@ -415,6 +425,9 @@ impl OrrynState {
             devices: devices.items,
             projects_locked: projects.locked,
             projects: projects.items,
+            ties: ties.items,
+            graves: graves.items,
+            brought: Vec::new(),
             skills: crate::skills::all(),
             settings,
             storage_warning: memories.warning.or(sessions.warning).or(projects.warning),
@@ -456,6 +469,9 @@ impl OrrynState {
             clouds: Vec::new(),
             devices: Vec::new(),
             projects: Vec::new(),
+            ties: Vec::new(),
+            graves: Vec::new(),
+            brought: Vec::new(),
             skills: Vec::new(),
             model_status: HashMap::new(),
             downloads: HashMap::new(),
@@ -618,6 +634,11 @@ impl OrrynState {
             self.memories.remove(0);
         }
         saved
+    }
+
+    pub fn forget_memory(&mut self, id: &str) -> Result<(), String> {
+        self.lose(&Key::new(Kind::Memory, id));
+        self.save_memories()
     }
 
     pub fn add_memories(&mut self, found: Vec<MemoryItem>) -> Result<usize, String> {
@@ -783,6 +804,7 @@ impl OrrynState {
                 id: known.id.clone(),
                 picked: std::mem::take(&mut known.picked),
                 any_rules: known.any_rules,
+                sync: known.sync,
                 ..account
             };
             *known = fresh;
@@ -802,14 +824,20 @@ impl OrrynState {
         };
         let before = account.clone();
         change(account);
-        if *account != before {
+        let changed = *account != before;
+        let left = before.sync && !account.sync;
+        if changed {
             self.write_clouds();
+        }
+        if left {
+            self.out_of_step();
         }
     }
 
     pub fn drop_cloud(&mut self, id: &str) {
         self.clouds.retain(|account| account.id != id);
         self.write_clouds();
+        self.out_of_step();
     }
 
     fn write_clouds(&mut self) {
@@ -839,14 +867,20 @@ impl OrrynState {
         };
         let before = device.clone();
         change(device);
-        if *device != before {
+        let changed = *device != before;
+        let left = before.sync && !device.sync;
+        if changed {
             self.write_devices();
+        }
+        if left {
+            self.out_of_step();
         }
     }
 
     pub fn drop_device(&mut self, id: &str) {
         self.devices.retain(|device| device.id != id);
         self.write_devices();
+        self.out_of_step();
     }
 
     fn write_devices(&mut self) {
@@ -1032,11 +1066,15 @@ impl OrrynState {
         }
         if let Some(at) = self.projects.iter().position(|project| project.name == from) {
             let moved = self.projects.remove(at);
+            let id = moved.id.clone();
             if let Some(to) = &to {
                 match self.projects.iter_mut().find(|project| project.name == *to) {
                     Some(known) => known.absorb(moved),
                     None => self.projects.push(Project { name: to.clone(), updated_at: chrono::Utc::now().timestamp(), ..moved }),
                 }
+            }
+            if self.projects.iter().all(|project| project.id != id) {
+                self.bury(Kind::Project, &id);
             }
             self.write_projects();
         }
@@ -1061,7 +1099,7 @@ impl OrrynState {
     }
 
     pub fn delete_session(&mut self, id: &str) {
-        self.sessions.retain(|s| s.id != id);
+        self.lose(&Key::new(Kind::Chat, id));
         self.save_sessions();
     }
 

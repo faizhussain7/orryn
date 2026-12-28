@@ -1,3 +1,5 @@
+mod share;
+
 use std::net::{Ipv4Addr, SocketAddr, TcpListener};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -158,6 +160,7 @@ fn computer(replies: &[&str], tasks: bool) -> Pair {
         since: 0,
         seen: 0,
         tasks,
+        sync: false,
     };
     {
         let mut state = computer.state.write();

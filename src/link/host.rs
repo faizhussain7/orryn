@@ -191,7 +191,8 @@ fn serve(line: &Line, device: &Device, state: &SharedState) {
         }
         Asked::Think(thought) => think(line, device, state, &thought),
         Asked::Work { job } => work(line, device, state, &job),
-        Asked::Answer { .. } | Asked::Stop => {}
+        Asked::Index => super::share::serve(line, device, state),
+        _ => {}
     }
 }
 

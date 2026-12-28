@@ -938,6 +938,7 @@ fn devices(app: &mut App) {
         models: vec![model],
         picked: vec!["now".into()],
         tasks: true,
+        sync: true,
         ..Account::new(Service::Computer, "192.168.1.20:47632", "sample")
     };
     let mut state = app.state.write();
@@ -952,6 +953,7 @@ fn devices(app: &mut App) {
         since: 0,
         seen: 0,
         tasks: true,
+        sync: true,
     }];
     state.sync_engine_label();
 }

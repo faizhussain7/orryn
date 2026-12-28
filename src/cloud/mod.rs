@@ -188,6 +188,8 @@ pub struct Account {
     pub any_rules: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub tasks: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sync: bool,
 }
 
 impl Account {
@@ -207,6 +209,7 @@ impl Account {
             picked: Vec::new(),
             any_rules: false,
             tasks: false,
+            sync: false,
         }
     }
 
