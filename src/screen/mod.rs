@@ -20,7 +20,7 @@ pub use rules::{already_open, browser, check};
 use rules::{blocked, under};
 use steps::{Place, Step, Target, Way};
 
-const PHONE: bool = cfg!(any(target_os = "android", target_os = "ios"));
+pub const PHONE: bool = cfg!(any(target_os = "android", target_os = "ios"));
 const SHOWN: usize = if PHONE { 40 } else { 60 };
 const LABEL: usize = if PHONE { 60 } else { 100 };
 const TYPED: usize = 4_000;
@@ -808,9 +808,9 @@ impl Work {
         self.told.app.clear();
     }
 
-    pub fn finish(&self, answer: &str) {
+    pub fn finish(&self, answer: &str, saved: Vec<crate::files::Saved>) {
         let end = if self.stopped() { show::End::stopped() } else { show::End::told(answer, self.well) };
-        show::finish(&self.stop, end);
+        show::finish(&self.stop, end.with(saved));
     }
 }
 

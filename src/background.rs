@@ -6,7 +6,9 @@ use parking_lot::Mutex;
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 
 use crate::agent::{Answer, Progress, StepKind, StepStatus, Turn};
+use crate::genui::UiBlock;
 use crate::reasoning;
+use crate::screen::{PHONE, show};
 use crate::tools::Approval;
 
 const TITLE: usize = 60;
@@ -39,7 +41,8 @@ pub struct View {
     pub status: String,
     pub steps: Vec<String>,
     pub done: usize,
-    pub chip: &'static str,
+    pub chip: String,
+    pub part: Option<(usize, usize)>,
     pub started: i64,
     pub ask: Option<Question>,
 }
@@ -264,10 +267,18 @@ fn question(live: &Live, ask: &Approval) -> Question {
     }
 }
 
+fn part(blocks: &[UiBlock]) -> Option<(usize, usize)> {
+    blocks.iter().find_map(|block| match block {
+        UiBlock::Plan { steps, done } if steps.len() > 1 => Some(((done + 1).min(steps.len()), steps.len())),
+        _ => None,
+    })
+}
+
 fn view(live: &Live) -> View {
     let Progress {
-        text, steps, ask, ..
+        text, steps, ask, blocks, ..
     } = live.turn.snapshot();
+    let part = part(&blocks);
     let finished: Vec<String> = steps
         .iter()
         .filter(|step| {
@@ -301,7 +312,8 @@ fn view(live: &Live) -> View {
         status,
         steps: finished[done.saturating_sub(SHOWN_STEPS)..].to_vec(),
         done,
-        chip,
+        chip: part.filter(|_| ask.is_none()).map_or_else(|| chip.into(), |(at, all)| format!("{at} of {all}")),
+        part,
         started: live.started,
         ask: ask.as_ref().map(|ask| question(live, ask)),
     }
@@ -311,7 +323,7 @@ fn waiting(wait: &Wait) -> View {
     View {
         title: wait.title.clone(),
         status: "Finish in your browser".into(),
-        chip: "Sign in",
+        chip: "Sign in".into(),
         started: wait.started,
         ..View::default()
     }
@@ -337,6 +349,8 @@ fn watch() {
             }
             shown
         };
+        let apart = !PHONE && !rune_notify::app_focused();
+        show::small(now.as_ref().filter(|now| apart && now.part.is_some()).map_or("", |now| &now.chip));
         let Some(now) = now else {
             crate::notify::settled();
             return;
@@ -390,6 +404,16 @@ mod tests {
             readable(reply),
             "Top apps\nHere are three apps using memory:\nCursor, 3.3%\n• one\n• two\n3. third\n4. fourth\nDone"
         );
+    }
+
+    #[test]
+    fn a_plan_says_which_step_it_is_at() {
+        let plan = |all: usize, done| [UiBlock::Plan { steps: vec!["Read".into(); all], done }];
+        assert_eq!(part(&plan(5, 0)), Some((1, 5)));
+        assert_eq!(part(&plan(5, 2)), Some((3, 5)));
+        assert_eq!(part(&plan(5, 5)), Some((5, 5)));
+        assert_eq!(part(&plan(1, 0)), None);
+        assert_eq!(part(&[]), None);
     }
 
     #[test]

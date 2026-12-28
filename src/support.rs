@@ -9,6 +9,7 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const PAYPAL_LINK: &str = "https://www.paypal.com/qrcodes/p2pqrc/CR7X8Q3Z78SU6";
 pub const AMOUNTS: [u32; 4] = [50, 100, 200, 0];
 pub const HOME: &str = "https://github.com/faizhussain7/orryn";
+pub const CLIENT: &str = "https://faizhussain7.github.io/orryn/client.json";
 pub const NEWS: &str = "https://github.com/faizhussain7/orryn/releases";
 pub const PRIVACY: &str = "https://github.com/faizhussain7/orryn/blob/main/SECURITY.md";
 pub const NOTICES: &str = "https://github.com/faizhussain7/orryn/blob/main/THIRD_PARTY_NOTICES.md";

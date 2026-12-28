@@ -861,11 +861,7 @@ impl App {
                 written,
                 before,
             } => {
-                let outcome = crate::files::undo(&path, &written, before.as_deref());
-                if outcome.is_ok() {
-                    self.checked.insert(format!("undone {path} {written}"));
-                }
-                report(self, outcome, tx);
+                report(self, crate::files::undo(&path, &written, before.as_deref()), tx);
             }
             GenUiAction::WriteFile { path, text } => {
                 report(self, crate::files::write(&path, &text), tx)

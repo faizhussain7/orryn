@@ -347,7 +347,7 @@ pub fn block(app: &App, pal: &Pal, kit: &Kit, block: &UiBlock, key: &str, width:
             written,
             before,
         } => {
-            let undone = app.checked.contains(&format!("undone {path} {written}"));
+            let undone = crate::files::undone(path, written);
             let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
             let note = match (undone, before) {
                 (true, _) => "Undone",

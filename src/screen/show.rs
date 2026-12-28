@@ -6,11 +6,13 @@ use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 
 use super::pointer::{Area, Look, Picture, Pointer, Spot};
+use crate::files::{self, Saved};
 use crate::tools::Approval;
 
 const TITLE: usize = 90;
 const SUB: usize = 140;
 const STAYS: f64 = 3.0;
+const CHOOSING: f64 = 6.0;
 const READING: f64 = 0.045;
 const AGREED: f64 = 2.5;
 const YOURS: &str = if super::PHONE { "Your turn" } else { "You have the mouse" };
@@ -49,6 +51,7 @@ impl Pace {
 pub enum Mode {
     #[default]
     Rest,
+    Small,
     Work,
     Yours,
     Lost,
@@ -81,6 +84,7 @@ pub struct Shown {
     pub display: i64,
     pub room: Spot,
     pub away: bool,
+    pub undo: bool,
     #[serde(skip)]
     pub holds: Option<Area>,
 }
@@ -104,6 +108,8 @@ struct Show {
     ends: Option<f64>,
     spoken: bool,
     agreed: Option<f64>,
+    saved: Vec<Saved>,
+    small: String,
 }
 
 static SHOW: LazyLock<Mutex<Show>> = LazyLock::new(Mutex::default);
@@ -137,6 +143,7 @@ impl Show {
             self.shown = Shown { mode: Mode::Work, title: "Working…".into(), display, room, ..Shown::default() };
             self.ends = None;
             self.agreed = None;
+            self.saved.clear();
         }
         self.stops.push(stop.clone());
     }
@@ -248,10 +255,38 @@ impl Show {
             return;
         }
         self.shown.mode = Mode::Done;
-        self.shown.title = cut(&end.title, TITLE);
-        self.shown.sub = cut(&end.sub, SUB);
+        self.shown.undo = !end.saved.is_empty();
+        self.saved = end.saved;
+        self.tell(now + long, &end.title, &end.sub);
+    }
+
+    fn tell(&mut self, now: f64, title: &str, sub: &str) {
+        self.shown.title = cut(title, TITLE);
+        self.shown.sub = cut(sub, SUB);
         let letters = self.shown.title.chars().count() + self.shown.sub.chars().count();
-        self.ends = Some(now + long + STAYS + letters as f64 * READING);
+        let stays = if self.shown.undo { CHOOSING } else { STAYS };
+        self.ends = Some(now + stays + letters as f64 * READING);
+    }
+
+    fn undo(&mut self, now: f64) -> Vec<Saved> {
+        self.shown.undo = false;
+        self.ends = self.ends.map(|_| now + STAYS);
+        std::mem::take(&mut self.saved)
+    }
+
+    fn undone(&mut self, now: f64, outcomes: &[Result<String, String>]) {
+        if self.shown.mode != Mode::Done {
+            return;
+        }
+        let failed: Vec<&String> = outcomes.iter().filter_map(|outcome| outcome.as_ref().err()).collect();
+        let well: Vec<&String> = outcomes.iter().flatten().collect();
+        let (title, sub) = match (well.as_slice(), failed.as_slice()) {
+            ([only], []) => ((*only).clone(), String::new()),
+            (all, []) => (format!("{} files are as they were before", all.len()), String::new()),
+            ([], [first, ..]) => ("That was not undone".into(), (*first).clone()),
+            (_, [first, ..]) => ("Not all of it was undone".into(), (*first).clone()),
+        };
+        self.tell(now, &title, &sub);
     }
 
     fn view(&mut self, now: f64) -> (Shown, Option<Duration>) {
@@ -262,7 +297,12 @@ impl Show {
         self.shown.holds = self.pointer.holding();
         let left = [self.ends.map(|ends| ends - now), self.pointer.returns(now)];
         let next = left.into_iter().flatten().reduce(f64::min);
-        (self.shown.clone(), next.map(|next| Duration::from_secs_f64(next.max(0.001))))
+        let shown = if self.shown.mode == Mode::Rest && !self.small.is_empty() && !self.spoken {
+            Shown { mode: Mode::Small, title: self.small.clone(), ..Shown::default() }
+        } else {
+            self.shown.clone()
+        };
+        (shown, next.map(|next| Duration::from_secs_f64(next.max(0.001))))
     }
 }
 
@@ -271,6 +311,7 @@ pub struct End {
     pub title: String,
     pub sub: String,
     pub good: bool,
+    pub saved: Vec<Saved>,
 }
 
 impl End {
@@ -291,11 +332,16 @@ impl End {
             title: title.trim_end_matches('.').to_string(),
             sub: if rest.is_empty() { lines.next().unwrap_or_default().to_string() } else { rest.to_string() },
             good,
+            saved: Vec::new(),
         }
     }
 
     pub fn stopped() -> Self {
-        Self { title: "Stopped".into(), sub: "Nothing more was pressed or typed".into(), good: false }
+        Self { title: "Stopped".into(), sub: "Nothing more was pressed or typed".into(), ..Self::default() }
+    }
+
+    pub fn with(self, saved: Vec<Saved>) -> Self {
+        Self { saved, ..self }
     }
 }
 
@@ -431,6 +477,21 @@ pub fn close() {
     change(|show| show.ends = show.ends.and(Some(0.0)));
 }
 
+pub fn undo() {
+    let saved = change(|show| show.undo(now()));
+    let outcomes: Vec<_> =
+        saved.iter().map(|one| files::undo(&one.path, &one.written, one.before.as_deref())).collect();
+    if !outcomes.is_empty() {
+        change(|show| show.undone(now(), &outcomes));
+    }
+}
+
+pub fn small(text: &str) {
+    if SHOW.lock().small != text {
+        change(|show| show.small = text.to_string());
+    }
+}
+
 pub fn tune(pace: Pace) {
     SHOW.lock().pointer.pace = pace.share();
 }
@@ -523,6 +584,53 @@ mod tests {
         show.ask(&stop, &asking(1), Box::new(|_| {}));
         show.yours(true);
         assert_eq!(show.shown.mode, Mode::Work);
+    }
+
+    fn file(path: &str) -> Saved {
+        Saved { path: path.into(), written: "mark".into(), before: None }
+    }
+
+    #[test]
+    fn saved_files_can_be_put_back_from_the_bar_once() {
+        let (mut show, stop) = working();
+        show.finish(3.0, &stop, End::told("Your report is ready.", true).with(vec![file("a.md"), file("b.md")]));
+        let (shown, wake) = show.view(3.1);
+        assert!(shown.undo && shown.mode == Mode::Done && wake.is_some());
+        assert_eq!(show.undo(4.0).len(), 2);
+        assert!(show.undo(4.0).is_empty());
+        show.undone(4.0, &[Ok("Removed a.md".into()), Ok("Removed b.md".into())]);
+        let shown = show.view(4.1).0;
+        assert_eq!((shown.title.as_str(), shown.undo), ("2 files are as they were before", false));
+        show.undone(4.2, &[Ok("Removed a.md".into())]);
+        assert_eq!(show.view(4.3).0.title, "Removed a.md");
+        show.undone(4.4, &[Ok("Removed a.md".into()), Err("b.md was changed".into())]);
+        let shown = show.view(4.5).0;
+        assert_eq!((shown.title.as_str(), shown.sub.as_str()), ("Not all of it was undone", "b.md was changed"));
+        assert_eq!(show.view(40.0).0.mode, Mode::Rest);
+        show.begin(41.0, &Arc::default());
+        assert!(!show.view(41.1).0.undo);
+    }
+
+    #[test]
+    fn a_stopped_task_can_still_put_its_files_back() {
+        let (mut show, stop) = working();
+        show.finish(3.0, &stop, End::stopped().with(vec![file("a.md")]));
+        assert!(show.view(3.1).0.undo);
+    }
+
+    #[test]
+    fn quiet_work_is_a_small_sign_that_gives_way_to_everything_else() {
+        let mut show = Show { small: "3 of 5".into(), ..Show::default() };
+        let shown = show.view(1.0).0;
+        assert_eq!((shown.mode, shown.title.as_str(), shown.working()), (Mode::Small, "3 of 5", false));
+        let stop = Arc::default();
+        show.begin(1.1, &stop);
+        assert_eq!(show.view(1.2).0.mode, Mode::Work);
+        show.finish(2.0, &stop, End::told("Done.", true));
+        assert_eq!(show.view(2.5).0.mode, Mode::Done);
+        assert_eq!(show.view(20.0).0.mode, Mode::Small);
+        show.spoken = true;
+        assert_eq!(show.view(21.0).0.mode, Mode::Rest);
     }
 
     #[test]

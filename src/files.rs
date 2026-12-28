@@ -1,7 +1,10 @@
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
+use std::sync::LazyLock;
 use std::time::{Duration, Instant, SystemTime};
+
+use parking_lot::Mutex;
 
 const SEARCH_TIME: Duration = Duration::from_secs(5);
 const MAX_VISITED: usize = 250_000;
@@ -355,6 +358,7 @@ pub fn write(asked: &str, text: &str) -> Result<String, String> {
     Ok(format!("Saved {shown}"))
 }
 
+#[derive(Clone, Debug, PartialEq)]
 pub struct Saved {
     pub path: String,
     pub written: String,
@@ -428,6 +432,12 @@ fn put_back(path: &Path, shown: &str, written: &str, old: Option<&Path>) -> Resu
     }
 }
 
+static UNDONE: LazyLock<Mutex<HashSet<(String, String)>>> = LazyLock::new(Mutex::default);
+
+pub fn undone(asked: &str, written: &str) -> bool {
+    UNDONE.lock().contains(&(asked.to_string(), written.to_string()))
+}
+
 pub fn undo(asked: &str, written: &str, before: Option<&str>) -> Result<String, String> {
     let (path, shown) = writable(asked)?;
     let old = match before {
@@ -435,7 +445,9 @@ pub fn undo(asked: &str, written: &str, before: Option<&str>) -> Result<String, 
         Some(_) => return Err("The old version is no longer kept".into()),
         None => None,
     };
-    put_back(&path, &shown, written, old.as_deref())
+    let said = put_back(&path, &shown, written, old.as_deref())?;
+    UNDONE.lock().insert((asked.to_string(), written.to_string()));
+    Ok(said)
 }
 
 pub fn picture(asked: &str) -> Result<PathBuf, String> {
