@@ -36,7 +36,7 @@ const PATIENCE: Duration = Duration::from_secs(2);
 pub const FIND: &str = "find_tools";
 pub const USE: &str = "use_tool";
 pub const SKILL: &str = "use_skill";
-pub const COMPUTER: &str = "ask_computer";
+pub const DEVICE: &str = "ask_device";
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Offered {
@@ -48,6 +48,19 @@ pub struct Offered {
     pub about: String,
     pub input: Value,
     pub reads: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Other {
+    pub id: String,
+    pub name: String,
+    pub system: String,
+}
+
+impl Other {
+    fn shown(&self) -> String {
+        if self.system.is_empty() { self.name.clone() } else { format!("{} ({})", self.name, self.system) }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -64,7 +77,7 @@ pub struct Use {
 pub struct Added {
     pub tools: Vec<Offered>,
     skills: Vec<(String, String)>,
-    computers: Vec<(String, String)>,
+    devices: Vec<Other>,
     direct: bool,
     code: Option<Vec<Tool>>,
 }
@@ -94,7 +107,7 @@ pub(super) fn knows(name: &str) -> bool {
     match name {
         FIND | USE => !here.tools.is_empty() && !here.direct,
         SKILL => !here.skills.is_empty(),
-        COMPUTER => !here.computers.is_empty(),
+        DEVICE => !here.devices.is_empty(),
         CODE => here.code.is_some(),
         name => here.tools.iter().any(|tool| tool.name == name),
     }
@@ -102,7 +115,7 @@ pub(super) fn knows(name: &str) -> bool {
 
 pub(super) fn names() -> Vec<String> {
     let here = here();
-    let mut names: Vec<String> = [FIND, USE, SKILL, COMPUTER, CODE].into_iter().filter(|name| knows(name)).map(str::to_string).collect();
+    let mut names: Vec<String> = [FIND, USE, SKILL, DEVICE, CODE].into_iter().filter(|name| knows(name)).map(str::to_string).collect();
     if here.direct {
         names.extend(here.tools.iter().map(|tool| tool.name.clone()));
     }
@@ -276,7 +289,7 @@ fn best<T>(asked: &str, all: &[T], strong: impl Fn(&T) -> String, weak: impl Fn(
 impl Added {
     pub fn of(state: &OrrynState) -> Self {
         let mut taken: HashSet<String> = TOOLS.iter().map(|spec| spec.name.to_string()).collect();
-        taken.extend([FIND, USE, SKILL, COMPUTER, CODE].map(str::to_string));
+        taken.extend([FIND, USE, SKILL, DEVICE, CODE].map(str::to_string));
         let mut tools = Vec::new();
         for server in state.servers.iter().filter(|server| server.on && (mcp::LOCAL || matches!(server.way, Way::Link { .. }))) {
             let lead = Some(slug(&server.name)).filter(|lead| !lead.is_empty()).unwrap_or_else(|| "service".into());
@@ -309,12 +322,16 @@ impl Added {
             .filter(|skill| state.skill_on(skill))
             .map(|skill| (skill.name.clone(), skill.about.clone()))
             .collect();
-        let computers = state.computers().filter(|one| one.tasks && one.open()).map(|one| (one.id.clone(), one.name.clone()));
-        Self { tools, skills, computers: computers.collect(), direct: size <= TOOL_ROOM, code: None }
+        let devices = state.computers().filter(|one| one.tasks && one.open()).map(|one| Other {
+            id: one.id.clone(),
+            name: one.name.clone(),
+            system: one.system.clone(),
+        });
+        Self { tools, skills, devices: devices.collect(), direct: size <= TOOL_ROOM, code: None }
     }
 
     pub fn alone(self) -> Self {
-        Self { computers: Vec::new(), ..self }
+        Self { devices: Vec::new(), ..self }
     }
 
     pub fn with_code(self, device: bool, web: bool) -> Self {
@@ -328,7 +345,7 @@ impl Added {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.tools.is_empty() && self.skills.is_empty() && self.computers.is_empty()
+        self.tools.is_empty() && self.skills.is_empty() && self.devices.is_empty()
     }
 
     fn listed_skills(&self) -> (String, usize) {
@@ -379,19 +396,21 @@ impl Added {
                 json!({ "type": "object", "properties": { "name": name, "file": { "type": "string", "description": "A file of the skill, only if its instructions name it" } }, "required": ["name"] }),
             ));
         }
-        if !self.computers.is_empty() {
-            let names: Vec<&str> = self.computers.iter().map(|(_, name)| name.as_str()).collect();
+        if !self.devices.is_empty() {
+            let names: Vec<&str> = self.devices.iter().map(|one| one.name.as_str()).collect();
+            let listed: Vec<String> = self.devices.iter().map(Other::shown).collect();
             let mut fields = json!({ "job": { "type": "string", "description": "The whole task in the user's language, with every name and detail it needs, as it cannot see this chat" } });
             let mut needed = vec!["job"];
             if names.len() > 1 {
-                fields["computer"] = json!({ "type": "string", "enum": names });
-                needed.push("computer");
+                fields["device"] = json!({ "type": "string", "enum": names });
+                needed.push("device");
             }
             all.push(function(
-                COMPUTER,
+                DEVICE,
                 &format!(
-                    "Gives a task to Orryn on the user's other computer: {}. It uses the files, apps and commands of that computer and returns the result. Use it when the user wants something from there or done there.",
-                    names.join(", ")
+                    "Gives a task to Orryn on another device of the user: {}. It works there with the files, photos, apps and settings of that device and returns the result. Use it when the user wants something found, read or done there. Your other tools only reach this {}.",
+                    listed.join(", "),
+                    crate::link::system()
                 ),
                 json!({ "type": "object", "properties": fields, "required": needed }),
             ));
@@ -514,9 +533,9 @@ pub(super) fn read(name: &str, given: Option<&Value>, whole: &Value) -> Option<R
             let code = args.as_str().map_or_else(|| text("code"), str::to_string);
             if code.is_empty() { Err(format!("Nothing was done. {CODE} needs the code.")) } else { Ok(ToolCall::Code { about: text("about"), code }) }
         }
-        COMPUTER => {
+        DEVICE => {
             let job = args.as_str().map_or_else(|| text("job"), str::to_string);
-            here.handed(&text("computer"), &job)
+            here.handed(&text("device"), &job)
         }
         USE => match here.named(&text("tool")) {
             Some(tool) => {
@@ -542,16 +561,21 @@ pub(super) fn near(name: &str, given: Option<&Value>, whole: &Value) -> Option<R
 
 impl Added {
     fn handed(&self, asked: &str, job: &str) -> Result<ToolCall, String> {
-        let same = |(_, name): &&(String, String)| name.trim().eq_ignore_ascii_case(asked);
-        let only = || self.computers.first().filter(|_| self.computers.len() == 1);
-        let Some((id, name)) = self.computers.iter().find(same).or_else(only) else {
-            let names: Vec<&str> = self.computers.iter().map(|(_, name)| name.as_str()).collect();
-            return Err(format!("Nothing was done. Say which computer: {}.", names.join(" or ")));
+        let asked = asked.trim().to_lowercase();
+        let close = |one: &&Other| !asked.is_empty() && one.shown().to_lowercase().contains(&asked);
+        let same = self.devices.iter().find(|one| one.name.trim().to_lowercase() == asked || one.shown().to_lowercase() == asked);
+        let found = same.or_else(|| {
+            let mut fits = self.devices.iter().filter(close);
+            fits.next().filter(|_| fits.next().is_none())
+        });
+        let Some(one) = found.or_else(|| self.devices.first().filter(|_| self.devices.len() == 1)) else {
+            let names: Vec<String> = self.devices.iter().map(Other::shown).collect();
+            return Err(format!("Nothing was done. Say which device: {}.", names.join(" or ")));
         };
         if job.is_empty() {
-            return Err(format!("Nothing was done. {COMPUTER} needs the job, written out in full."));
+            return Err(format!("Nothing was done. {DEVICE} needs the job, written out in full."));
         }
-        Ok(ToolCall::AskComputer { id: id.clone(), name: name.clone(), job: job.chars().take(LONGEST_JOB).collect() })
+        Ok(ToolCall::AskDevice { id: one.id.clone(), name: one.name.clone(), job: job.chars().take(LONGEST_JOB).collect() })
     }
 
     fn unknown(&self, name: &str) -> String {

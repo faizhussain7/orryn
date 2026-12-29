@@ -8,7 +8,7 @@ use serde_json::Value;
 
 use super::stream::{Ask, Decoder, Done, Trouble, Writer, run};
 use super::turns::{self, Call};
-use super::{Account, Model, Service, Wire, chat, claude, limits, model_id, responses, signin};
+use super::{Account, Level, Model, Service, TAG, Wire, chat, claude, limits, model_id, responses, signin};
 use crate::llm::{self, ChatMsg, GenerationStats, InferenceEngine, Shape};
 use crate::state::SharedState;
 use crate::thinking::Thinking;
@@ -103,11 +103,13 @@ impl CloudEngine {
     }
 
     fn effort(&self) -> &'static str {
-        match self.state.read().settings.thinking {
-            Thinking::Off => "low",
-            Thinking::Auto => "medium",
-            Thinking::On => "high",
-        }
+        let level = self.account.levels.get(&self.model.id).copied();
+        let level = level.unwrap_or_else(|| match self.state.read().settings.thinking {
+            Thinking::Off => Level::Low,
+            Thinking::Auto => Level::Medium,
+            Thinking::On => Level::High,
+        });
+        self.account.service.effort(level)
     }
 
     fn room(&self, tools: &[Value], system: &str) -> usize {
@@ -138,14 +140,19 @@ pub(crate) fn go_local(
     cancel: &AtomicBool,
     on_chunk: &mut dyn FnMut(&str) -> bool,
 ) -> Result<GenerationStats, String> {
-    let wanted = state.read().settings.cloud_fallback;
+    let wanted = {
+        let settings = &state.read().settings;
+        settings.cloud_fallback || settings.cloud_backup.is_some()
+    };
     let Some(opened) = wanted.then(local).flatten() else {
         return Err(why.to_string());
     };
-    let (name, engine) = opened.map_err(|problem| format!("{why}. The model on this device did not open: {problem}"))?;
+    let (name, engine) = opened.map_err(|problem| format!("{why}. The model that should carry on did not open: {problem}"))?;
     let mut stats = engine.generate_stream(messages, tools, context, cancel, on_chunk)?;
-    stats.model_name = name.clone();
-    stats.notice = Some(format!("{why}, so {name} goes on here"));
+    if stats.notice.is_none() {
+        stats.notice = Some(format!("{why}, so {} carries on", name.trim_end_matches(TAG)));
+        stats.model_name = name;
+    }
     Ok(stats)
 }
 
@@ -232,6 +239,8 @@ impl InferenceEngine for CloudEngine {
                     if account.service == Service::OpenRouter {
                         limits::spent(&account, self.model.free);
                     }
+                    let wrote = done.tokens as u64;
+                    self.state.write().spend(&account.id, &self.model, u64::from(done.used).saturating_sub(wrote), wrote);
                     if done.used > 0 {
                         llm::note_context(done.used, self.model.context);
                     }

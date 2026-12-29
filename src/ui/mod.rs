@@ -8,6 +8,7 @@ mod composer;
 mod desktop;
 mod home;
 mod icons;
+mod marks;
 mod logo;
 mod memory;
 mod models;
@@ -351,7 +352,7 @@ impl App {
             crate::mcp::listen(app.wake());
             crate::cloud::listen(app.wake());
             crate::link::listen(app.wake());
-            let _ = crate::link::host::sync(&app.state);
+            let _ = crate::link::sync(&app.state);
         }
         app
     }
@@ -1126,7 +1127,7 @@ impl App {
             }
         }
         changed |= self.keep_notes(false);
-        changed |= self.watch_clouds();
+        changed |= self.watch_clouds(tx);
         changed |= self.watch_devices(tx);
         if !self.frozen
             && let Some(left) = crate::link::share::tend(&self.state)
@@ -1650,7 +1651,7 @@ fn view(app: &App, cx: &mut Cx<App>) -> El {
 fn engine_chip(app: &App, pal: &Pal) -> El {
     let (ready, cloud) = {
         let state = app.state.read();
-        (state.engine_ready, state.in_cloud().map(|(account, _)| if account.mine() { &icons::DEVICES } else { &icons::CLOUD }))
+        (state.engine_ready, state.in_cloud().map(|(account, model)| if account.stays(model) { &icons::DEVICES } else { &icons::CLOUD }))
     };
     let mark = if let Some(cloud) = cloud {
         icon(cloud, 14.0).color(pal.accent)
@@ -1674,6 +1675,7 @@ fn engine_chip(app: &App, pal: &Pal) -> El {
         .hover(pal.raised)
         .press_scale(0.97)
         .on_press(|app: &mut App, tx: &mut Tx| {
+            app.ask_devices();
             app.sheet = Some(Sheet::Switcher);
             tx.request_poll();
         })

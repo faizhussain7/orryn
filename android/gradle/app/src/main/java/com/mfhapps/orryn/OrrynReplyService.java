@@ -9,6 +9,8 @@ import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ServiceInfo;
+import android.net.ConnectivityManager;
+import android.net.Network;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Handler;
@@ -22,6 +24,8 @@ import org.json.JSONObject;
 public final class OrrynReplyService extends Service {
     private static final String CHANNEL = "orryn.replies";
     private static final String QUESTIONS = "orryn.approvals";
+    private static final String STANDBY = "orryn.standby";
+    private static final String PAUSE = "com.mfhapps.orryn.PAUSE_STANDBY";
     private static final String STOP = "com.mfhapps.orryn.STOP_REPLY";
     private static final String ALLOW = "com.mfhapps.orryn.ALLOW_STEP";
     private static final String SKIP = "com.mfhapps.orryn.SKIP_STEP";
@@ -35,13 +39,19 @@ public final class OrrynReplyService extends Service {
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
 
     private static volatile boolean wanted;
+    private static String standby = "";
     private static OrrynReplyService running;
     private static JSONObject view = new JSONObject();
     private static String asked = "";
 
     private PowerManager.WakeLock lock;
+    private ConnectivityManager.NetworkCallback watching;
 
     static native void nativeStop();
+
+    private static native void nativePause();
+
+    private static native void nativeMoved();
 
     private static native void nativeAnswer(String token, boolean yes);
 
@@ -53,12 +63,32 @@ public final class OrrynReplyService extends Service {
         MAIN.post(() -> {
             wanted = true;
             view = new JSONObject();
-            try {
-                context.startForegroundService(new Intent(context, OrrynReplyService.class));
-            } catch (RuntimeException refused) {
+            if (running != null) {
+                running.settle();
+            } else if (!start(context)) {
                 wanted = false;
             }
         });
+    }
+
+    static void standBy(Context context, String words) {
+        MAIN.post(() -> {
+            standby = words;
+            if (running != null) {
+                running.settle();
+            } else if (!words.isEmpty()) {
+                start(context);
+            }
+        });
+    }
+
+    private static boolean start(Context context) {
+        try {
+            context.startForegroundService(new Intent(context, OrrynReplyService.class));
+            return true;
+        } catch (RuntimeException refused) {
+            return false;
+        }
     }
 
     static void update(JSONObject now) {
@@ -77,7 +107,7 @@ public final class OrrynReplyService extends Service {
         MAIN.post(() -> {
             wanted = false;
             if (running != null) {
-                running.finish();
+                running.settle();
             }
         });
     }
@@ -88,6 +118,9 @@ public final class OrrynReplyService extends Service {
         if (STOP.equals(action)) {
             wanted = false;
             nativeStop();
+        } else if (PAUSE.equals(action)) {
+            standby = "";
+            nativePause();
         } else if (ALLOW.equals(action) || SKIP.equals(action)) {
             String token = intent.getStringExtra(EXTRA_TOKEN);
             manager().cancel(QUESTION_ID);
@@ -101,15 +134,57 @@ public final class OrrynReplyService extends Service {
             startForeground(ID, notice());
         }
         running = this;
-        if (!wanted) {
-            finish();
-        } else if (lock == null) {
-            lock = getSystemService(PowerManager.class)
-                    .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "orryn:reply");
-            lock.setReferenceCounted(false);
-            lock.acquire(LONGEST_REPLY_MS);
-        }
+        settle();
         return START_NOT_STICKY;
+    }
+
+    private void settle() {
+        if (wanted) {
+            if (lock == null) {
+                lock = getSystemService(PowerManager.class)
+                        .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "orryn:reply");
+                lock.setReferenceCounted(false);
+            }
+            lock.acquire(LONGEST_REPLY_MS);
+        } else {
+            manager().cancel(QUESTION_ID);
+            asked = "";
+            if (lock != null && lock.isHeld()) {
+                lock.release();
+            }
+        }
+        watch(!standby.isEmpty());
+        if (wanted || !standby.isEmpty()) {
+            manager().notify(ID, notice());
+        } else {
+            running = null;
+            stopForeground(STOP_FOREGROUND_REMOVE);
+            stopSelf();
+        }
+    }
+
+    private void watch(boolean on) {
+        if (on == (watching != null)) {
+            return;
+        }
+        ConnectivityManager networks = getSystemService(ConnectivityManager.class);
+        if (!on) {
+            networks.unregisterNetworkCallback(watching);
+            watching = null;
+            return;
+        }
+        watching = new ConnectivityManager.NetworkCallback() {
+            private Network last;
+
+            @Override
+            public void onAvailable(Network network) {
+                if (last != null && !network.equals(last)) {
+                    nativeMoved();
+                }
+                last = network;
+            }
+        };
+        networks.registerDefaultNetworkCallback(watching);
     }
 
     private NotificationManager manager() {
@@ -175,7 +250,24 @@ public final class OrrynReplyService extends Service {
         return builder.build();
     }
 
+    private Notification resting() {
+        manager().createNotificationChannel(new NotificationChannel(STANDBY,
+                "Ready for your computers", NotificationManager.IMPORTANCE_MIN));
+        return plain(STANDBY, standby)
+                .setContentText("Your computer can ask this phone while this is on")
+                .setCategory(Notification.CATEGORY_SERVICE)
+                .setVisibility(Notification.VISIBILITY_SECRET)
+                .setOngoing(true)
+                .setShowWhen(false)
+                .addAction(new Notification.Action.Builder(
+                        null, "Pause", act(PAUSE, null)).build())
+                .build();
+    }
+
     private Notification notice() {
+        if (!wanted && !standby.isEmpty()) {
+            return resting();
+        }
         manager().createNotificationChannel(new NotificationChannel(CHANNEL,
                 "Replies in progress", NotificationManager.IMPORTANCE_LOW));
         String title = view.optString("title", "Working on your reply");
@@ -228,15 +320,9 @@ public final class OrrynReplyService extends Service {
         return style.setStyledByProgress(true).setProgress(shown * SEGMENT + SEGMENT / 2);
     }
 
-    private void finish() {
-        manager().cancel(QUESTION_ID);
-        asked = "";
-        stopForeground(STOP_FOREGROUND_REMOVE);
-        stopSelf();
-    }
-
     @Override
     public void onDestroy() {
+        watch(false);
         if (lock != null && lock.isHeld()) {
             lock.release();
         }

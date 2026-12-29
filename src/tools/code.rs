@@ -91,7 +91,7 @@ impl ToolCall {
                 | Self::Browser { .. }
                 | Self::Plan { .. }
                 | Self::AskHelper { .. }
-                | Self::AskComputer { .. }
+                | Self::AskDevice { .. }
                 | Self::Skill { .. }
                 | Self::FindTools { .. }
                 | Self::FindPictures { .. }

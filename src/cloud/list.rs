@@ -4,7 +4,7 @@ use serde_json::Value;
 
 use super::limits::Limits;
 use super::stream::words;
-use super::{Account, Model, Service, claude, engine};
+use super::{Account, Cost, Model, Service, claude, engine};
 use crate::net::Failure;
 
 const LARGEST: u64 = 32 * 1024 * 1024;
@@ -54,6 +54,10 @@ fn number(value: &Value) -> u32 {
     value.as_u64().unwrap_or(0).min(u64::from(u32::MAX)) as u32
 }
 
+fn per_million((read, write): (f64, f64)) -> Cost {
+    Cost { read: read * 1e6, write: write * 1e6 }
+}
+
 pub fn read(service: Service, body: &Value) -> Vec<Model> {
     let listed = body["data"].as_array().or(body["models"].as_array());
     let mut models: Vec<Model> = listed.into_iter().flatten().filter_map(|one| model(service, one)).collect();
@@ -61,7 +65,7 @@ pub fn read(service: Service, body: &Value) -> Vec<Model> {
         let made = |id: &str| listed.into_iter().flatten().find(|one| one["id"] == id).map_or(0, |one| number(&one["created"]));
         models.sort_by_key(|model| std::cmp::Reverse(made(&model.id)));
     }
-    if matches!(service, Service::Groq | Service::Other) {
+    if matches!(service, Service::Groq | Service::Kimi | Service::Mistral | Service::Other) {
         models.sort_by_key(|model| model.name.to_lowercase());
     }
     models.dedup_by(|a, b| a.id == b.id);
@@ -88,8 +92,63 @@ fn model(service: Service, one: &Value) -> Option<Model> {
                 sees: has(&kinds["input_modalities"], "image"),
                 tools: has(supports, "tools"),
                 thinks: has(supports, "reasoning"),
+                cost: cost("prompt").zip(cost("completion")).filter(|(read, write)| *read >= 0.0 && *write >= 0.0).map(per_million),
                 free,
                 id,
+                via: String::new(),
+            }
+        }
+        Service::DeepSeek => Model {
+            name: one["name"].as_str().unwrap_or(&id).to_string(),
+            context: number(&one["context_window"]),
+            most: number(&one["max_output_tokens"]),
+            sees: has(&one["input_modalities"], "image"),
+            thinks: one["effort"]["supported_levels"].as_array().is_none_or(|levels| !levels.is_empty()),
+            ..plain
+        },
+        Service::Grok => {
+            let price = |key: &str| one[key].as_f64().map(|price| price / 10_000.0);
+            Model {
+                context: number(&one["context_length"]),
+                sees: has(&one["input_modalities"], "image"),
+                thinks: !one["capabilities"]["reasoning_effort"].is_null() && one["capabilities"]["reasoning_effort"] != false,
+                cost: price("prompt_text_token_price")
+                    .zip(price("completion_text_token_price"))
+                    .map(|(read, write)| Cost { read, write }),
+                ..plain
+            }
+        }
+        Service::Kimi => Model {
+            context: number(&one["context_length"]),
+            sees: one["supports_image_in"] == true,
+            thinks: one["supports_reasoning"] == true,
+            ..plain
+        },
+        Service::Mistral => {
+            let can = &one["capabilities"];
+            if can["completion_chat"] == false {
+                return None;
+            }
+            Model {
+                name: one["name"].as_str().unwrap_or(&id).to_string(),
+                context: number(&one["max_context_length"]),
+                sees: can["vision"] == true,
+                tools: can["function_calling"] != false,
+                thinks: can["reasoning"] == true,
+                ..plain
+            }
+        }
+        Service::Cerebras => {
+            let (can, price) = (&one["capabilities"], |key: &str| one["pricing"][key].as_str()?.parse::<f64>().ok());
+            Model {
+                name: one["name"].as_str().unwrap_or(&id).to_string(),
+                context: number(&one["limits"]["max_context_length"]),
+                most: number(&one["limits"]["max_completion_tokens"]),
+                sees: can["vision"] == true,
+                tools: can["tools"] != false,
+                thinks: can["reasoning"] == true,
+                cost: price("prompt").zip(price("completion")).map(per_million),
+                ..plain
             }
         }
         Service::ChatGpt => {
@@ -149,12 +208,24 @@ pub fn models(account: &Account) -> Result<Vec<Model>, String> {
     let link = match account.service {
         Service::Gemini => format!("{}/models?pageSize=1000", base.trim_end_matches("/openai")),
         Service::Claude => format!("{base}/models?limit=1000"),
+        Service::Grok => format!("{base}/language-models"),
         _ => format!("{base}/models"),
     };
     if account.service == Service::OpenRouter {
         get(account, &format!("{base}/key"))?;
     }
-    Ok(read(account.service, &get(account, &link)?))
+    let mut listed = get(account, &link)?;
+    if account.service == Service::Cerebras
+        && let Ok(facts) = get(account, &format!("{}/public/v1/models", base.trim_end_matches("/v1")))
+        && let (Some(own), Some(facts)) = (listed["data"].as_array_mut(), facts["data"].as_array())
+    {
+        for one in own {
+            if let Some(known) = facts.iter().find(|fact| fact["id"] == one["id"]) {
+                one.clone_from(known);
+            }
+        }
+    }
+    Ok(read(account.service, &listed))
 }
 
 pub fn free_left(body: &Value) -> Option<Limits> {

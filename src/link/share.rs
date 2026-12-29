@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use base64::Engine;
@@ -204,7 +205,7 @@ struct Gift {
 }
 
 struct Round<'a> {
-    line: Line,
+    line: Arc<Line>,
     account: &'a Account,
     state: &'a SharedState,
 }

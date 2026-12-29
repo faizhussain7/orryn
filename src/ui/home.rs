@@ -372,8 +372,8 @@ fn timers(app: &App, pal: &Pal, width: f32) -> Vec<El> {
 
 fn promise(state: &OrrynState, ready: bool) -> String {
     if let Some((account, model)) = state.in_cloud() {
-        let place = if account.here() { "on your own network" } else { "outside this device" };
-        return format!("{} answers from {}, {place}", model.name, account.name);
+        let place = if account.here(model) { "on your own network" } else { "outside this device" };
+        return format!("{} answers from {}, {place}", model.name, account.place(model));
     }
     match (ready, MOBILE) {
         (true, true) => "Answers are made on this phone",

@@ -38,6 +38,25 @@ It thinks with an open model that you download once and that runs on your device
   </tr>
 </table>
 
+### How it works
+
+A second video explains the features one by one: why answers start fast, the 23 built-in tools, the browser, web answers, how it works in your apps, how to connect your phone and computer, local and cloud models, services, voice, answers you can use, and memory.
+
+<table>
+  <tr>
+    <td width="68%" align="center" valign="middle">
+      <a href="docs/media/orryn-features.mp4"><img src="docs/media/preview-features.webp" alt="Preview of the features video: each feature is explained on the left and shown working on the right, from the built-in tools and the browser to a phone and a Mac working together"></a>
+    </td>
+    <td width="32%" align="center" valign="middle">
+      <a href="docs/media/orryn-features-4x5.mp4"><img src="docs/media/preview-features-4x5.webp" alt="Preview of the vertical features video"></a>
+    </td>
+  </tr>
+  <tr>
+    <td align="center"><a href="docs/media/orryn-features.mp4"><b>Features video with sound</b></a> (1 min 57 s)</td>
+    <td align="center"><a href="docs/media/orryn-features-4x5.mp4"><b>Vertical cut</b></a></td>
+  </tr>
+</table>
+
 ## See it work
 
 **"Tell Sara I'm in, then add dinner to my calendar."** Orryn opens your apps and does it step by step, with a pointer of its own. Your mouse stays yours.
@@ -98,10 +117,10 @@ It thinks with an open model that you download once and that runs on your device
     <td width="36%" valign="top"><img src="docs/media/cloud-ask.png" alt="Orryn asks whether three memories may be sent to a cloud model"></td>
     <td width="28%" valign="top">
       <b>On your device.</b> Pick any GGUF model from Hugging Face. Orryn marks the ones your hardware runs well.<br><br>
-      <b>On your computer.</b> Your phone can use the bigger model on your Mac or PC, and give it tasks, over your own network.<br><br>
-      <b>In the cloud.</b> Sign in to OpenRouter or ChatGPT, or use your key for Claude, OpenAI, Gemini or Groq. Your own server works too.<br><br>
+      <b>On your other devices.</b> Your phone can use the bigger model on your Mac or PC, and your computer can use the models on your phone. Each can give the other tasks, over your own network.<br><br>
+      <b>In the cloud.</b> Sign in to OpenRouter or ChatGPT, or use your key for Claude, OpenAI, Gemini, DeepSeek, Grok, Kimi, Mistral, Groq or Cerebras. Your own server works too.<br><br>
       <b>You decide what goes out.</b> Memories, files, photos and app data each have a rule: allow, ask or off.<br><br>
-      <b>It carries on.</b> If a free limit is reached, a model on your device answers instead.
+      <b>It carries on.</b> If a limit is reached, another cloud model or one on your device answers instead. Prices and what you used this month are shown.
     </td>
   </tr>
 </table>
@@ -236,7 +255,8 @@ cargo build --release --manifest-path browser/Cargo.toml --target-dir target
 ## Known limits
 
 - Speed and quality depend on the model and the device. Models that fit on a phone or laptop are small, so check answers that matter.
-- The pointer in your apps, the cloud sign-ins, linking your devices and meeting notes are new and have not been tried by hand on many devices yet.
+- The pointer in your apps, the cloud services, linking your devices and meeting notes are new and have not been tried by hand on many devices yet.
+- A computer reaches your phone while Orryn is open there or its "Ready for" notification is shown. Android can stop that to save battery. While the phone is locked, Orryn can search it but not use other apps.
 - Meeting notes hear only what the microphone hears, so with headphones on a call the other people are missing. They do not mark who spoke.
 - On Android, models run on the processor. Graphics card support on Windows has been tried only with a software card on a build server.
 - Voice was tested on recordings, not with many real people and rooms. It needs about 407 MB of downloads.
@@ -264,6 +284,6 @@ Orryn is free. If it helps you, you can buy me a coffee:
 
 Start with [CONTRIBUTING.md](CONTRIBUTING.md). Code is [MIT](LICENSE). The Orryn name, logo and icons are reserved; see [NOTICE](NOTICE). Bundled and linked components are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
-<sub>App pictures show the real interface with sample data, and replies are examples. Pictures marked as illustrations, the banner and the film are drawn from the interface. Product names belong to their owners, and none of them is connected with Orryn. Film music: "Convergence" by <a href="https://www.scottbuckley.com.au/library/convergence/">Scott Buckley</a>, released under <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>, shortened and mixed with sound effects. It is not covered by this repository's MIT license.</sub>
+<sub>App pictures show the real interface with sample data, and replies are examples. Pictures marked as illustrations, the banner and the videos are drawn from the interface. Product names belong to their owners, and none of them is connected with Orryn. Music in both: "Convergence" by <a href="https://www.scottbuckley.com.au/library/convergence/">Scott Buckley</a>, released under <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>, shortened and mixed with sound effects. It is not covered by this repository's MIT license. The voices in the features video are AI voices made with Orryn.</sub>
 
 Copyright (c) 2026 Mohammed Faiz Hussain (MFH Apps / MFH APP Studio)

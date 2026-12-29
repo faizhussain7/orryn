@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
-use crate::cloud::{self, Account, Service};
+use crate::cloud::{self, Account, Service, Spent};
 use crate::crypto::VaultKey;
 use crate::device::DeviceProfile;
 use crate::models::{
@@ -63,6 +63,8 @@ pub struct AppSettings {
     pub cloud: cloud::Rules,
     #[serde(default = "enabled")]
     pub cloud_fallback: bool,
+    #[serde(default)]
+    pub cloud_backup: Option<ModelId>,
     #[serde(default)]
     pub thinking: Thinking,
     #[serde(default)]
@@ -164,6 +166,7 @@ impl Default for AppSettings {
             local_model: None,
             cloud: cloud::Rules::default(),
             cloud_fallback: true,
+            cloud_backup: None,
             thinking: Thinking::Auto,
             thinking_limit: 0,
             show_usage: true,
@@ -226,6 +229,7 @@ impl AppSettings {
         self.local_model = mine.local_model;
         self.cloud = mine.cloud;
         self.cloud_fallback = mine.cloud_fallback;
+        self.cloud_backup = mine.cloud_backup;
         self.tool_ratings = mine.tool_ratings;
         self.access = mine.access;
         self.skills = mine.skills;
@@ -341,6 +345,7 @@ pub struct OrrynState {
     pub tasks: Vec<Task>,
     pub servers: Vec<Server>,
     pub clouds: Vec<Account>,
+    pub spent: Vec<Spent>,
     pub devices: Vec<Device>,
     pub projects: Vec<Project>,
     pub left: Option<Meeting>,
@@ -413,6 +418,7 @@ impl OrrynState {
         let tasks = storage::load_vault::<Task>(&dir, storage::TASKS_ENC, storage::TASKS_PLAIN, &key);
         let servers = storage::load_vault::<Server>(&dir, storage::SERVERS_ENC, storage::SERVERS_PLAIN, &key);
         let clouds = storage::load_vault::<Account>(&dir, storage::CLOUDS_ENC, storage::CLOUDS_PLAIN, &key);
+        let spent = storage::load_vault::<Spent>(&dir, storage::SPENT_ENC, storage::SPENT_PLAIN, &key);
         let devices = storage::load_vault::<Device>(&dir, storage::DEVICES_ENC, storage::DEVICES_PLAIN, &key);
         let projects = storage::load_vault::<Project>(&dir, storage::PROJECTS_ENC, storage::PROJECTS_PLAIN, &key);
         let taking = storage::load_vault::<Meeting>(&dir, storage::TAKING_ENC, storage::TAKING_PLAIN, &key);
@@ -427,6 +433,7 @@ impl OrrynState {
             servers: servers.items,
             clouds_locked: clouds.locked,
             clouds: clouds.items,
+            spent: spent.items,
             devices_locked: devices.locked,
             devices: devices.items,
             projects_locked: projects.locked,
@@ -474,6 +481,7 @@ impl OrrynState {
             tasks: Vec::new(),
             servers: Vec::new(),
             clouds: Vec::new(),
+            spent: Vec::new(),
             devices: Vec::new(),
             projects: Vec::new(),
             left: None,
@@ -573,6 +581,11 @@ impl OrrynState {
 
     pub fn saved_model(&self, id: &ModelId) -> bool {
         self.model_status.get(id) == Some(&ModelStatus::Downloaded)
+    }
+
+    pub fn saved_models(&self) -> impl Iterator<Item = &ModelInfo> {
+        let mut seen = HashSet::new();
+        self.catalog.iter().filter(|model| self.saved_model(&model.id)).filter(move |model| seen.insert(crate::models::dedupe_key(model)))
     }
 
     pub fn local_model(&self) -> Option<&ModelInfo> {
@@ -812,7 +825,8 @@ impl OrrynState {
                 id: known.id.clone(),
                 picked: std::mem::take(&mut known.picked),
                 any_rules: known.any_rules,
-                sync: known.sync,
+                levels: std::mem::take(&mut known.levels),
+                sync: known.sync && !account.base.is_empty(),
                 ..account
             };
             *known = fresh;
@@ -844,13 +858,22 @@ impl OrrynState {
 
     pub fn drop_cloud(&mut self, id: &str) {
         self.clouds.retain(|account| account.id != id);
+        self.spent.retain(|one| one.account != id);
         self.write_clouds();
+        self.write_spent();
         self.out_of_step();
     }
 
     fn write_clouds(&mut self) {
         if !self.ephemeral {
             let result = write_vault(self.clouds_locked, storage::CLOUDS_ENC, &self.clouds);
+            self.note_save(&result);
+        }
+    }
+
+    pub fn write_spent(&mut self) {
+        if !self.ephemeral {
+            let result = write_vault(false, storage::SPENT_ENC, &self.spent);
             self.note_save(&result);
         }
     }

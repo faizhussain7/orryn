@@ -48,14 +48,20 @@ Only the latest release on `main` receives security fixes.
   switch on with Web search. A live link is loaded from its own site, which sees
   the address, such as the place in a map link. Links in a reply that read
   private content load only when you press **Show here** or open them.
-- Your other devices can use this computer only after you switch that on and add
-  each one, by checking that both show the same six digits. Orryn then accepts
-  connections on port 47632 from your own network only. Everything sent is
-  encrypted with the Noise protocol (X25519, ChaCha20-Poly1305) and a key made
-  when you added the device, which is kept encrypted. An added device can use
-  the model here and, unless you switch that off for it, give this computer
-  tasks with its files and apps. Steps that need a yes are asked on that device,
-  so whoever holds it can give one. Remove a device and it can no longer connect.
+- Your other devices can use this one, and it can use them, only after you add
+  each one by checking that both show the same six digits. You can switch that
+  off for this device in **Settings, Your devices**. A computer then accepts
+  connections on port 47632 from your own network only. A phone opens no port:
+  it keeps a connection to your computers, which ask through it, and shows a
+  notification with a pause button while it does. Everything sent is encrypted
+  with the Noise protocol (X25519, ChaCha20-Poly1305) and a key made when you
+  added the device, which is kept encrypted. An added device can use the models
+  here and, unless you switch that off for it, the cloud models you connected
+  here, and give this device tasks with its files and apps. Your keys are not
+  sent to it. A cloud model used through another device counts as a cloud model,
+  and your rules for what it may see apply. Steps that need a yes are asked on
+  that device, so whoever holds it can give one. Remove a device and it can no
+  longer connect.
 - Keeping chats in sync is off until you switch it on, on both devices. Then
   chats, memories and projects go over that same encrypted connection, and
   nothing goes to a server. Keys, sign-ins and settings are not included.

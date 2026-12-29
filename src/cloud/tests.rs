@@ -155,6 +155,25 @@ fn every_service_gets_a_request_it_accepts() {
     assert!(body["messages"][2]["tool_calls"][0]["extra_content"]["google"]["thought_signature"].is_string(), "{body}");
     assert!(body["provider"].is_null() && body["reasoning_effort"] == "low");
 
+    for (service, link) in [
+        (Service::DeepSeek, "https://api.deepseek.com/chat/completions"),
+        (Service::Grok, "https://api.x.ai/v1/chat/completions"),
+        (Service::Kimi, "https://api.moonshot.ai/v1/chat/completions"),
+        (Service::Mistral, "https://api.mistral.ai/v1/chat/completions"),
+        (Service::Cerebras, "https://api.cerebras.ai/v1/chat/completions"),
+    ] {
+        let account = Account::new(service, "", "k");
+        let post = chat::post(&ask(&account, &model, &all, &tools));
+        assert_eq!(post.link, link);
+        assert_eq!(post.body["reasoning_effort"], "low", "{service:?}");
+        assert_eq!(post.body["stream_options"].is_null(), service == Service::Mistral, "{service:?}");
+        let one_by_one = matches!(service, Service::DeepSeek | Service::Kimi);
+        assert_eq!(post.body["parallel_tool_calls"].is_null(), one_by_one, "{service:?}");
+        let (call, result) = (&post.body["messages"][2]["tool_calls"][0]["id"], &post.body["messages"][3]["tool_call_id"]);
+        assert!(call == result && call.is_string(), "{service:?}: {}", post.body);
+        assert_eq!(call.as_str().unwrap().len() == 9, service == Service::Mistral, "{service:?}");
+    }
+
     let account = Account::new(Service::Claude, "", "k");
     let post = claude::post(&ask(&account, &model, &all, &tools));
     assert_eq!(post.link, "https://api.anthropic.com/v1/messages");
@@ -219,6 +238,21 @@ fn only_models_that_can_chat_are_listed() {
         "capabilities": { "effort": { "supported": true }, "thinking": { "types": { "adaptive": { "supported": true } } } } }] });
     let found = list::read(Service::Claude, &anthropic);
     assert!(found[0].thinks && found[0].context == 1_000_000 && found[0].name == "Claude X");
+    let seek = json!({ "data": [{ "id": "deepseek-x", "context_window": 1000000 }] });
+    assert_eq!(names(Service::DeepSeek, seek), ["deepseek-x"]);
+    let grok = json!({ "models": [{ "id": "grok-x", "context_length": 256000, "input_modalities": ["text", "image"],
+        "prompt_text_token_price": 30000, "completion_text_token_price": 150000 }] });
+    let found = list::read(Service::Grok, &grok);
+    let cost = found[0].cost.unwrap();
+    assert!(found[0].sees && found[0].context == 256_000 && cost.read == 3.0 && cost.write == 15.0);
+    let kimi = json!({ "data": [{ "id": "kimi-x", "context_length": 262144, "supports_image_in": true, "supports_reasoning": true }] });
+    let found = list::read(Service::Kimi, &kimi);
+    assert!(found[0].sees && found[0].thinks && found[0].context == 262_144);
+    let mistral = json!({ "data": [
+        { "id": "mistral-x", "name": "Mistral X", "max_context_length": 128000, "capabilities": { "completion_chat": true, "function_calling": true, "vision": false } },
+        { "id": "mistral-ocr", "capabilities": { "completion_chat": false } },
+    ] });
+    assert_eq!(names(Service::Mistral, mistral), ["mistral-x"]);
     let left = list::free_left(&json!({ "data": { "free_model_daily_requests": { "used": 8, "limit": 50, "remaining": 42 } } })).unwrap();
     assert_eq!(left.words().as_deref(), Some("42 of 50 free messages left"));
 }
@@ -364,11 +398,71 @@ fn a_used_up_limit_goes_on_with_the_model_on_this_device() {
     let (text, done) = talk(&engine, &[ChatMsg::user("Hi")]);
     let done = done.unwrap();
     assert_eq!((text.as_str(), done.model_name.as_str()), ("From this device", "Near"));
-    assert!(done.notice.unwrap().contains("so Near goes on here"));
+    assert!(done.notice.unwrap().contains("so Near carries on"));
     assert_eq!(talk(&engine, &[ChatMsg::user("Hi")]).0, "From this device");
     assert_eq!(server.asked.lock().len(), 1, "a resting service was asked again");
     state.write().settings.cloud_fallback = false;
     assert!(talk(&engine, &[ChatMsg::user("Hi")]).1.unwrap_err().contains("limit"));
+}
+
+#[test]
+fn another_cloud_model_takes_over_before_the_one_on_this_device() {
+    let full = || wrong(429, "Retry-After: 3600\r\n", "Daily limit");
+    let (first, second) = (serve(vec![full()]), serve(vec![words("From the second"), full()]));
+    let (beneath, state) = engine(&second, small());
+    {
+        let mut state = state.write();
+        state.settings.cloud_fallback = false;
+        state.settings.cloud_backup = Some("chosen".into());
+    }
+    let beneath = Arc::new(beneath);
+    struct Beneath(Arc<CloudEngine>);
+    impl InferenceEngine for Beneath {
+        fn label(&self) -> &str {
+            self.0.label()
+        }
+        fn ready(&self) -> bool {
+            true
+        }
+        fn generate_stream(
+            &self,
+            messages: &[ChatMsg],
+            tools: &[Value],
+            context: &str,
+            cancel: &AtomicBool,
+            say: &mut dyn FnMut(&str) -> bool,
+        ) -> Result<GenerationStats, String> {
+            self.0.generate_stream(messages, tools, context, cancel, say)
+        }
+    }
+    let local: Local =
+        Box::new(move || Some(Ok((super::tagged("Second"), Box::new(Beneath(beneath.clone())) as Box<dyn InferenceEngine>))));
+    let engine = CloudEngine::new(&state, &Account::new(Service::Other, &first.base, ""), &small(), Shape::Free, local);
+    let (text, done) = talk(&engine, &[ChatMsg::user("Hi")]);
+    let done = done.unwrap();
+    assert_eq!((text.as_str(), done.model_name.as_str()), ("From the second", "Second · cloud"));
+    assert!(done.notice.unwrap().ends_with("so Second carries on"));
+    let (text, done) = talk(&engine, &[ChatMsg::user("Hi")]);
+    let done = done.unwrap();
+    assert_eq!((text.as_str(), done.model_name.as_str()), ("From this device", "Near"));
+    assert!(done.notice.unwrap().ends_with("so Near carries on"));
+}
+
+#[test]
+fn what_a_service_cost_this_month_is_added_up() {
+    let mut state = OrrynState::ephemeral();
+    let paid = Model { cost: Some(super::Cost { read: 3.0, write: 15.0 }), ..small() };
+    state.spend("a", &paid, 100_000, 10_000);
+    state.spend("a", &paid, 100_000, 10_000);
+    state.spend("b", &small(), 5, 5);
+    state.spend("c", &Model { free: true, ..small() }, 5, 5);
+    let spent = state.spent_by("a").unwrap();
+    assert_eq!((spent.asked, spent.read, spent.wrote, spent.unpriced), (2, 200_000, 20_000, false));
+    assert_eq!(super::dollars(spent.dollars), "$0.90");
+    assert!(state.spent_by("b").unwrap().unpriced && !state.spent_by("c").unwrap().unpriced);
+    state.spent[0].month = "2020-01".into();
+    assert!(state.spent_by("a").is_none(), "an old month still counts");
+    assert_eq!(super::dollars(0.004), "under $0.01");
 }
 
 #[test]

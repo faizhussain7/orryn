@@ -88,7 +88,7 @@ impl Message {
 }
 
 fn failed(body: &str) -> bool {
-    [ENGINE_ERROR, CLOUD_ERROR, COMPUTER_ERROR].iter().any(|start| body.starts_with(start))
+    [ENGINE_ERROR, CLOUD_ERROR, DEVICE_ERROR].iter().any(|start| body.starts_with(start))
 }
 
 fn same_screen(before: &str, now: &str) -> bool {
@@ -112,7 +112,7 @@ const RECALLED: usize = 6;
 const OLD_PHOTO: &str = "\n\n(A photo was attached here. It is no longer in view.)";
 const ENGINE_ERROR: &str = "Local engine error:";
 const CLOUD_ERROR: &str = "No answer from the cloud model.";
-const COMPUTER_ERROR: &str = "No answer from your computer.";
+const DEVICE_ERROR: &str = "No answer from your other device.";
 
 #[derive(Default)]
 pub struct Chat {
@@ -1128,7 +1128,7 @@ fn apply(message: &mut Message, progress: Progress, stream: bool) {
         }
         Some(Err(err)) => {
             let cloud = message.model_tag.as_deref().is_some_and(crate::cloud::was_cloud);
-            let lead = if progress.borrowed { COMPUTER_ERROR } else if cloud { CLOUD_ERROR } else { ENGINE_ERROR };
+            let lead = if progress.borrowed { DEVICE_ERROR } else if cloud { CLOUD_ERROR } else { ENGINE_ERROR };
             message.body = format!("{lead} {err}");
         }
         None => {

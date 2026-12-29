@@ -137,6 +137,10 @@ pub mod replies {
         let _ = call::<bool>("replyUpdate", view);
     }
 
+    pub fn wait(words: &str) {
+        let _ = call::<bool>("replyWait", json!({ "words": words }));
+    }
+
     pub fn stop(title: &str, note: &str, body: &str) {
         let _ = call::<bool>(
             "replyStop",
