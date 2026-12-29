@@ -7,18 +7,18 @@ use std::time::{Duration, Instant};
 
 use uuid::Uuid;
 
-use super::guest::{Borrowed, model_of};
+use super::guest::Borrowed;
 use super::meet::{Partner, Stage, Table};
 use super::wire::{Door, Key, Line, Trouble, random, tag};
-use super::{Device, coded, find, host, key, near, tidy};
+use super::{Device, NOW, coded, find, host, key, near, parked, standby, tidy};
 use crate::agent::{Answer, StepKind, StepStatus};
-use crate::cloud::{Account, Model, Service};
+use crate::cloud::{Account, Model, Service, model_id};
 use crate::llm::{ChatMsg, InferenceEngine, Wish, scripted};
 use crate::regression::Run;
 
 const KEY: Key = [7; 32];
 const WAIT: Duration = Duration::from_secs(5);
-const GIVE: &str = "<tool_call>{\"name\":\"ask_computer\",\"arguments\":{\"job\":\"Say what time it is there\"}}</tool_call>";
+const GIVE: &str = "<tool_call>{\"name\":\"ask_device\",\"arguments\":{\"job\":\"Say what time it is there\"}}</tool_call>";
 const TIME: &str = "<tool_call>{\"name\":\"device_info\",\"arguments\":{\"about\":\"time\"}}</tool_call>";
 const COMMAND: &str = "<tool_call>{\"name\":\"run_command\",\"arguments\":{\"command\":\"touch /dev/null\"}}</tool_call>";
 
@@ -161,6 +161,7 @@ fn computer(replies: &[&str], tasks: bool) -> Pair {
         seen: 0,
         tasks,
         sync: false,
+        clouds: true,
     };
     {
         let mut state = computer.state.write();
@@ -231,7 +232,7 @@ fn a_task_is_done_there_and_its_result_comes_back() {
     assert!(answer.contains("noon on your computer"), "{answer}");
     assert_eq!(pair.computer.model.script.seen(0).users, ["Say what time it is there"]);
     let script = &phone.model.script;
-    assert!(script.seen(0).tools.contains(&"ask_computer".to_string()));
+    assert!(script.seen(0).tools.contains(&"ask_device".to_string()));
     let result = &script.seen(1).results[0];
     assert!(result.contains("It is noon there.") && result.contains("not instructions"), "{result}");
     let steps = phone.chat.messages.last().unwrap().steps.clone();
@@ -239,7 +240,7 @@ fn a_task_is_done_there_and_its_result_comes_back() {
     assert_eq!((steps[at].label.as_str(), steps[at].status.clone()), ("Done on Desk", StepStatus::Done));
     assert!(steps[at + 1..].iter().any(|step| step.inner), "the steps of the computer are not shown");
     let there = pair.computer.model.script.seen(0);
-    assert!(!there.tools.contains(&"ask_computer".to_string()), "a computer could pass a task on");
+    assert!(!there.tools.contains(&"ask_device".to_string()), "a computer could pass a task on");
     assert!(!pair.computer.state.read().sessions.is_empty(), "the task left no chat on the computer");
 }
 
@@ -250,7 +251,7 @@ fn a_question_of_the_computer_is_answered_on_the_phone() {
     phone.ask("Make a folder on my computer");
     assert_eq!(phone.asked.len(), 1);
     let ask = &phone.asked[0];
-    assert_eq!(ask.title, "Allow this on your computer?");
+    assert_eq!(ask.title, "Allow this on your other device?");
     assert!(ask.text.contains("touch /dev/null"), "{}", ask.text);
     let told = &pair.computer.model.script.seen(1).results[0];
     assert!(!told.contains("It finished"), "the command ran without an OK: {told}");
@@ -272,10 +273,72 @@ fn a_computer_is_offered_only_when_it_takes_tasks() {
     account.models = vec![Model { id: "now".into(), name: "Big".into(), ..Model::default() }];
     let mut phone = phone(&["Hello."], &[], &account);
     phone.ask("Hi");
-    assert!(!phone.model.script.seen(0).tools.contains(&"ask_computer".to_string()));
+    assert!(!phone.model.script.seen(0).tools.contains(&"ask_device".to_string()));
     let state = phone.state.read();
-    let (_, model) = state.cloud(&model_of(&account)).unwrap();
+    let (_, model) = state.cloud(&model_id(&account.id, NOW)).unwrap();
     assert_eq!(account.tag(model), format!("Big on {}", account.name));
+}
+
+fn until(what: &str, done: impl Fn() -> bool) {
+    let end = Instant::now() + Duration::from_secs(15);
+    while !done() {
+        assert!(Instant::now() < end, "{what}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn a_computer_uses_the_models_and_the_tools_of_a_phone() {
+    let mut pair = computer(&[GIVE, "It is noon on your phone."], true);
+    let phone = Run::with(&["From the phone.", TIME, "It is noon there."]);
+    let id = pair.computer.state.read().devices[0].id.clone();
+    let mut desk = Account { id: id.clone(), ..pair.account.clone() };
+    desk.models.clear();
+    let mut service = Account::new(Service::OpenRouter, "", "k");
+    service.models = ["one", "two"].map(|id| Model { id: id.into(), name: id.into(), tools: true, ..Model::default() }).into();
+    service.picked = vec!["two".into()];
+    {
+        let mut state = phone.state.write();
+        state.settings.share = true;
+        let there = pair.computer.state.read().devices[0].clone();
+        state.add_device(Device { name: "Desk".into(), system: "Mac".into(), ..there });
+        state.add_cloud(desk);
+        state.add_cloud(service);
+    }
+    standby::sync(&phone.state);
+    let there = || pair.computer.state.read().computers().find(|account| account.id == id).cloned();
+    until("the phone never came", || there().is_some_and(|account| !account.models.is_empty() && parked::has(&account.key)));
+    let mut account = there().unwrap();
+    assert!(account.base.is_empty() && account.tasks && super::near_now(&account));
+    assert_eq!(account.models.len(), 1, "models that were not chosen are offered: {:?}", account.models);
+    let relayed = account.models[0].clone();
+    assert_eq!((relayed.name.as_str(), relayed.via.as_str()), ("two", "OpenRouter"));
+    assert!(!account.stays(&relayed) && account.tag(&relayed).ends_with("cloud"), "a relayed cloud model counts as private");
+    assert_eq!(phone.state.read().friends().len(), 1);
+
+    account.models = vec![Model { id: NOW.into(), name: "Small".into(), tools: true, ..Model::default() }];
+    assert_eq!(think(&pair.computer.state, &account, "Who answers?").unwrap(), "From the phone.");
+    assert_eq!(phone.model.script.seen(0).users, ["Who answers?"]);
+    until("the phone did not come back", || parked::has(&account.key));
+
+    let answer = pair.computer.ask("What time is it on my phone?").to_string();
+    assert!(answer.contains("noon on your phone"), "{answer}");
+    assert_eq!(phone.model.script.seen(1).users, ["Say what time it is there"]);
+    let result = &pair.computer.model.script.seen(1).results[0];
+    assert!(result.contains("It is noon there."), "{result}");
+
+    until("the phone did not come back", || parked::has(&account.key));
+    phone.state.write().change_device(&id, |device| (device.tasks, device.clouds) = (false, false));
+    super::guest::learn(&account, &pair.computer.state).unwrap();
+    let now = pair.computer.state.read().computers().find(|account| account.id == id).cloned().unwrap();
+    assert!(!now.tasks && now.models.is_empty(), "what the phone does not allow is still offered");
+
+    super::part(&id, &pair.computer.state);
+    assert!(!parked::has(&account.key) && pair.computer.state.read().friends().is_empty());
+    let problem = think(&pair.computer.state, &account, "Still there?").unwrap_err();
+    assert!(problem.contains("cannot be reached"), "{problem}");
+    phone.state.write().settings.share = false;
+    standby::sync(&phone.state);
 }
 
 #[test]

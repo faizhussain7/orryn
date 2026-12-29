@@ -3,7 +3,7 @@ use super::settings::Page;
 use super::{App, Sheet, Tab};
 use crate::agent::{AgentStep, StepKind};
 use crate::chat::Message;
-use crate::cloud::{Account, Limits, Model, Plan, Service};
+use crate::cloud::{Account, Cost, Limits, Model, Plan, Service};
 use crate::compare::{Side, Stage};
 use crate::genui::{ChartBar, ChecklistItem, MetricItem, UiBlock};
 use crate::link::Device;
@@ -176,6 +176,15 @@ pub const SCENES: &[Scene] = &[
         setting(app, Page::Cloud);
         app.clouds.open = Some("router".into());
     }),
+    ("set-cloud-think", |app| {
+        clouds(app);
+        {
+            let mut state = app.state.write();
+            state.settings.active_model = Some(crate::cloud::model_id("claude", "opus"));
+            state.sync_engine_label();
+        }
+        setting(app, Page::Cloud);
+    }),
     ("set-cloud-plan", |app| {
         clouds(app);
         setting(app, Page::Cloud);
@@ -192,6 +201,7 @@ pub const SCENES: &[Scene] = &[
         setting(app, Page::Devices);
         app.devices.open = Some("phone".into());
     }),
+    ("set-devices-none", |app| setting(app, Page::Devices)),
     ("set-devices-new", |app| {
         devices(app);
         setting(app, Page::Devices);
@@ -898,6 +908,13 @@ fn clouds(app: &mut App) {
         sees,
         tools,
         free,
+        thinks: matches!(id, "deep" | "main" | "opus" | "chat"),
+        cost: match id {
+            "coder" | "opus" => Some(Cost { read: 4.0, write: 20.0 }),
+            "swift" | "deep" => Some(Cost { read: 0.25, write: 1.2 }),
+            "maths" | "tongues" | "tiny" => Some(Cost { read: 0.05, write: 0.2 }),
+            _ => None,
+        },
         ..Model::default()
     };
     let one = |id: &str, service, models: Vec<Model>, picked: &[&str]| Account {
@@ -926,48 +943,80 @@ fn clouds(app: &mut App) {
         plan: Some(Plan::default()),
         ..one("plan", Service::ChatGpt, vec![model("main", "Main Model", 400_000, true, true, false)], &["main"])
     };
+    let claude = one(
+        "claude",
+        Service::Claude,
+        vec![model("opus", "Claude Opus", 1_000_000, true, true, false), model("haiku", "Claude Haiku", 200_000, true, true, false)],
+        &["opus"],
+    );
+    let seek = one("seek", Service::DeepSeek, vec![model("chat", "DeepSeek Chat", 131_072, false, true, false)], &["chat"]);
     crate::cloud::keep(
         "router",
         Limits { left: Some(38), of: Some(50), free_only: true, ..Limits::default() },
     );
     let mut state = app.state.write();
-    state.clouds = vec![router, plan];
+    let deep = router.models[3].clone();
+    state.clouds = vec![router, plan, claude, seek];
+    state.spend("router", &deep, 412_000, 38_000);
+    state.spend("router", &deep, 96_000, 12_000);
     state.settings.active_model = Some(crate::cloud::model_id("router", "large"));
     state.sync_engine_label();
 }
 
 fn devices(app: &mut App) {
-    let model = Model {
-        id: "now".into(),
-        name: "Large Open 30B".into(),
-        context: 32_768,
-        sees: true,
-        tools: true,
+    let model = |id: &str, name: &str, context, sees, tools, thinks, via: &str| Model {
+        id: id.into(),
+        name: name.into(),
+        context,
+        sees,
+        tools,
+        thinks,
+        via: via.into(),
         ..Model::default()
     };
-    let desk = Account {
-        id: "desk".into(),
-        name: "Studio Mac".into(),
-        models: vec![model],
-        picked: vec!["now".into()],
+    let one = |id: &str, name: &str, system: &str, base: &str, models: Vec<Model>| Account {
+        id: id.into(),
+        name: name.into(),
+        system: system.into(),
+        models,
         tasks: true,
-        sync: true,
-        ..Account::new(Service::Computer, "192.168.1.20:47632", "sample")
+        ..Account::new(Service::Computer, base, id)
     };
-    let mut state = app.state.write();
-    state.settings.share = true;
-    state.settings.active_model = Some(crate::link::guest::model_of(&desk));
-    state.clouds.push(desk);
-    state.devices = vec![Device {
-        id: "phone".into(),
-        key: String::new(),
-        name: "Pixel".into(),
-        system: "Android phone".into(),
+    let trusted = |id: &str, name: &str, system: &str| Device {
+        id: id.into(),
+        key: id.into(),
+        name: name.into(),
+        system: system.into(),
         since: 0,
         seen: 0,
         tasks: true,
         sync: true,
-    }];
+        clouds: true,
+    };
+    let desk = one(
+        "desk",
+        "Studio Mac",
+        "Mac",
+        "192.168.1.20:47632",
+        vec![
+            model("large", "Large Open 30B", 32_768, true, true, true, ""),
+            model("coder", "Coder Open 14B", 65_536, false, true, false, ""),
+            model("far", "Main Model", 400_000, true, true, true, "ChatGPT"),
+        ],
+    );
+    let pixel = one(
+        "phone",
+        "Pixel",
+        "Android phone",
+        "192.168.1.31:47632",
+        vec![model("small", "Small Open 4B", 8_192, true, true, false, ""), model("tiny", "Tiny 1B", 8_192, false, true, false, "")],
+    );
+    ["desk", "phone"].into_iter().for_each(crate::link::standby::note);
+    let mut state = app.state.write();
+    state.settings.share = true;
+    state.settings.active_model = Some(crate::cloud::model_id("desk", "large"));
+    state.clouds.extend([desk, pixel]);
+    state.devices = vec![trusted("desk", "Studio Mac", "Mac"), trusted("phone", "Pixel", "Android phone")];
     state.sync_engine_label();
 }
 

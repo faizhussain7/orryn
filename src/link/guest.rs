@@ -1,30 +1,30 @@
 use std::borrow::Cow;
 use std::net::SocketAddr;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
-use super::meet::Partner;
 use super::wire::{Line, Trouble, tag};
-use super::{Asked, Here, Question, Thought, Told, coded, find, hex, key};
+use super::{Asked, PHONE, Question, Thought, Told, find, hex, key, learnt, parked};
 use crate::agent::AgentStep;
-use crate::cloud::{Account, Local, Model, Service, model_id};
+use crate::cloud::{Account, Local, Model};
 use crate::llm::{self, ChatMsg, GenerationStats, InferenceEngine, Wish};
 use crate::state::SharedState;
 
 const TICK: Duration = Duration::from_millis(100);
 pub(super) const SILENCE: Duration = Duration::from_secs(25);
 const GOODBYE: Duration = Duration::from_secs(6);
-const NOW: &str = "now";
+const COME: Duration = Duration::from_secs(4);
 
-pub(super) fn keep(partner: &Partner, at: SocketAddr, state: &SharedState) {
-    let mut account = Account::new(Service::Computer, &at.to_string(), &coded(&partner.key));
-    account.id = partner.id.to_string();
-    account.name.clone_from(&partner.name);
-    account.picked = vec![NOW.into()];
-    let id = state.write().add_cloud(account);
-    crate::cloud::refresh(&id, state);
+fn away(account: &Account) -> String {
+    let name = &account.name;
+    if account.system == PHONE {
+        format!("{name} cannot be reached. Open Orryn on it once, and check that both are on the same network")
+    } else {
+        explain(name, &Trouble::Away)
+    }
 }
 
 pub(super) fn explain(name: &str, trouble: &Trouble) -> String {
@@ -35,12 +35,15 @@ pub(super) fn explain(name: &str, trouble: &Trouble) -> String {
     }
 }
 
-pub(super) fn reach(account: &Account, state: &SharedState) -> Result<Line, String> {
+pub(super) fn reach(account: &Account, state: &SharedState) -> Result<Arc<Line>, String> {
+    if account.base.is_empty() {
+        return parked::take(&account.key, COME).ok_or_else(|| away(account));
+    }
     let secret = key(&account.key).ok_or_else(|| explain(&account.name, &Trouble::Unknown))?;
     let known = account.base.parse::<SocketAddr>().ok();
     let first = known.map(|at| Line::call(at, Some(&secret)));
     let trouble = match first {
-        Some(Ok(line)) => return Ok(line),
+        Some(Ok(line)) => return Ok(Arc::new(line)),
         Some(Err(trouble)) => trouble,
         None => Trouble::Away,
     };
@@ -49,33 +52,22 @@ pub(super) fn reach(account: &Account, state: &SharedState) -> Result<Line, Stri
     };
     let line = Line::call(at, Some(&secret)).map_err(|trouble| explain(&account.name, &trouble))?;
     state.write().change_cloud(&account.id, |account| account.base = at.to_string());
-    Ok(line)
+    Ok(Arc::new(line))
 }
 
 pub(crate) fn learn(account: &Account, state: &SharedState) -> Result<(), String> {
+    if account.base.is_empty() {
+        let here = parked::ask(&account.key, COME).ok_or_else(|| away(account))?;
+        learnt(&account.id, here, state);
+        return Ok(());
+    }
     let line = reach(account, state)?;
     let lost = |trouble| explain(&account.name, &trouble);
     line.say(&Asked::Look).map_err(lost)?;
-    let Some(Told::Here(Here { name, model, tasks, .. })) = line.hear(SILENCE).map_err(lost)? else {
+    let Some(Told::Here(here)) = line.hear(SILENCE).map_err(lost)? else {
         return Err(lost(Trouble::Lost));
     };
-    let mut state = state.write();
-    state.change_cloud(&account.id, |account| {
-        account.name = super::tidy(&name);
-        account.tasks = tasks;
-        account.models = model
-            .into_iter()
-            .map(|offer| Model {
-                id: NOW.into(),
-                name: super::tidy(&offer.name),
-                context: offer.context,
-                sees: offer.sees,
-                tools: true,
-                ..Model::default()
-            })
-            .collect();
-    });
-    state.sync_engine_label();
+    learnt(&account.id, here, state);
     Ok(())
 }
 
@@ -130,7 +122,13 @@ impl InferenceEngine for Borrowed {
         let go_local = |why: &str, on_chunk: &mut dyn FnMut(&str) -> bool| {
             crate::cloud::go_local(&self.state, &self.local, why, (messages, tools, context), cancel, on_chunk)
         };
-        let thought = Thought { messages: Cow::Borrowed(messages), tools: Cow::Borrowed(tools), context: context.into(), wish: self.wish };
+        let thought = Thought {
+            messages: Cow::Borrowed(messages),
+            tools: Cow::Borrowed(tools),
+            context: context.into(),
+            wish: self.wish,
+            model: self.model.id.as_str().into(),
+        };
         let line = match reach(&self.account, &self.state) {
             Ok(line) => line,
             Err(problem) => return go_local(&problem, on_chunk),
@@ -206,7 +204,7 @@ pub(crate) enum News {
 }
 
 pub(crate) struct Lent {
-    line: Line,
+    line: Arc<Line>,
     name: String,
     heard: Instant,
 }
@@ -229,7 +227,7 @@ impl Lent {
     pub fn next(&mut self) -> Option<News> {
         let lost = || {
             format!(
-                "The connection to {} broke. The task may still go on there, and its chat on that computer shows how it ends",
+                "The connection to {} broke. The task may still go on there, and its chat in Orryn on that device shows how it ends",
                 self.name
             )
         };
@@ -248,8 +246,4 @@ impl Lent {
             _ => None,
         }
     }
-}
-
-pub fn model_of(account: &Account) -> String {
-    model_id(&account.id, NOW)
 }

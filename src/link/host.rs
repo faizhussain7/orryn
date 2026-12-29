@@ -8,18 +8,21 @@ use parking_lot::Mutex;
 
 use super::find::{self, Call, Reply};
 use super::wire::{Door, Line};
-use super::{Asked, Device, Here, Offer, PORT, Question, Thought, Told, WAKE, hex, key, meet, name, near, system, told};
+use super::{Asked, Device, Here, Offer, PORT, Question, Thought, Told, WAKE, hex, key, learnt, meet, name, near, parked, system, told};
 use crate::agent::{Answer, Wake};
 use crate::chat::{Chat, short_model_name};
-use crate::llm::{self, Demand};
-use crate::state::SharedState;
+use crate::cloud::Account;
+use crate::llm::{self, Demand, InferenceEngine};
+use crate::models::ModelInfo;
+use crate::state::{OrrynState, SharedState};
 
 const GUESTS: usize = 8;
 const FRESH: i64 = 60;
 const ASK: Duration = Duration::from_secs(20);
 const PULSE: Duration = Duration::from_secs(4);
 const TICK: Duration = Duration::from_millis(250);
-const NO_MODEL: &str = "has no model yet. Download one in Orryn on that computer";
+const SAMPLES: usize = 6;
+const NO_MODEL: &str = "has no model yet. Download one in Orryn there";
 
 pub(super) struct Serving {
     stop: Arc<AtomicBool>,
@@ -30,10 +33,10 @@ static SERVING: LazyLock<Mutex<Option<Serving>>> = LazyLock::new(Mutex::default)
 static GUESTED: AtomicUsize = AtomicUsize::new(0);
 static BUSY: LazyLock<Mutex<Vec<String>>> = LazyLock::new(Mutex::default);
 
-struct Seat;
+pub(super) struct Seat;
 
 impl Seat {
-    fn take() -> Option<Self> {
+    pub fn take() -> Option<Self> {
         let seat = Self;
         (GUESTED.fetch_add(1, Ordering::AcqRel) < GUESTS).then_some(seat)
     }
@@ -68,7 +71,7 @@ pub fn port() -> Option<u16> {
     SERVING.lock().as_ref().map(|serving| serving.port)
 }
 
-pub fn sync(state: &SharedState) -> Result<(), String> {
+pub(super) fn sync(state: &SharedState) -> Result<(), String> {
     let wanted = super::SERVES && state.read().settings.share;
     let mut serving = SERVING.lock();
     match (wanted, serving.is_some()) {
@@ -132,7 +135,7 @@ fn known(call: &Call, port: u16, state: &SharedState) -> Option<Reply> {
         Call::Open => meet::is_open(),
         Call::Known(id) => state.read().devices.iter().any(|device| device.tag() == *id),
     };
-    wanted.then(|| Reply { orryn: name(), system: system().into(), port })
+    wanted.then(|| Reply::new(name(), system(), port))
 }
 
 fn welcome(stream: TcpStream, state: &SharedState) {
@@ -142,7 +145,6 @@ fn welcome(stream: TcpStream, state: &SharedState) {
     };
     let state = state.clone();
     let _ = std::thread::Builder::new().name("orryn-link".into()).spawn(move || {
-        let _seat = seat;
         let mut guest = None;
         let met = Line::answer(stream, |door| match door {
             Door::Meet => meet::is_open().then_some(None),
@@ -157,11 +159,17 @@ fn welcome(stream: TcpStream, state: &SharedState) {
                 meet::greet(&line, &state);
                 line.finish();
             }
-            (Some((line, Door::Work(_))), Some(device)) => {
-                saw(&device, &state);
-                serve(&line, &device, &state);
-                line.finish();
-            }
+            (Some((line, Door::Work(_))), Some(device)) => match line.hear::<Asked>(ASK) {
+                Ok(Some(Asked::Wait(there))) => {
+                    drop(seat);
+                    receive(line, there, &device, &state);
+                }
+                Ok(Some(words)) => {
+                    serve(&line, &device, &state, words);
+                    line.finish();
+                }
+                _ => {}
+            },
             _ => {}
         }
     });
@@ -175,16 +183,22 @@ fn saw(device: &Device, state: &SharedState) {
     }
 }
 
-fn welcomes(device: &Device, state: &SharedState) -> bool {
+pub(super) fn welcomes(device: &Device, state: &SharedState) -> bool {
     let state = state.read();
     state.settings.share && state.devices.iter().any(|known| known.key == device.key)
 }
 
-fn serve(line: &Line, device: &Device, state: &SharedState) {
-    let words = match line.hear::<Asked>(ASK) {
-        Ok(Some(words)) => words,
-        _ => return,
-    };
+fn receive(line: Line, there: Here, device: &Device, state: &SharedState) {
+    saw(device, state);
+    state.write().know(device);
+    learnt(&device.id, there, state);
+    if welcomes(device, state) && line.say(&Told::Here(here(device, state))).is_ok() {
+        parked::wait(Arc::new(line), device, state);
+    }
+}
+
+pub(super) fn serve(line: &Line, device: &Device, state: &SharedState, words: Asked) {
+    saw(device, state);
     match words {
         Asked::Look => {
             let _ = line.say(&Told::Here(here(device, state)));
@@ -196,29 +210,80 @@ fn serve(line: &Line, device: &Device, state: &SharedState) {
     }
 }
 
-fn here(device: &Device, state: &SharedState) -> Here {
-    let state = state.read();
-    let model = state.local_model().map(|model| Offer {
+fn own(model: &ModelInfo, context: u32) -> Offer {
+    Offer {
+        id: model.id.clone(),
         name: short_model_name(&model.name),
-        context: llm::context().filter(|_| state.in_cloud().is_none()).map_or(0, |(_, size)| size),
+        context,
         sees: crate::models::sight::here(&model.repo).is_some(),
-    });
-    Here { name: name(), system: system().into(), model, tasks: device.tasks && state.settings.use_tools }
+        tools: true,
+        thinks: false,
+        free: false,
+        via: String::new(),
+    }
+}
+
+fn relayed<'a>(account: &'a Account, state: &'a OrrynState) -> impl Iterator<Item = Offer> + 'a {
+    let used = state.in_cloud().filter(|(now, _)| now.id == account.id).map(|(_, model)| model.id.as_str());
+    let picked = move |id: &str| account.picked.iter().any(|one| one == id) || used == Some(id);
+    let none = !account.models.iter().any(|model| picked(&model.id));
+    let models = account.models.iter().filter(move |model| none || picked(&model.id)).take(if none { SAMPLES } else { usize::MAX });
+    models.map(|model| Offer {
+        id: crate::cloud::model_id(&account.id, &model.id),
+        name: model.name.clone(),
+        context: model.context,
+        sees: model.sees,
+        tools: model.tools,
+        thinks: model.thinks,
+        free: model.free,
+        via: if account.here(model) { String::new() } else { account.name.clone() },
+    })
+}
+
+fn offers(device: &Device, state: &OrrynState) -> Vec<Offer> {
+    let first = state.local_model();
+    let size = llm::context().filter(|_| state.in_cloud().is_none()).map_or(0, |(_, size)| size);
+    let rest = state.saved_models().filter(|model| first.is_none_or(|first| first.id != model.id));
+    let mut all: Vec<Offer> = first.map(|model| own(model, size)).into_iter().chain(rest.map(|model| own(model, 0))).collect();
+    if state.devices.iter().any(|known| known.key == device.key && known.clouds) {
+        all.extend(state.accounts().filter(|account| account.open()).flat_map(|account| relayed(account, state)));
+    }
+    all
+}
+
+pub(super) fn here(device: &Device, state: &SharedState) -> Here {
+    let state = state.read();
+    let models = offers(device, &state);
+    let tasks = state.devices.iter().any(|known| known.key == device.key && known.tasks) && state.settings.use_tools;
+    let model = state.local_model().and_then(|first| models.iter().find(|offer| offer.id == first.id).cloned());
+    Here { name: name(), system: system().into(), model, models, tasks }
+}
+
+fn engine(device: &Device, state: &SharedState, thought: &Thought<'_>) -> Result<Box<dyn InferenceEngine>, String> {
+    let wanted = Some(thought.model.to_string()).filter(|id| !id.is_empty() && id != super::NOW);
+    if let Some(id) = &wanted
+        && !offers(device, &state.read()).iter().any(|offer| offer.id == *id)
+    {
+        return Err(format!("{} does not offer this model any more. Choose another one", name()));
+    }
+    match llm::build_lent_engine(state, wanted.as_ref(), thought.wish) {
+        Some(Ok(engine)) => Ok(engine),
+        Some(Err(problem)) => Err(format!("{} could not open its model: {problem}", name())),
+        None => Err(format!("{} {NO_MODEL}", name())),
+    }
 }
 
 fn think(line: &Line, device: &Device, state: &SharedState, thought: &Thought<'_>) {
-    let engine = match llm::build_lent_engine(state, thought.wish) {
-        Some(Ok(engine)) => engine,
-        Some(Err(problem)) => {
-            let _ = line.say(&Told::Refused(format!("{} could not open its model: {problem}", name())));
-            return;
-        }
-        None => {
-            let _ = line.say(&Told::Refused(format!("{} {NO_MODEL}", name())));
+    let before = llm::context();
+    let engine = match engine(device, state, thought) {
+        Ok(engine) => engine,
+        Err(why) => {
+            let _ = line.say(&Told::Refused(why));
             return;
         }
     };
-    let (cancel, over) = (AtomicBool::new(false), AtomicBool::new(false));
+    let (cancel, over) = (Arc::new(AtomicBool::new(false)), AtomicBool::new(false));
+    let _awake = crate::background::stay(&format!("Answering for {}", device.name), "The model here is thinking", "Model", &cancel);
     std::thread::scope(|scope| {
         scope.spawn(|| {
             let mut pulse = Instant::now();
@@ -245,6 +310,9 @@ fn think(line: &Line, device: &Device, state: &SharedState, thought: &Thought<'_
         );
         over.store(true, Ordering::Release);
         let (used, size) = llm::context().unwrap_or_default();
+        if let Some((used, size)) = before {
+            llm::note_context(used, size);
+        }
         let _ = line.say(&match done {
             Ok(stats) => Told::Thought { stats, used, size },
             Err(problem) => Told::Refused(problem),
@@ -260,7 +328,7 @@ fn work(line: &Line, device: &Device, state: &SharedState, job: &str) {
     let refuse = |why: String| {
         let _ = line.say(&Told::Refused(why));
     };
-    if !device.tasks || !state.read().settings.use_tools {
+    if !here(device, state).tasks {
         return refuse(format!("{} does not take tasks from this device", name()));
     }
     let Some(_job) = Job::take(&device.key) else {

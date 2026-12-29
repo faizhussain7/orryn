@@ -9,7 +9,7 @@ impl Worker {
     pub(super) fn hand_over(&self, id: &str, job: &str, asked: &mut u64) -> ToolOutput {
         let account = self.state.read().computers().find(|account| account.id == id).cloned();
         let Some(account) = account else {
-            return tools::plain_output("Not given", false, "That computer is not connected any more.".into());
+            return tools::plain_output("Not given", false, "That device is not connected any more.".into());
         };
         let name = &account.name;
         let start = Instant::now();
@@ -66,7 +66,7 @@ impl Worker {
                         let note = [Some(format!("{name} asks: {}", question.title)), question.note];
                         self.raise(Approval {
                             id: *asked,
-                            title: "Allow this on your computer?",
+                            title: "Allow this on your other device?",
                             text: question.text,
                             note: Some(note.into_iter().flatten().collect::<Vec<_>>().join(" ")),
                             accept: "Allow",

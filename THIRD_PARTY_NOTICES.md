@@ -33,7 +33,9 @@ Rune's own notices, including cursor images and other bundled assets, are in
 [its THIRD_PARTY_NOTICES.md](https://github.com/anomalyco/rune/blob/befa88921d40e1b4d28537675538d8006b97ad93/THIRD_PARTY_NOTICES.md).
 
 Model maker names and logos shown in the model list are loaded from Hugging Face
-and belong to their owners.
+and belong to their owners. The marks of the cloud services come from
+[Lobe Icons](https://github.com/lobehub/lobe-icons) (MIT). They only show which
+service you connect to, and belong to their owners.
 
 The voice files are downloaded only when you turn voice on. OpenAI's Whisper
 (small, MIT) for hearing comes from

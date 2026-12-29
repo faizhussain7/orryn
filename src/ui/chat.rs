@@ -11,7 +11,7 @@ use super::motion::{arrive, chevron, step as step_in, swap, unfold};
 use super::settings::Page;
 use super::surface;
 use super::theme::{Kind, Pal, button, display, icon_button, label, panel, pill};
-use super::{App, COLUMN, Layout, Sheet, Tab, cards, composer, downloaded, icons};
+use super::{App, COLUMN, Layout, Sheet, Tab, cards, composer, downloaded, icons, marks};
 use crate::agent::{AgentStep, Answer, StepKind, StepStatus};
 use crate::chat::Message;
 use crate::cloud::{self, Service};
@@ -1151,45 +1151,65 @@ fn choice(pal: &Pal, model: &ModelInfo, on: bool, mark: El, detail: String) -> E
 }
 
 fn cloud_choice(app: &App, pal: &Pal, model: &ModelInfo, on: bool) -> El {
-    let (detail, glyph) = {
+    let (detail, glyph, near) = {
         let state = app.state.read();
-        let cloud = state.cloud(&model.id);
-        let glyph = if cloud.is_some_and(|(account, _)| account.mine()) { &icons::DEVICES } else { &icons::CLOUD };
-        let detail = match cloud {
-            Some((account, _)) if account.mine() => format!("Runs on {}", account.name),
-            Some((account, _)) if account.service == Service::ChatGpt => "Using ChatGPT plan".to_string(),
-            Some((account, model)) => {
-                let left = cloud::left(&account.id).filter(|left| model.free || !left.free_only);
-                match left.and_then(|left| left.words()) {
-                    Some(left) => format!("{} · {left}", account.name),
-                    None if account.here() => format!("{} · your own network", account.name),
-                    None => account.name.clone(),
-                }
+        match state.cloud(&model.id) {
+            Some((account, offer)) if account.mine() => {
+                let traits = super::settings::traits(offer);
+                let detail = if offer.via.is_empty() { traits } else { format!("Through {} · cloud", offer.via) };
+                (detail, marks::device(&account.system), crate::link::near_now(account))
             }
-            None => model.author.clone(),
-        };
-        (detail, glyph)
+            Some((account, offer)) => {
+                let left = cloud::left(&account.id).filter(|left| offer.free || !left.free_only);
+                let detail = match left.and_then(|left| left.words()) {
+                    _ if account.service == Service::ChatGpt => "Using ChatGPT plan".to_string(),
+                    Some(left) => format!("{} · {left}", account.name),
+                    None if account.here(offer) => format!("{} · your own network", account.name),
+                    None => account.name.clone(),
+                };
+                (detail, marks::of(account.service), true)
+            }
+            None => (model.author.clone(), &icons::CLOUD, true),
+        }
     };
-    let mark = row()
-        .size(40.0, 40.0)
-        .radius(10.4)
-        .center()
-        .fill(pal.raised)
-        .child(icon(glyph, 20.0).color(pal.secondary));
+    let mark = super::settings::rows::tile(pal, glyph, 40.0, if near { pal.text } else { pal.muted });
     choice(pal, model, on, mark, detail)
+}
+
+fn group_title(pal: &Pal, title: &str, near: Option<bool>) -> El {
+    let mut line = row().w_full().px(4.0).pt(10.0).pb(2.0).gap(8.0).center_y().child(label(title, 12.5, pal.secondary).truncate().min_w(0.0));
+    if let Some(near) = near {
+        let (words, ink) = if near { ("Connected", pal.success) } else { ("Not reachable now", pal.muted) };
+        line = line.child(row().size(6.0, 6.0).radius(3.0).shrink().fill(ink)).child(label(words, 12.0, ink).shrink());
+    }
+    line
 }
 
 pub fn switcher(app: &App, pal: &Pal) -> El {
     let models = downloaded(app);
     let several = models.len() > 1;
-    let (active, (near, far), on_plan) = {
+    let (active, groups, on_plan) = {
         let state = app.state.read();
         let on_plan = state.in_cloud().is_some_and(|(account, _)| account.service == Service::ChatGpt);
-        let mine = |model: &ModelInfo| state.cloud(&model.id).is_some_and(|(account, _)| account.mine());
-        let picks: (Vec<_>, Vec<_>) = state.cloud_picks().into_iter().partition(mine);
-        (state.settings.active_model.clone(), picks, on_plan)
+        let (near, far): (Vec<_>, Vec<_>) = state
+            .cloud_picks()
+            .into_iter()
+            .partition(|model| state.cloud(&model.id).is_some_and(|(account, _)| account.mine()));
+        let mut groups: Vec<(String, Option<bool>, Vec<ModelInfo>)> = state
+            .computers()
+            .map(|account| {
+                let own = |model: &&ModelInfo| state.cloud(&model.id).is_some_and(|(one, _)| one.id == account.id);
+                (format!("On {}", account.name), Some(crate::link::near_now(account)), near.iter().filter(own).cloned().collect())
+            })
+            .collect();
+        groups.push(("In the cloud".into(), None, far));
+        groups.retain(|(_, _, models)| !models.is_empty());
+        (state.settings.active_model.clone(), groups, on_plan)
     };
     let mut list = col().w_full().gap(6.0);
+    if !groups.is_empty() {
+        list = list.child(group_title(pal, "On this device", None).pt(0.0));
+    }
     if models.is_empty() {
         list = list.child(label("No models on this device yet.", 12.5, pal.secondary));
     }
@@ -1198,11 +1218,8 @@ pub fn switcher(app: &App, pal: &Pal) -> El {
         let mark = super::models::maker_logo(app, pal, &model.repo, 40.0);
         list = list.child(choice(pal, &model, on, mark, format!("{} · {}", model.size_label, model.quant)));
     }
-    for (title, picks) in [("On your computers", near), ("In the cloud", far)] {
-        if picks.is_empty() {
-            continue;
-        }
-        list = list.child(label(title, 12.5, pal.secondary).w_full().px(4.0).pt(10.0).pb(2.0));
+    for (title, near, picks) in groups {
+        list = list.child(group_title(pal, &title, near));
         list = list.children(picks.iter().map(|model| cloud_choice(app, pal, model, active.as_ref() == Some(&model.id))));
     }
     let wide = |key: &str, title: &str| button(pal, key, title, Kind::Secondary).grow(1.0).h(44.0).radius(22.0);

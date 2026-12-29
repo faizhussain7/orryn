@@ -141,6 +141,9 @@ public final class OrrynBridge {
             case "replyStart":
                 OrrynReplyService.begin(app);
                 return true;
+            case "replyWait":
+                OrrynReplyService.standBy(app, args.getString("words"));
+                return true;
             case "replyUpdate":
                 OrrynReplyService.update(args);
                 return true;

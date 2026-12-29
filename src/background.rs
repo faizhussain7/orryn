@@ -27,6 +27,8 @@ struct Live {
 
 struct Wait {
     title: String,
+    status: &'static str,
+    chip: &'static str,
     stop: Arc<AtomicBool>,
     started: i64,
 }
@@ -96,10 +98,10 @@ fn follow() {
 
 pub struct Stay(Arc<AtomicBool>);
 
-pub fn stay(title: &str, stop: &Arc<AtomicBool>) -> Stay {
+pub fn stay(title: &str, status: &'static str, chip: &'static str, stop: &Arc<AtomicBool>) -> Stay {
     if cfg!(target_os = "android") {
         let started = chrono::Utc::now().timestamp_millis();
-        WAITS.lock().push(Wait { title: title.to_string(), stop: stop.clone(), started });
+        WAITS.lock().push(Wait { title: title.to_string(), status, chip, stop: stop.clone(), started });
         follow();
     }
     Stay(stop.clone())
@@ -114,6 +116,17 @@ impl Drop for Stay {
             crate::notify::finished("", "", "");
         }
     }
+}
+
+pub fn stand_by(names: &[&str]) {
+    #[cfg(target_os = "android")]
+    crate::platform::replies::wait(&match names {
+        [] => String::new(),
+        [one] => format!("Ready for {one}"),
+        [first, rest @ ..] => format!("Ready for {first} and {} more", rest.len()),
+    });
+    #[cfg(not(target_os = "android"))]
+    let _ = names;
 }
 
 pub fn find(session: &str) -> Option<(u64, Turn)> {
@@ -331,8 +344,8 @@ fn view(live: &Live) -> View {
 fn waiting(wait: &Wait) -> View {
     View {
         title: wait.title.clone(),
-        status: "Finish in your browser".into(),
-        chip: "Sign in".into(),
+        status: wait.status.into(),
+        chip: wait.chip.into(),
         started: wait.started,
         ..View::default()
     }

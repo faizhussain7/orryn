@@ -61,9 +61,9 @@ impl Gate {
     pub fn new(state: &SharedState) -> Self {
         let state = state.read();
         let route = state.in_cloud();
-        let to = route.filter(|(account, _)| !account.here()).map(|(account, model)| To {
+        let to = route.filter(|(account, model)| !account.here(model)).map(|(account, model)| To {
             account: account.id.clone(),
-            place: account.name.clone(),
+            place: account.place(model),
             model: model.name.clone(),
         });
         Self {
@@ -102,7 +102,7 @@ pub(super) fn holds(call: &ToolCall, on_web: bool) -> Option<Kind> {
         | ToolCall::Control { .. }
         | ToolCall::Step(_)
         | ToolCall::Browser { .. }
-        | ToolCall::AskComputer { .. }
+        | ToolCall::AskDevice { .. }
         | ToolCall::Service(_) => Some(Kind::Device),
         ToolCall::DeviceStatus
         | ToolCall::DraftCalendarEvent { .. }

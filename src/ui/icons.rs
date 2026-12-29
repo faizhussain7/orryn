@@ -14,6 +14,8 @@ macro_rules! icon {
     };
 }
 
+icon!(LAPTOP, "o-laptop", r#"<rect x="5" y="5" width="14" height="10" rx="1.8"/><path d="M2.8 19h18.4"/>"#);
+icon!(PHONE, "o-phone", r#"<rect x="7" y="2.8" width="10" height="18.4" rx="2.4"/><path d="M10.8 18.2h2.4"/>"#);
 icon!(CHAT, "o-chat", r#"<path d="M4 5h16v11H10l-4 4v-4H4z"/>"#);
 icon!(
     MODELS,

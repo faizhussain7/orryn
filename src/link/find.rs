@@ -1,5 +1,6 @@
 use std::collections::BTreeSet;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4, UdpSocket};
+use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -8,6 +9,8 @@ use super::{PORT, near, own_address, tidy};
 
 const SMALL: usize = 512;
 const EVERY: Duration = Duration::from_millis(600);
+
+static MARK: LazyLock<String> = LazyLock::new(|| uuid::Uuid::new_v4().simple().to_string());
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) enum Call {
@@ -25,6 +28,14 @@ pub(super) struct Reply {
     pub orryn: String,
     pub system: String,
     pub port: u16,
+    #[serde(default)]
+    mark: String,
+}
+
+impl Reply {
+    pub fn new(orryn: String, system: &str, port: u16) -> Self {
+        Self { orryn, system: system.into(), port, mark: MARK.clone() }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,7 +70,7 @@ pub(super) fn ask(call: &Call, places: &[SocketAddrV4], time: Duration, mut each
         }
         let Ok((size, from)) = socket.recv_from(&mut frame) else { continue };
         let Ok(reply) = serde_json::from_slice::<Reply>(&frame[..size]) else { continue };
-        if !near(from.ip()) {
+        if !near(from.ip()) || reply.mark == *MARK {
             continue;
         }
         let at = SocketAddr::new(from.ip(), reply.port);

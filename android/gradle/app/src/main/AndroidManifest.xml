@@ -93,7 +93,7 @@
             android:foregroundServiceType="specialUse">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="Finishing an on-device AI reply the user asked for after they leave the app" />
+                android:value="Finishing an on-device AI reply the user asked for after they leave the app, and staying reachable for the computers the user paired with this phone on the same network" />
         </service>
 
         <service

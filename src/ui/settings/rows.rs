@@ -66,7 +66,17 @@ pub fn named(pal: &Pal, title: &'static str, input: El) -> El {
     col().w_full().gap(6.0).child(label(title, 12.5, pal.muted).w_full().wrap()).child(input)
 }
 
-pub fn opener(pal: &Pal, key: &str, title: &str, words: String, ink: rune::Color, open: bool) -> El {
+pub fn tile(pal: &Pal, glyph: &'static rune::Icon, size: f32, ink: rune::Color) -> El {
+    row()
+        .size(size, size)
+        .radius(size * 0.28)
+        .center()
+        .shrink()
+        .fill(pal.raised)
+        .child(icon(glyph, size * 0.5).color(ink))
+}
+
+pub fn opener(pal: &Pal, key: &str, lead: El, title: &str, words: String, ink: rune::Color, open: bool) -> El {
     row()
         .key(format!("{key}-open"))
         .role("button")
@@ -79,6 +89,7 @@ pub fn opener(pal: &Pal, key: &str, title: &str, words: String, ink: rune::Color
         .gap(12.0)
         .center_y()
         .hover(pal.raised.alpha(0.5))
+        .child(lead)
         .child(
             col()
                 .grow(1.0)

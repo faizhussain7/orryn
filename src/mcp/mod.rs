@@ -506,7 +506,7 @@ fn enter(id: &str, challenge: &Challenge, state: &SharedState, stop: &Arc<Atomic
     let server = state.read().server(id).cloned().ok_or(Fault::Stopped)?;
     let link = signin::link_of(&server).ok_or(Fault::Key)?;
     let door = signin::door(link, challenge).ok_or(Fault::Key)?;
-    let _awake = crate::background::stay(&format!("Signing in to {}", server.name), stop);
+    let _awake = crate::background::stay(&format!("Signing in to {}", server.name), "Finish in your browser", "Sign in", stop);
     let (client, pass) = door.enter(&server, stop, &|page| {
         crate::support::visit(page);
         set_phase(id, stop, Phase::Browser(page.to_string()));

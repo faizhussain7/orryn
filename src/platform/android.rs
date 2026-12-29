@@ -288,6 +288,16 @@ pub extern "system" fn Java_com_mfhapps_orryn_OrrynReplyService_nativeStop(
 }
 
 #[unsafe(no_mangle)]
+pub extern "system" fn Java_com_mfhapps_orryn_OrrynReplyService_nativePause(_env: JNIEnv, _class: JClass) {
+    crate::link::standby::pause();
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_mfhapps_orryn_OrrynReplyService_nativeMoved(_env: JNIEnv, _class: JClass) {
+    crate::link::standby::hurry(true);
+}
+
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_com_mfhapps_orryn_OrrynReplyService_nativeAnswer(
     mut env: JNIEnv,
     _class: JClass,

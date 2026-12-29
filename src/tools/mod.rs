@@ -449,7 +449,7 @@ pub enum ToolCall {
     AskHelper {
         job: String,
     },
-    AskComputer {
+    AskDevice {
         id: String,
         name: String,
         job: String,
@@ -520,7 +520,7 @@ impl ToolCall {
     }
 
     pub fn reads_contents(&self) -> bool {
-        self.on_screen() && !self.only_shoots() || matches!(self, Self::ReadFile { .. } | Self::Service(_) | Self::AskComputer { .. })
+        self.on_screen() && !self.only_shoots() || matches!(self, Self::ReadFile { .. } | Self::Service(_) | Self::AskDevice { .. })
     }
 
     pub fn safe_after_contents(&self) -> bool {
@@ -649,7 +649,7 @@ impl ToolCall {
             Self::WriteFile { path, .. } => format!("Writing \"{path}\"…"),
             Self::Plan { .. } => "Planning…".into(),
             Self::AskHelper { .. } => "Asking a helper…".into(),
-            Self::AskComputer { name, .. } => format!("Giving this to {name}…"),
+            Self::AskDevice { name, .. } => format!("Giving this to {name}…"),
             Self::SaveMemory { .. } => "Saving to Memory…".into(),
             Self::ListMemories => "Reading Memory…".into(),
             Self::SearchChats { about } => format!("Looking through earlier chats for \"{about}\"…"),
@@ -859,7 +859,7 @@ pub fn run_tool(call: &ToolCall, state: &SharedState, chat: &str) -> ToolOutput 
         ToolCall::ChangeSetting { setting, value } => setting.run(value),
         ToolCall::RunCommand { .. }
         | ToolCall::AskHelper { .. }
-        | ToolCall::AskComputer { .. }
+        | ToolCall::AskDevice { .. }
         | ToolCall::Plan { .. }
         | ToolCall::WriteFile { .. }
         | ToolCall::UseApp { .. }

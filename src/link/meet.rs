@@ -10,7 +10,7 @@ use zeroize::Zeroize;
 
 use super::find::{self, Found};
 use super::wire::{Key, Line, Trouble, digest, random};
-use super::{Device, coded, name, system, tidy, told};
+use super::{coded, name, system, tidy, told};
 use crate::state::SharedState;
 
 const OPEN: Duration = Duration::from_secs(300);
@@ -340,17 +340,7 @@ pub(super) fn greet(line: &Line, state: &SharedState) {
     let turn = HERE.turn();
     match own(state).and_then(|own| HERE.as_host(line, own, turn)) {
         Ok(partner) => {
-            let device = Device {
-                id: partner.id.to_string(),
-                key: coded(&partner.key),
-                name: partner.name.clone(),
-                system: partner.system.clone(),
-                since: chrono::Utc::now().timestamp(),
-                seen: 0,
-                tasks: true,
-                sync: false,
-            };
-            state.write().add_device(device);
+            state.write().befriend(&partner, "");
             HERE.turn_if(turn, Stage::Met(partner.name.clone()));
         }
         Err(problem) if HERE.turn() == turn => {
@@ -372,13 +362,15 @@ pub fn call(to: SocketAddr, title: String, state: &SharedState) {
     let state = state.clone();
     let _ = std::thread::Builder::new().name("orryn-link".into()).spawn(move || {
         let met = Line::call(to, None).map_err(|trouble| match trouble {
-            Trouble::Away => "That computer did not answer. Check that both devices are on the same network, and that the computer's firewall lets Orryn in".to_string(),
+            Trouble::Away => "That device did not answer. Check that both are on the same network, and that the computer's firewall lets Orryn in".to_string(),
             _ => "That computer is not waiting for a new device. Press Add a device on it, then try again".to_string(),
         });
         let met = met.and_then(|line| HERE.as_guest(&line, own(&state)?, turn));
         match met {
             Ok(partner) => {
-                super::guest::keep(&partner, to, &state);
+                let id = state.write().befriend(&partner, &to.to_string());
+                let _ = super::sync(&state);
+                crate::cloud::refresh(&id, &state);
                 HERE.turn_if(turn, Stage::Met(partner.name.clone()));
             }
             Err(problem) if !problem.is_empty() => {

@@ -22,7 +22,7 @@ use crate::device::human_bytes;
 use crate::update::supported;
 use crate::voice::Setup;
 pub use backup::Safe;
-pub use cloud::Clouds;
+pub use cloud::{Clouds, traits};
 pub use devices::Devices;
 pub use mcp::Services;
 pub use own::{Own, Sort};
@@ -139,7 +139,7 @@ impl Page {
             },
             Page::Routines => counted(settings.routines.len()),
             Page::Cloud => counted(state.accounts().filter(|account| account.open()).count()),
-            Page::Devices => counted(state.computers().count() + if settings.share { state.devices.len() } else { 0 }),
+            Page::Devices => counted(state.friends().len()),
             Page::Mcp => counted(state.servers.iter().filter(|server| server.on).count()),
             Page::Skills => counted(state.skills.iter().filter(|skill| state.skill_on(skill)).count()),
             Page::Activity => match activity::today(app) {
@@ -187,13 +187,15 @@ const FIND: &[(&str, Page, &str)] = &[
     ("Dictate into any app", Page::Voice, "voice typing write insert keyboard"),
     ("Orryn in other apps", Page::Voice, "assistant power button corner panel quick settings tile"),
     ("Routines", Page::Routines, "good morning schedule automatic time daily"),
-    ("Cloud models", Page::Cloud, "api key openai chatgpt claude anthropic gemini google groq openrouter ollama lm studio server address online bigger"),
-    ("Free models", Page::Cloud, "no cost limits training openrouter gemini groq"),
+    ("Cloud models", Page::Cloud, "api key openai chatgpt claude anthropic gemini google groq openrouter deepseek grok xai kimi moonshot mistral cerebras ollama lm studio server address online bigger"),
+    ("Free models", Page::Cloud, "no cost limits training openrouter gemini groq mistral cerebras"),
+    ("What cloud models cost", Page::Cloud, "price spent usage month dollars tokens money"),
+    ("How long a cloud model thinks", Page::Cloud, "thinking effort level reasoning"),
     ("What a cloud model may see", Page::Cloud, "privacy private send allow ask off memories files photos"),
     ("Carry on with a model on this device", Page::Cloud, "limit offline fallback switch local"),
     ("Your devices", Page::Devices, "phone computer mac windows link connect pair share remote local network wifi lan"),
-    ("Use a computer's model", Page::Devices, "bigger model from phone borrow remote"),
-    ("Give a computer tasks", Page::Devices, "remote control work from phone errand"),
+    ("Use the models of another device", Page::Devices, "bigger model from phone computer borrow remote"),
+    ("Give another device tasks", Page::Devices, "remote control work from phone computer search errand"),
     ("MCP services", Page::Mcp, "connect server tools link notion github linear connector app sign in key"),
     ("Tool permissions of a service", Page::Mcp, "allow ask off approve"),
     ("Skills", Page::Skills, "add skill file folder link github slash teach instructions"),
@@ -248,8 +250,8 @@ impl App {
         self.setting = Some(page);
         self.leave_pages();
         self.draft = None;
-        if page == Page::Devices && !self.frozen {
-            self.ask_computers();
+        if page == Page::Devices {
+            self.ask_devices();
         }
         if page == Page::Skills && !self.frozen {
             let (state, wake) = (self.state.clone(), self.wake());

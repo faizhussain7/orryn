@@ -61,7 +61,7 @@ use serde_json::Value;
 
 #[cfg(feature = "llm")]
 use crate::models::local_path;
-use crate::cloud::CloudEngine;
+use crate::cloud::{CloudEngine, Local};
 use crate::link::guest::Borrowed;
 use crate::models::{ModelId, ModelInfo};
 use crate::state::SharedState;
@@ -336,20 +336,44 @@ fn engine(state: &SharedState, cloud: Cloud, wish: Wish) -> Box<dyn InferenceEng
         .unwrap_or_else(|problem| Box::new(EchoEngine::download_only(&info.name, &problem)))
 }
 
+fn on_this_device(state: &SharedState, wish: Wish) -> Local {
+    let shared = state.clone();
+    Box::new(move || {
+        let info = {
+            let state = shared.read();
+            state.local_model().filter(|_| state.settings.cloud_fallback).cloned()?
+        };
+        let name = crate::chat::short_model_name(&info.name);
+        Some(open(&shared, &info, wish).map(|engine| (name, engine)))
+    })
+}
+
 fn in_cloud(state: &SharedState, id: &ModelId, wish: Wish) -> Option<Box<dyn InferenceEngine>> {
     let (account, model) = state.read().cloud(id).map(|(account, model)| (account.clone(), model.clone()))?;
     expect_context(model.context);
-    let shared = state.clone();
-    let local = move || {
-        let info = shared.read().local_model().cloned()?;
-        let name = crate::chat::short_model_name(&info.name);
-        Some(open(&shared, &info, wish).map(|engine| (name, engine)))
+    let backup = {
+        let state = state.read();
+        let away = !account.stays(&model);
+        state.backup(id).filter(|_| away).map(|(account, model)| (account.clone(), model.clone()))
+    };
+    let local = on_this_device(state, wish);
+    let local: Local = match backup {
+        None => local,
+        Some((account, model)) => {
+            let shared = state.clone();
+            let local = Arc::new(local);
+            Box::new(move || {
+                let beneath = local.clone();
+                let engine = CloudEngine::new(&shared, &account, &model, wish.shape, Box::new(move || beneath()));
+                Some(Ok((account.tag(&model), Box::new(engine) as Box<dyn InferenceEngine>)))
+            })
+        }
     };
     if account.mine() {
         let settled = settles(state);
-        return Some(Box::new(Borrowed::new(state, &account, &model, Wish { settled, ..wish }, Box::new(local))));
+        return Some(Box::new(Borrowed::new(state, &account, &model, Wish { settled, ..wish }, local)));
     }
-    Some(Box::new(CloudEngine::new(state, &account, &model, wish.shape, Box::new(local))))
+    Some(Box::new(CloudEngine::new(state, &account, &model, wish.shape, local)))
 }
 
 pub fn open_engine(state: &SharedState, info: &ModelInfo) -> Result<Box<dyn InferenceEngine>, String> {
@@ -360,13 +384,20 @@ pub fn open_engine(state: &SharedState, info: &ModelInfo) -> Result<Box<dyn Infe
     open(state, info, Wish::default())
 }
 
-pub fn build_lent_engine(state: &SharedState, wish: Wish) -> Option<Result<Box<dyn InferenceEngine>, String>> {
+pub fn build_lent_engine(state: &SharedState, id: Option<&ModelId>, wish: Wish) -> Option<Result<Box<dyn InferenceEngine>, String>> {
+    let relayed = id.and_then(|id| state.read().cloud(id).map(|(account, model)| (account.clone(), model.clone())));
+    if let Some((account, model)) = relayed.filter(|(account, _)| !account.mine()) {
+        return Some(Ok(Box::new(CloudEngine::new(state, &account, &model, wish.shape, Box::new(|| None)))));
+    }
+    let info = {
+        let state = state.read();
+        id.map_or_else(|| state.local_model(), |id| state.saved_models().find(|model| model.id == *id)).cloned()
+    };
     #[cfg(test)]
     if let Some(engine) = scripted::engine(state, wish.shape, "") {
         return Some(Ok(engine));
     }
-    let info = state.read().local_model().cloned()?;
-    Some(open_as(state, &info, wish))
+    Some(open_as(state, &info?, wish))
 }
 
 fn settles(state: &SharedState) -> bool {

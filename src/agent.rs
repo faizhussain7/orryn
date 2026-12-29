@@ -1611,7 +1611,7 @@ impl Worker {
                         seen_calls.insert(key.clone());
                     }
                     out
-                } else if let ToolCall::AskComputer { id, job, .. } = &call {
+                } else if let ToolCall::AskDevice { id, job, .. } = &call {
                     work.trail.fumble();
                     self.hand_over(id, job, &mut asked)
                 } else if let ToolCall::ReadFile { path } = &call
@@ -1644,7 +1644,7 @@ impl Worker {
                         || matches!(
                             call,
                             ToolCall::OpenApp { .. }
-                                | ToolCall::AskComputer { .. }
+                                | ToolCall::AskDevice { .. }
                                 | ToolCall::OpenFile { .. }
                                 | ToolCall::ChangeSetting { .. }
                         ));
@@ -1937,7 +1937,7 @@ impl Worker {
     fn permit(&self, call: &ToolCall, title: &'static str, note: &str, asked: &mut u64) -> bool {
         let about = match call {
             ToolCall::Browse { url, .. } => url.clone(),
-            ToolCall::AskComputer { name, job, .. } => format!("Give this to {name}: {job}"),
+            ToolCall::AskDevice { name, job, .. } => format!("Give this to {name}: {job}"),
             _ => call.step_label().trim_end_matches('…').to_string(),
         };
         self.show_step("Waiting for your OK".into(), about.clone());

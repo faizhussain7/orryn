@@ -1,10 +1,23 @@
+use std::borrow::Cow;
+
 use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
 
 use super::Service;
 use super::stream::{Ask, Decoder, Done, Names, Post, Say, Trouble, Writer, safe, tools, words};
 use super::turns::{Turn, inline};
 
+const SHORT: usize = 9;
+const LETTERS: &[u8; 36] = b"abcdefghijklmnopqrstuvwxyz0123456789";
 const UNSIGNED: &str = "skip_thought_signature_validator";
+
+fn known(service: Service, id: &str) -> Cow<'_, str> {
+    if service != Service::Mistral || id.len() == SHORT && id.chars().all(|c| c.is_ascii_alphanumeric()) {
+        return id.into();
+    }
+    let hash = Sha256::digest(id.as_bytes());
+    hash.iter().take(SHORT).map(|byte| char::from(LETTERS[usize::from(*byte) % LETTERS.len()])).collect::<String>().into()
+}
 
 pub fn post(ask: &Ask<'_>) -> Post {
     let service = ask.account.service;
@@ -26,7 +39,7 @@ pub fn post(ask: &Ask<'_>) -> Post {
                 if !calls.is_empty() {
                     let calls = calls.iter().enumerate().map(|(at, call)| {
                         let mut one = json!({
-                            "id": call.id,
+                            "id": known(service, &call.id),
                             "type": "function",
                             "function": { "name": safe(&call.name), "arguments": call.arguments.to_string() },
                         });
@@ -40,7 +53,7 @@ pub fn post(ask: &Ask<'_>) -> Post {
                 messages.push(message);
             }
             Turn::Results(all) => messages.extend(
-                all.iter().map(|(id, text)| json!({ "role": "tool", "tool_call_id": id, "content": text })),
+                all.iter().map(|(id, text)| json!({ "role": "tool", "tool_call_id": known(service, id), "content": text })),
             ),
         }
     }
@@ -58,13 +71,16 @@ pub fn post(ask: &Ask<'_>) -> Post {
         body["provider"] = json!({ "data_collection": if ask.account.any_rules { "allow" } else { "deny" } });
     }
     if !ask.plain {
-        body["stream_options"] = json!({ "include_usage": true });
-        if service != Service::Gemini && !ask.tools.is_empty() {
+        if service != Service::Mistral {
+            body["stream_options"] = json!({ "include_usage": true });
+        }
+        if !matches!(service, Service::Gemini | Service::DeepSeek | Service::Kimi) && !ask.tools.is_empty() {
             body["parallel_tool_calls"] = false.into();
         }
         match service {
             Service::OpenRouter if ask.model.thinks => body["reasoning"] = json!({ "effort": ask.effort }),
-            Service::Gemini if ask.model.thinks => body["reasoning_effort"] = ask.effort.into(),
+            Service::Groq | Service::Other => {}
+            _ if ask.model.thinks => body["reasoning_effort"] = ask.effort.into(),
             _ => {}
         }
     }

@@ -5,6 +5,7 @@ mod limits;
 mod list;
 mod responses;
 mod signin;
+mod spent;
 mod stream;
 #[cfg(test)]
 mod tests;
@@ -27,6 +28,7 @@ pub(crate) use engine::go_local;
 pub use engine::{CloudEngine, Local};
 pub use limits::{Limits, keep, left};
 pub use signin::Plan;
+pub use spent::{Spent, dollars};
 
 const PREFIX: &str = "cloud:";
 const TAG: &str = " · cloud";
@@ -40,6 +42,11 @@ pub enum Service {
     Claude,
     Gemini,
     Groq,
+    DeepSeek,
+    Grok,
+    Kimi,
+    Mistral,
+    Cerebras,
     Other,
     Computer,
 }
@@ -62,14 +69,26 @@ pub struct Facts {
 }
 
 impl Service {
-    pub const ALL: [Self; 7] =
-        [Self::OpenRouter, Self::ChatGpt, Self::OpenAi, Self::Claude, Self::Gemini, Self::Groq, Self::Other];
+    pub const ALL: [Self; 12] = [
+        Self::ChatGpt,
+        Self::Claude,
+        Self::OpenRouter,
+        Self::Gemini,
+        Self::OpenAi,
+        Self::DeepSeek,
+        Self::Grok,
+        Self::Kimi,
+        Self::Mistral,
+        Self::Groq,
+        Self::Cerebras,
+        Self::Other,
+    ];
 
     pub fn facts(self) -> &'static Facts {
         match self {
             Self::OpenRouter => &Facts {
                 name: "OpenRouter",
-                about: "Models from many companies with one account, some of them free",
+                about: "Models from many companies, with one account",
                 base: "https://openrouter.ai/api/v1",
                 keys: "https://openrouter.ai/settings/keys",
                 free: "Models marked Free cost nothing, up to a number of messages a day",
@@ -121,6 +140,51 @@ impl Service {
                 data: "Groq says it does not keep messages, except for up to 30 days to look into errors or misuse",
                 wire: Wire::Chat,
             },
+            Self::DeepSeek => &Facts {
+                name: "DeepSeek",
+                about: "DeepSeek's own models at a low price, with a key",
+                base: "https://api.deepseek.com",
+                keys: "https://platform.deepseek.com/api_keys",
+                free: "",
+                data: "DeepSeek says it stores what you send in China, and does not promise that messages sent with a key are left out of training",
+                wire: Wire::Chat,
+            },
+            Self::Grok => &Facts {
+                name: "Grok",
+                about: "The models of xAI, with a key",
+                base: "https://api.x.ai/v1",
+                keys: "https://console.x.ai",
+                free: "",
+                data: "xAI says it does not train on messages sent with a key unless you agree, and deletes them after 30 days",
+                wire: Wire::Chat,
+            },
+            Self::Kimi => &Facts {
+                name: "Kimi",
+                about: "Moonshot's models with a very long memory, with a key",
+                base: "https://api.moonshot.ai/v1",
+                keys: "https://platform.kimi.ai/console/api-keys",
+                free: "",
+                data: "Moonshot AI's terms for keys apply. They may allow it to improve its models with what you send",
+                wire: Wire::Chat,
+            },
+            Self::Mistral => &Facts {
+                name: "Mistral",
+                about: "Models made in Europe, with a key",
+                base: "https://api.mistral.ai/v1",
+                keys: "https://console.mistral.ai/api-keys",
+                free: "There is a free plan with a limit",
+                data: "On the free plan Mistral may train on your messages unless you turn that off in its console",
+                wire: Wire::Chat,
+            },
+            Self::Cerebras => &Facts {
+                name: "Cerebras",
+                about: "Open models with the fastest answers",
+                base: "https://api.cerebras.ai/v1",
+                keys: "https://cloud.cerebras.ai/platform/keys",
+                free: "The free plan has a daily limit",
+                data: "Cerebras says it does not keep what you send or what the model answers",
+                wire: Wire::Chat,
+            },
             Self::Other => &Facts {
                 name: "Another address",
                 about: "Ollama, LM Studio or any server that speaks the OpenAI format",
@@ -131,12 +195,12 @@ impl Service {
                 wire: Wire::Chat,
             },
             Self::Computer => &Facts {
-                name: "Your computer",
-                about: "The model on a computer of yours that runs Orryn",
+                name: "Your device",
+                about: "The models on a device of yours that runs Orryn",
                 base: "",
                 keys: "",
                 free: "",
-                data: "What you send goes straight to your own computer, encrypted",
+                data: "What you send goes straight to your own device, encrypted",
                 wire: Wire::Chat,
             },
         }
@@ -149,6 +213,36 @@ impl Service {
     pub fn takes_key(self) -> bool {
         !matches!(self, Self::ChatGpt | Self::Computer)
     }
+
+    pub fn thinks_longest(self) -> bool {
+        matches!(self, Self::Claude | Self::DeepSeek | Self::Kimi | Self::OpenAi | Self::ChatGpt | Self::OpenRouter)
+    }
+
+    fn effort(self, level: Level) -> &'static str {
+        match (self, level) {
+            (_, Level::Low) => "low",
+            (Self::DeepSeek | Self::Kimi, Level::Medium) => "high",
+            (_, Level::Medium) => "medium",
+            (Self::Claude | Self::DeepSeek | Self::Kimi, Level::Longest) => "max",
+            (Self::OpenAi | Self::ChatGpt | Self::OpenRouter, Level::Longest) => "xhigh",
+            (_, Level::High | Level::Longest) => "high",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Level {
+    Low,
+    Medium,
+    High,
+    Longest,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub struct Cost {
+    pub read: f64,
+    pub write: f64,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -167,6 +261,10 @@ pub struct Model {
     pub free: bool,
     #[serde(default)]
     pub thinks: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub via: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost: Option<Cost>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -190,6 +288,10 @@ pub struct Account {
     pub tasks: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub sync: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub system: String,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub levels: BTreeMap<String, Level>,
 }
 
 impl Account {
@@ -210,6 +312,8 @@ impl Account {
             any_rules: false,
             tasks: false,
             sync: false,
+            system: String::new(),
+            levels: BTreeMap::new(),
         }
     }
 
@@ -229,12 +333,24 @@ impl Account {
         self.service == Service::Computer
     }
 
-    pub fn here(&self) -> bool {
-        self.mine() || self.service == Service::Other && !is_public(&self.base)
+    pub fn stays(&self, model: &Model) -> bool {
+        self.mine() && model.via.is_empty()
+    }
+
+    pub fn here(&self, model: &Model) -> bool {
+        self.stays(model) || self.service == Service::Other && !is_public(&self.base)
+    }
+
+    pub fn place(&self, model: &Model) -> String {
+        if model.via.is_empty() { self.name.clone() } else { format!("{} through {}", model.via, self.name) }
     }
 
     pub fn tag(&self, model: &Model) -> String {
-        if self.mine() { format!("{} on {}", model.name, self.name) } else { tagged(&model.name) }
+        match self.mine() {
+            true if model.via.is_empty() => format!("{} on {}", model.name, self.name),
+            true => tagged(&format!("{} through {}", model.name, self.name)),
+            false => tagged(&model.name),
+        }
     }
 
     pub fn open(&self) -> bool {
@@ -367,7 +483,7 @@ impl OrrynState {
     }
 
     pub fn outside(&self) -> bool {
-        self.in_cloud().is_some_and(|(account, _)| !account.mine())
+        self.in_cloud().is_some_and(|(account, model)| !account.stays(model))
     }
 
     pub fn computers(&self) -> impl Iterator<Item = &Account> {
@@ -378,13 +494,18 @@ impl OrrynState {
         self.clouds.iter().filter(|account| !account.mine())
     }
 
+    pub fn backup(&self, id: &str) -> Option<(&Account, &Model)> {
+        let chosen = self.settings.cloud_backup.as_ref().filter(|chosen| *chosen != id)?;
+        self.cloud(chosen).filter(|(account, model)| account.open() && !account.stays(model))
+    }
+
     pub fn cloud_info(&self, id: &str) -> Option<ModelInfo> {
         self.cloud(id).map(|(account, model)| info(account, model))
     }
 
     pub fn cloud_picks(&self) -> Vec<ModelInfo> {
         let picks = |account: &Account| {
-            let models = account.picked.iter().filter_map(|id| account.model(id));
+            let models = account.models.iter().filter(|model| account.mine() || account.picked.contains(&model.id));
             models.map(|model| info(account, model)).collect::<Vec<_>>()
         };
         self.clouds.iter().filter(|account| account.open()).flat_map(picks).collect()
@@ -511,7 +632,7 @@ pub fn join(service: Service, base: &str, key: &str, state: &SharedState) {
 pub fn sign_in(service: Service, state: &SharedState) {
     let (id, shared) = (door(service), state.clone());
     work(id.clone(), move |stop| {
-        let _awake = crate::background::stay(&format!("Signing in to {}", service.facts().name), stop);
+        let _awake = crate::background::stay(&format!("Signing in to {}", service.facts().name), "Finish in your browser", "Sign in", stop);
         let show = |page: &str| {
             crate::support::visit(page);
             turn(&id, stop, Phase::Browser(page.to_string()));

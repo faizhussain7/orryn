@@ -1,20 +1,23 @@
-use rune::{El, TextEdit, Tx, col, icon, row};
+use std::time::{Duration, Instant};
+
+use rune::{El, TextEdit, Tx, col, el, icon, row};
 use rune_kit::{Kit, Switch};
 
 use super::super::motion::unfold;
 use super::super::theme::{Kind, Pal, button, entry, field, label, strong};
-use super::super::{App, icons};
+use super::super::{App, icons, marks};
 use super::cloud::traits;
 use super::mobile;
-use super::rows::{group, line, opener, pressable, waits};
-use crate::cloud::{self as hub, Account, Phase};
+use super::rows::{card, group, line, opener, pressable, tile, waits};
+use crate::cloud::{self as hub, Account, Model, Phase};
 use crate::link::find::{self, Found};
 use crate::link::meet::{self, Stage};
 use crate::link::share::{self, SYNC};
-use crate::link::{Device, PORT, SERVES, guest, host, own_address};
+use crate::link::{Device, Friend, PORT, SERVES, host, own_address};
 
-const SHARE: &str = "Let my other devices use this computer";
-const TASKS: &str = "May give this computer tasks";
+const CLOUDS: &str = "May use my cloud models";
+const AGAIN: Duration = Duration::from_secs(20);
+const SHOWN: usize = 6;
 
 #[derive(Default)]
 pub struct Devices {
@@ -22,6 +25,8 @@ pub struct Devices {
     pub open: Option<String>,
     pub stage: Stage,
     pub hosting: bool,
+    all: bool,
+    asked: Option<Instant>,
 }
 
 impl Devices {
@@ -29,7 +34,7 @@ impl Devices {
         if self.stage != Stage::Idle {
             meet::close();
         }
-        *self = Self::default();
+        *self = Self { asked: self.asked, ..Self::default() };
     }
 }
 
@@ -44,14 +49,7 @@ impl App {
             changed = true;
             if let Stage::Met(name) = &now {
                 self.say(format!("{name} is connected"), tx);
-                self.devices.open = {
-                    let state = self.state.read();
-                    if self.devices.hosting {
-                        state.devices.last().map(|device| device.id.clone())
-                    } else {
-                        state.computers().last().map(|account| account.id.clone())
-                    }
-                };
+                self.devices.open = self.state.read().devices.last().map(|device| device.id.clone());
                 meet::close();
             }
             self.devices.stage = meet::stage();
@@ -64,14 +62,20 @@ impl App {
         changed
     }
 
-    pub fn ask_computers(&self) {
-        let computers: Vec<String> = self.state.read().computers().map(|account| account.id.clone()).collect();
-        for id in computers {
-            hub::refresh(&id, &self.state);
+    pub fn ask_devices(&mut self) {
+        if self.frozen || self.devices.asked.is_some_and(|at| at.elapsed() < AGAIN) {
+            return;
+        }
+        self.devices.asked = Some(Instant::now());
+        let friends = self.state.read().friends();
+        for account in friends.into_iter().filter_map(|friend| friend.account) {
+            if !account.base.is_empty() || crate::link::near_now(&account) {
+                hub::refresh(&account.id, &self.state);
+            }
         }
     }
 
-    fn share_computer(&mut self, tx: &mut Tx) {
+    fn share_this(&mut self, tx: &mut Tx) {
         let set = |app: &App, on: bool| {
             let mut state = app.state.write();
             state.settings.share = on;
@@ -79,7 +83,7 @@ impl App {
         };
         let on = !self.state.read().settings.share;
         set(self, on);
-        if let Err(problem) = host::sync(&self.state) {
+        if let Err(problem) = crate::link::sync(&self.state) {
             set(self, false);
             self.say(problem, tx);
         }
@@ -191,9 +195,9 @@ fn hosting(app: &App, pal: &Pal, kit: &Kit) -> El {
         Stage::Failed(words) if app.devices.hosting => failed(pal, &words, new),
         _ => line(
             pal,
-            "Add a device",
-            "Your phone, or another computer with Orryn",
-            button(pal, "device-add", "Add", Kind::Secondary).on_press(new),
+            "Add a phone or computer",
+            "Press Add here first, then Find on the other device",
+            button(pal, "device-add", "Add", Kind::Primary).on_press(new),
         ),
     }
 }
@@ -221,7 +225,7 @@ fn seen(pal: &Pal, found: Found) -> El {
         .gap(12.0)
         .center_y()
         .transition(unfold())
-        .child(icon(&icons::DEVICES, 20.0).color(pal.secondary).shrink())
+        .child(tile(pal, marks::device(&found.system), 40.0, pal.secondary))
         .child(
             col()
                 .grow(1.0)
@@ -265,35 +269,22 @@ fn visiting(app: &App, pal: &Pal, kit: &Kit) -> El {
         Stage::Failed(words) if !app.devices.hosting => failed(pal, &words, look),
         _ => line(
             pal,
-            "Connect a computer",
+            mobile("Connect a computer", "Find a computer"),
             "In Orryn on that computer, open Your devices and press Add first",
-            button(pal, "device-find", "Find", Kind::Secondary).on_press(look),
+            button(pal, "device-find", "Find", if SERVES { Kind::Secondary } else { Kind::Primary }).on_press(look),
         ),
     }
 }
 
-fn last(device: &Device) -> String {
-    use chrono::{Local, TimeZone};
-    let when = Local.timestamp_opt(device.seen, 0).single().filter(|_| device.seen > 0);
-    let when = when.map(|at| {
-        if at.date_naive() == Local::now().date_naive() {
-            format!("last here at {}", at.format("%H:%M"))
-        } else {
-            format!("last here on {}", at.format("%-d %b"))
-        }
-    });
-    format!("{} · {}", device.system, when.unwrap_or_else(|| "not used yet".into()))
+fn kind(phone: bool) -> &'static str {
+    if phone { "phone" } else { "computer" }
 }
 
-fn unfolds(app: &App, pal: &Pal, id: &str, title: &str, words: String, ink: rune::Color) -> (El, bool) {
-    let open = app.devices.open.as_deref() == Some(id);
-    let id = id.to_string();
-    let head = opener(pal, &format!("device-{id}"), title, words, ink, open).on_press(move |app: &mut App, tx: &mut Tx| {
-        let open = app.devices.open.as_ref() == Some(&id);
-        app.devices.open = (!open).then(|| id.clone());
-        app.tap(tx);
-    });
-    (head, open)
+fn last(device: &Device) -> Option<String> {
+    use chrono::{Local, TimeZone};
+    let when = Local.timestamp_opt(device.seen, 0).single().filter(|_| device.seen > 0)?;
+    let today = when.date_naive() == Local::now().date_naive();
+    Some(if today { format!("last here at {}", when.format("%H:%M")) } else { format!("last here on {}", when.format("%-d %b")) })
 }
 
 fn clock(at: i64) -> String {
@@ -301,54 +292,118 @@ fn clock(at: i64) -> String {
     Local.timestamp_opt(at, 0).single().map(|at| at.format("%H:%M").to_string()).unwrap_or_default()
 }
 
-fn device(app: &App, pal: &Pal, kit: &Kit, device: &Device) -> El {
-    let (head, open) = unfolds(app, pal, &device.id, &device.name, last(device), pal.muted);
-    let all = col().key(format!("device-{}", device.id)).w_full().shrink().child(head);
-    if !open {
-        return all;
+fn standing(app: &App, pal: &Pal, friend: &Friend) -> (String, rune::Color) {
+    let busy = friend.account.as_ref().is_some_and(|account| hub::phase(&account.id) == Phase::Busy);
+    if friend.old() {
+        return (format!("Install the newest Orryn on it, then open it there once"), pal.accent);
     }
-    let (id, gone, same) = (device.id.clone(), device.id.clone(), device.id.clone());
-    let flip = move |app: &mut App, tx: &mut Tx| {
-        app.state.write().change_device(&id, |device| device.tasks = !device.tasks);
-        app.tap(tx);
+    if friend.near() {
+        let used = app.state.read().in_cloud().filter(|(now, _)| now.id == friend.id).map(|(_, model)| model.name.clone());
+        let words = used.map_or_else(|| "Connected".to_string(), |name| format!("Connected · using {name}"));
+        return (words, pal.success);
+    }
+    if busy {
+        return ("Looking for it…".into(), pal.muted);
+    }
+    let last = friend.device.as_ref().and_then(last);
+    (last.map_or_else(|| "Not reachable now".into(), |last| format!("Not reachable now, {last}")), pal.muted)
+}
+
+fn end(pal: &Pal, glyph: &'static rune::Icon, name: &str, ink: rune::Color) -> El {
+    col()
+        .w(84.0)
+        .shrink()
+        .gap(8.0)
+        .items_center()
+        .child(tile(pal, glyph, 60.0, ink))
+        .child(label(name, 12.0, pal.text).max_w(84.0).truncate())
+}
+
+fn link(pal: &Pal, near: bool) -> El {
+    let ink = if near { pal.success } else { pal.border_strong };
+    let wire = || el().grow(1.0).h(1.5).radius(0.75).fill(ink);
+    let lock = row()
+        .size(28.0, 28.0)
+        .radius(14.0)
+        .center()
+        .shrink()
+        .border(1.0, ink)
+        .child(icon(&icons::LOCK, 13.0).color(if near { pal.success } else { pal.muted }));
+    row().grow(1.0).min_w(28.0).max_w(140.0).h(60.0).gap(6.0).center_y().child(wire()).child(lock).child(wire())
+}
+
+fn picture(pal: &Pal, friends: &[Friend]) -> El {
+    let own = end(pal, marks::device(crate::link::system()), mobile("This phone", "This computer"), pal.accent);
+    let near = friends.iter().any(Friend::near);
+    let others: Vec<El> = match friends {
+        [] => vec![end(pal, &icons::PLUS, "Add a device", pal.muted)],
+        some => {
+            let ink = |friend: &Friend| if friend.near() { pal.accent } else { pal.muted };
+            some.iter().take(2).map(|one| end(pal, marks::device(&one.system), &one.name, ink(one)).key(format!("device-end-{}", one.id))).collect()
+        }
     };
-    let control = Switch::new(device.tasks).label(TASKS).hide_label().on_toggle_tx(flip.clone()).build(kit).key("device-tasks");
-    let hint = "It works here with this computer's apps and files. Anything that needs your OK is asked on that device";
-    let join = move |app: &mut App, tx: &mut Tx| {
-        app.state.write().change_device(&same, |device| device.sync = !device.sync);
-        app.tap(tx);
-    };
-    let both = Switch::new(device.sync).label(SYNC).hide_label().on_toggle_tx(join.clone()).build(kit).key("device-sync");
-    let same = "Chats, memories and projects become the same on both. Turn it on there too";
-    let remove = button(pal, "device-remove", "Remove", Kind::Danger).on_press(move |app: &mut App, tx: &mut Tx| {
-        app.state.write().drop_device(&gone);
-        app.devices.open = None;
-        app.say("Removed. It cannot connect any more", tx);
-    });
-    all.child(
-        col()
-            .key(format!("device-inside-{}", device.id))
+    let words = "Each device can use the other's models and give it tasks, in both directions. It works on your own network, without an account, and everything between them is encrypted.";
+    card(
+        pal,
+        [col()
             .w_full()
-            .transition(unfold())
-            .child(pressable(pal, line(pal, TASKS, hint, control), TASKS).on_press(flip))
-            .child(pressable(pal, line(pal, SYNC, same, both), SYNC).on_press(join))
-            .child(acts([remove]).px(16.0).pt(4.0).pb(16.0)),
+            .px(20.0)
+            .pt(24.0)
+            .pb(20.0)
+            .gap(18.0)
+            .child(row().w_full().justify_center().items_start().child(own).child(link(pal, near)).children(others))
+            .child(said(pal, words))],
     )
 }
 
-fn state_of(app: &App, pal: &Pal, account: &Account, phase: &Phase) -> (String, rune::Color) {
-    match phase {
-        Phase::Busy => return ("Asking how it is…".into(), pal.accent),
-        Phase::Failed(words) => return (words.clone(), pal.danger),
-        _ => {}
-    }
-    let used = app.state.read().in_cloud().is_some_and(|(now, _)| now.id == account.id);
-    let words = match account.models.first() {
-        Some(model) if used => format!("Using {}", model.name),
-        Some(model) => model.name.clone(),
-        None => "No model there yet".into(),
+fn model_row(app: &App, pal: &Pal, friend: &Friend, model: &Model) -> El {
+    let id = hub::model_id(&friend.id, &model.id);
+    let used = app.state.read().settings.active_model.as_ref() == Some(&id);
+    let control = if used {
+        row().size(40.0, 36.0).center().child(icon(&icons::CHECK, 18.0).color(pal.accent))
+    } else {
+        button(pal, format!("device-use-{}", model.id), "Use", Kind::Secondary).on_press(move |app: &mut App, tx: &mut Tx| {
+            app.select_model(id.clone(), tx);
+            tx.request_poll();
+        })
     };
-    (words, pal.muted)
+    let traits = traits(model);
+    let detail = match (model.via.is_empty(), traits.is_empty()) {
+        (true, _) => traits,
+        (false, true) => format!("Through {}", model.via),
+        (false, false) => format!("Through {} · {traits}", model.via),
+    };
+    line(pal, model.name.clone(), detail, control).key(format!("device-model-{}", model.id))
+}
+
+fn models(app: &App, pal: &Pal, friend: &Friend, account: &Account) -> El {
+    let name = &friend.name;
+    if account.models.is_empty() {
+        return line(pal, "No model there yet", format!("Download one in Orryn on {name}, then check again"), row());
+    }
+    let all = app.devices.all;
+    let shown = if all { usize::MAX } else { SHOWN };
+    let mut list = col().w_full().child(label(format!("Models on {name}"), 12.5, pal.muted).w_full().truncate().px(16.0).pt(4.0).pb(2.0));
+    list = list.children(account.models.iter().take(shown).map(|model| model_row(app, pal, friend, model)));
+    if account.models.len() > shown {
+        let more = format!("Show all {}", account.models.len());
+        list = list.child(acts([button(pal, "device-models-all", more, Kind::Ghost).on_press(|app: &mut App, tx: &mut Tx| {
+            app.devices.all = true;
+            app.tap(tx);
+        })])
+        .px(8.0));
+    }
+    list
+}
+
+fn may(pal: &Pal, kit: &Kit, device: &Device, title: &'static str, key: &str, hint: String, on: bool, flip: fn(&mut Device)) -> El {
+    let id = device.id.clone();
+    let press = move |app: &mut App, tx: &mut Tx| {
+        app.state.write().change_device(&id, flip);
+        app.tap(tx);
+    };
+    let control = Switch::new(on).label(title).hide_label().on_toggle_tx(press.clone()).build(kit).key(format!("device-{key}"));
+    pressable(pal, line(pal, title, hint, control), title).on_press(press)
 }
 
 fn in_step(pal: &Pal, kit: &Kit, account: &Account) -> El {
@@ -374,102 +429,113 @@ fn in_step(pal: &Pal, kit: &Kit, account: &Account) -> El {
     col().w_full().child(pressable(pal, line(pal, SYNC, hint, control), SYNC).on_press(flip)).children(trouble)
 }
 
-fn computer(app: &App, pal: &Pal, kit: &Kit, account: &Account) -> El {
-    let phase = hub::phase(&account.id);
-    let (words, ink) = state_of(app, pal, account, &phase);
-    let (head, open) = unfolds(app, pal, &account.id, &account.name, words, ink);
-    let all = col().key(format!("device-{}", account.id)).w_full().shrink().child(head);
-    if !open {
-        return all;
+fn tasks(friend: &Friend, account: &Account) -> String {
+    let name = &friend.name;
+    match (account.tasks, friend.phone()) {
+        (true, true) => format!(
+            "You can give {name} tasks in any chat, like \"Find the photo of my ticket on my phone\". While it is locked it can search files, contacts and the calendar, but it cannot use other apps."
+        ),
+        (true, false) => format!("You can give {name} tasks in any chat, like \"Find the lease on my computer and tell me when it ends\"."),
+        (false, _) => format!("{name} does not take tasks from here. You can allow them in Orryn on that {}, under Your devices.", kind(friend.phone())),
     }
-    let name = &account.name;
-    let id = guest::model_of(account);
-    let used = app.state.read().settings.active_model.as_ref() == Some(&id);
-    let model = match account.models.first() {
-        Some(model) => {
-            let control = if used {
-                icon(&icons::CHECK, 18.0).color(pal.accent)
-            } else {
-                button(pal, "device-use", "Use", Kind::Primary).on_press(move |app: &mut App, tx: &mut Tx| {
-                    app.select_model(id.clone(), tx);
-                    tx.request_poll();
-                })
-            };
-            line(pal, model.name.clone(), traits(model), control)
+}
+
+fn inside(app: &App, pal: &Pal, kit: &Kit, friend: &Friend) -> El {
+    let name = &friend.name;
+    let mut body = col().key(format!("device-inside-{}", friend.id)).w_full().transition(unfold());
+    if let Some(account) = &friend.account {
+        if let Phase::Failed(words) = hub::phase(&account.id)
+            && !friend.near()
+        {
+            body = body.child(said(pal, words).px(16.0).pb(8.0));
         }
-        None => line(pal, "No model there yet", format!("Download one in Orryn on {name}, then check again"), row()),
-    };
-    let tasks = if account.tasks {
-        format!("You can also give {name} tasks. Say it in a chat, like \"Find the lease on my computer and tell me when it ends\".")
-    } else {
-        format!("{name} does not take tasks from here. You can allow them in Orryn on that computer, under Your devices.")
-    };
-    let (again, gone) = (account.id.clone(), account.id.clone());
-    let refresh = button(pal, "device-refresh", "Check again", Kind::Secondary).on_press(move |app: &mut App, tx: &mut Tx| {
-        hub::refresh(&again, &app.state);
-        share::start(&again, &app.state);
-        app.tap(tx);
+        body = body.child(models(app, pal, friend, account)).child(said(pal, tasks(friend, account)).px(16.0).py(8.0));
+    }
+    if let Some(device) = &friend.device {
+        let here = mobile("this phone", "this computer");
+        let title = mobile("May give this phone tasks", "May give this computer tasks");
+        let hint = format!("It works here with the apps and files of {here}. Anything that needs your OK is asked on {name}");
+        body = body.child(may(pal, kit, device, title, "tasks", hint, device.tasks, |device| device.tasks = !device.tasks));
+        if app.state.read().accounts().any(Account::open) {
+            let hint = "It answers with the accounts you connected here. Your keys stay on this device".to_string();
+            body = body.child(may(pal, kit, device, CLOUDS, "clouds", hint, device.clouds, |device| device.clouds = !device.clouds));
+        }
+    }
+    match (&friend.account, &friend.device) {
+        (Some(account), _) if !account.base.is_empty() => body = body.child(in_step(pal, kit, account)),
+        (_, Some(device)) => {
+            let hint = format!("Chats, memories and projects become the same on both. Turn it on in Orryn on {name} too");
+            body = body.child(may(pal, kit, device, SYNC, "sync", hint, device.sync, |device| device.sync = !device.sync));
+        }
+        _ => {}
+    }
+    let (again, gone) = (friend.id.clone(), friend.id.clone());
+    let refresh = friend.account.is_some().then(|| {
+        button(pal, "device-refresh", "Check again", Kind::Secondary).on_press(move |app: &mut App, tx: &mut Tx| {
+            crate::link::standby::hurry(false);
+            hub::refresh(&again, &app.state);
+            share::start(&again, &app.state);
+            app.tap(tx);
+            tx.request_poll();
+        })
+    });
+    let remove = button(pal, "device-remove", "Remove", Kind::Danger).on_press(move |app: &mut App, tx: &mut Tx| {
+        crate::link::part(&gone, &app.state);
+        app.devices.open = None;
+        app.say("Removed. The two cannot connect any more", tx);
         tx.request_poll();
     });
-    let remove = button(pal, "device-forget", "Remove", Kind::Danger).on_press(move |app: &mut App, tx: &mut Tx| {
-        hub::forget(&gone, &app.state);
-        app.devices.open = None;
-        app.say("Removed from this device", tx);
-    });
-    all.child(
-        col()
-            .key(format!("device-inside-{}", account.id))
-            .w_full()
-            .transition(unfold())
-            .child(model)
-            .child(in_step(pal, kit, account))
-            .child(said(pal, tasks).px(16.0).py(4.0))
-            .child(acts([refresh, remove]).px(16.0).pt(8.0).pb(16.0)),
-    )
+    body.child(acts(refresh.into_iter().chain([remove])).px(16.0).pt(8.0).pb(16.0))
+}
+
+fn friend(app: &App, pal: &Pal, kit: &Kit, one: &Friend) -> El {
+    let (words, ink) = standing(app, pal, one);
+    let open = app.devices.open.as_ref() == Some(&one.id);
+    let lead = tile(pal, marks::device(&one.system), 40.0, if one.near() { pal.accent } else { pal.secondary });
+    let id = one.id.clone();
+    let head = opener(pal, &format!("device-{}", one.id), lead, &one.name, words, ink, open).on_press(
+        move |app: &mut App, tx: &mut Tx| {
+            let open = app.devices.open.as_ref() == Some(&id);
+            app.devices.open = (!open).then(|| id.clone());
+            app.devices.all = false;
+            app.tap(tx);
+        },
+    );
+    let all = col().key(format!("device-{}", one.id)).w_full().shrink().child(head);
+    if open { all.child(inside(app, pal, kit, one)) } else { all }
 }
 
 fn sharing(app: &App, pal: &Pal, kit: &Kit) -> El {
-    let (on, devices) = {
-        let state = app.state.read();
-        (state.settings.share, state.devices.clone())
-    };
-    let flip = |app: &mut App, tx: &mut Tx| app.share_computer(tx);
-    let control = Switch::new(on).label(SHARE).hide_label().on_toggle_tx(flip).build(kit).key("device-share");
-    let hint = "They use the model you downloaded here, while this computer is awake and Orryn is open";
-    let mut rows = vec![pressable(pal, line(pal, SHARE, hint, control), SHARE).on_press(flip)];
-    if !on {
-        return group(pal, "This computer", "", rows);
-    }
-    rows.extend(devices.iter().map(|one| device(app, pal, kit, one)));
-    rows.push(hosting(app, pal, kit));
-    let note = "Only devices you add here can connect, and only from your own network. If this computer asks whether Orryn may accept connections, allow it.";
-    group(pal, "This computer", note, rows)
+    let title = mobile("Let my computers use this phone", "Let my other devices use this computer");
+    let hint = mobile(
+        "They can use its models and give it tasks, also while Orryn is in the background. A quiet notification shows that it is ready, and has a button to pause",
+        "They can use its models and give it tasks, while it is awake and Orryn is open",
+    );
+    let flip = |app: &mut App, tx: &mut Tx| app.share_this(tx);
+    let on = app.state.read().settings.share;
+    let control = Switch::new(on).label(title).hide_label().on_toggle_tx(flip).build(kit).key("device-share");
+    pressable(pal, line(pal, title, hint, control), title).on_press(flip)
 }
 
 pub fn page(app: &App, pal: &Pal, kit: &Kit) -> Vec<El> {
-    let computers: Vec<Account> = app.state.read().computers().cloned().collect();
-    let mut parts = vec![
-        label(
-            mobile(
-                "Use the bigger model on your own computer from this phone, and give that computer tasks, and keep your chats the same on both. It works over your own network, without an account, and everything between the two is encrypted.",
-                "Use this computer's model from your phone or another computer, and give it tasks from there, and keep your chats the same on both. It works over your own network, without an account, and everything between the two is encrypted.",
-            ),
-            14.0,
-            pal.secondary,
-        )
-        .w_full()
-        .wrap(),
-    ];
-    if SERVES {
-        parts.push(sharing(app, pal, kit));
+    let friends = app.state.read().friends();
+    let mut parts = vec![picture(pal, &friends)];
+    if !friends.is_empty() {
+        let note = "When another device cannot be reached, a model on this one answers instead, unless you turned that off in Cloud models.";
+        parts.push(group(pal, "Connected devices", note, friends.iter().map(|one| friend(app, pal, kit, one))));
     }
-    let note = if computers.is_empty() {
-        ""
-    } else {
-        "When a computer cannot be reached, a model on this device answers instead, unless you turned that off in Cloud models."
-    };
-    let mut rows: Vec<El> = computers.iter().map(|one| computer(app, pal, kit, one)).collect();
-    rows.push(visiting(app, pal, kit));
-    parts.push(group(pal, mobile("Your computers", "Your other computers"), note, rows));
+    let mut new = Vec::new();
+    if SERVES {
+        new.push(hosting(app, pal, kit));
+    }
+    new.push(visiting(app, pal, kit));
+    let note = mobile(
+        "Both need the same Wi-Fi. You compare a number on the two screens once, and they stay connected from then on.",
+        "Both need the same network. You compare a number on the two screens once, and they stay connected from then on. If this computer asks whether Orryn may accept connections, allow it.",
+    );
+    parts.push(group(pal, "Add a device", note, new));
+    if !friends.is_empty() {
+        parts.push(group(pal, mobile("This phone", "This computer"), "Only devices you added can connect, and only from your own network.", [sharing(app, pal, kit)]));
+    }
     parts
 }

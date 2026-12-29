@@ -271,6 +271,9 @@ pub extern "system" fn Java_com_mfhapps_orryn_OrrynAssist_nativeListen(_: JNIEnv
 
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_mfhapps_orryn_OrrynAssist_nativeSeen(_: JNIEnv, _: JClass, on: jboolean) {
+    if on != 0 {
+        crate::link::standby::back();
+    }
     AWAY.store(on == 0, Ordering::Release);
     if on == 0 {
         if ASIDE.load(Ordering::Acquire) {

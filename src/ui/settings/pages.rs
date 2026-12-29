@@ -26,7 +26,7 @@ pub fn page(app: &App, pal: &Pal, kit: &Kit, page: Page, width: f32) -> El {
         Page::Assistant => assistant(app, pal, kit, &settings),
         Page::Voice => voice(app, pal, kit, &settings, width),
         Page::Routines => routines::page(app, pal, kit),
-        Page::Cloud => cloud::page(app, pal, kit),
+        Page::Cloud => cloud::page(app, pal, kit, width),
         Page::Devices => devices::page(app, pal, kit),
         Page::Mcp => mcp::page(app, pal, kit),
         Page::Skills => skills::page(app, pal, kit),
@@ -194,7 +194,7 @@ fn voice(app: &App, pal: &Pal, kit: &Kit, settings: &AppSettings, width: f32) ->
         Setup::Ready => (
             "Talk with Orryn",
             match app.state.read().in_cloud() {
-                Some((account, _)) if account.mine() => "Your voice stays on this device. Your words go to your own computer",
+                Some((account, model)) if account.stays(model) => "Your voice stays on this device. Your words go to your own other device",
                 Some(_) => "Your voice stays on this device. Your words go to the cloud model you chose",
                 None => "What you say stays on this device",
             }
@@ -834,7 +834,7 @@ fn alerts(pal: &Pal, kit: &Kit, settings: &AppSettings) -> Vec<El> {
 fn permissions(app: &App, pal: &Pal) -> Vec<El> {
     let (allowed, waiting): (Vec<_>, Vec<_>) = app.permissions.iter().partition(|(_, ok)| *ok);
     let kept = match app.state.read().in_cloud() {
-        Some((account, _)) if account.mine() => "What a question needs goes to your own computer, encrypted, and nowhere else.",
+        Some((account, model)) if account.stays(model) => "What a question needs goes to your own other device, encrypted, and nowhere else.",
         Some(_) => "The cloud model you chose sees only what you allow in Cloud models.",
         None => "Your data stays on this device.",
     };
