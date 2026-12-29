@@ -8,12 +8,14 @@ use parking_lot::Mutex;
 
 use super::find::{self, Call, Reply};
 use super::wire::{Door, Line};
-use super::{Asked, Device, Here, Offer, PORT, Question, Thought, Told, WAKE, hex, key, learnt, meet, name, near, parked, system, told};
+use super::loan::{self, Loan};
+use super::{
+    Asked, Device, Here, Loaned, Offer, PORT, Question, Thought, Told, WAKE, hex, key, learnt, meet, name, near, parked, system, told,
+};
 use crate::agent::{Answer, Wake};
-use crate::chat::{Chat, short_model_name};
+use crate::chat::Chat;
 use crate::cloud::Account;
-use crate::llm::{self, Demand, InferenceEngine};
-use crate::models::ModelInfo;
+use crate::llm::{self, InferenceEngine};
 use crate::state::{OrrynState, SharedState};
 
 const GUESTS: usize = 8;
@@ -165,6 +167,7 @@ fn welcome(stream: TcpStream, state: &SharedState) {
                     receive(line, there, &device, &state);
                 }
                 Ok(Some(words)) => {
+                    let line = Arc::new(line);
                     serve(&line, &device, &state, words);
                     line.finish();
                 }
@@ -197,29 +200,16 @@ fn receive(line: Line, there: Here, device: &Device, state: &SharedState) {
     }
 }
 
-pub(super) fn serve(line: &Line, device: &Device, state: &SharedState, words: Asked) {
+pub(super) fn serve(line: &Arc<Line>, device: &Device, state: &SharedState, words: Asked) {
     saw(device, state);
     match words {
         Asked::Look => {
             let _ = line.say(&Told::Here(here(device, state)));
         }
         Asked::Think(thought) => think(line, device, state, &thought),
-        Asked::Work { job } => work(line, device, state, &job),
+        Asked::Work { job, loaned } => work(line, device, state, &job, loaned),
         Asked::Index => super::share::serve(line, device, state),
         _ => {}
-    }
-}
-
-fn own(model: &ModelInfo, context: u32) -> Offer {
-    Offer {
-        id: model.id.clone(),
-        name: short_model_name(&model.name),
-        context,
-        sees: crate::models::sight::here(&model.repo).is_some(),
-        tools: true,
-        thinks: false,
-        free: false,
-        via: String::new(),
     }
 }
 
@@ -228,23 +218,14 @@ fn relayed<'a>(account: &'a Account, state: &'a OrrynState) -> impl Iterator<Ite
     let picked = move |id: &str| account.picked.iter().any(|one| one == id) || used == Some(id);
     let none = !account.models.iter().any(|model| picked(&model.id));
     let models = account.models.iter().filter(move |model| none || picked(&model.id)).take(if none { SAMPLES } else { usize::MAX });
-    models.map(|model| Offer {
-        id: crate::cloud::model_id(&account.id, &model.id),
-        name: model.name.clone(),
-        context: model.context,
-        sees: model.sees,
-        tools: model.tools,
-        thinks: model.thinks,
-        free: model.free,
-        via: if account.here(model) { String::new() } else { account.name.clone() },
-    })
+    models.map(|model| Offer::relayed(account, model))
 }
 
 fn offers(device: &Device, state: &OrrynState) -> Vec<Offer> {
     let first = state.local_model();
     let size = llm::context().filter(|_| state.in_cloud().is_none()).map_or(0, |(_, size)| size);
     let rest = state.saved_models().filter(|model| first.is_none_or(|first| first.id != model.id));
-    let mut all: Vec<Offer> = first.map(|model| own(model, size)).into_iter().chain(rest.map(|model| own(model, 0))).collect();
+    let mut all: Vec<Offer> = first.map(|model| Offer::own(model, size)).into_iter().chain(rest.map(|model| Offer::own(model, 0))).collect();
     if state.devices.iter().any(|known| known.key == device.key && known.clouds) {
         all.extend(state.accounts().filter(|account| account.open()).flat_map(|account| relayed(account, state)));
     }
@@ -274,14 +255,6 @@ fn engine(device: &Device, state: &SharedState, thought: &Thought<'_>) -> Result
 }
 
 fn think(line: &Line, device: &Device, state: &SharedState, thought: &Thought<'_>) {
-    let before = llm::context();
-    let engine = match engine(device, state, thought) {
-        Ok(engine) => engine,
-        Err(why) => {
-            let _ = line.say(&Told::Refused(why));
-            return;
-        }
-    };
     let (cancel, over) = (Arc::new(AtomicBool::new(false)), AtomicBool::new(false));
     let _awake = crate::background::stay(&format!("Answering for {}", device.name), "The model here is thinking", "Model", &cancel);
     std::thread::scope(|scope| {
@@ -300,22 +273,11 @@ fn think(line: &Line, device: &Device, state: &SharedState, thought: &Thought<'_
                 }
             }
         });
-        let _asking = Demand::new();
-        let done = engine.generate_stream(
-            &thought.messages,
-            &thought.tools,
-            &thought.context,
-            &cancel,
-            &mut |piece| line.say(&Told::Piece(piece.to_string())).is_ok(),
-        );
-        over.store(true, Ordering::Release);
-        let (used, size) = llm::context().unwrap_or_default();
-        if let Some((used, size)) = before {
-            llm::note_context(used, size);
-        }
-        let _ = line.say(&match done {
-            Ok(stats) => Told::Thought { stats, used, size },
-            Err(problem) => Told::Refused(problem),
+        loan::answer(|| engine(device, state, thought), thought, &cancel, |words| {
+            if !matches!(words, Told::Piece(_)) {
+                over.store(true, Ordering::Release);
+            }
+            line.say(&words).is_ok()
         });
     });
 }
@@ -324,7 +286,7 @@ fn wake() -> Wake {
     WAKE.get().cloned().unwrap_or_else(|| Arc::new(|| {}))
 }
 
-fn work(line: &Line, device: &Device, state: &SharedState, job: &str) {
+fn work(line: &Arc<Line>, device: &Device, state: &SharedState, job: &str, loaned: Option<Loaned>) {
     let refuse = |why: String| {
         let _ = line.say(&Told::Refused(why));
     };
@@ -334,7 +296,9 @@ fn work(line: &Line, device: &Device, state: &SharedState, job: &str) {
     let Some(_job) = Job::take(&device.key) else {
         return refuse(format!("{} is still working on the last task from this device", name()));
     };
-    let Some(turn) = Chat::lent(job, state, wake()) else {
+    let before = llm::context().filter(|_| loaned.is_some());
+    let (loan, mut tell) = loaned.map(|loaned| Loan::new(line, device, loaned)).unzip();
+    let Some(turn) = Chat::lent(job, loan, state, wake()) else {
         return refuse(format!("{} could not start on it", name()));
     };
     told();
@@ -361,6 +325,7 @@ fn work(line: &Line, device: &Device, state: &SharedState, job: &str) {
             break;
         }
         if gone {
+            tell = None;
             std::thread::sleep(TICK);
             continue;
         }
@@ -376,9 +341,17 @@ fn work(line: &Line, device: &Device, state: &SharedState, job: &str) {
         match line.hear::<Asked>(TICK) {
             Ok(Some(Asked::Answer { id, yes })) => turn.answer(id, if yes { Answer::Yes } else { Answer::No }),
             Ok(Some(Asked::Stop)) => turn.cancel(),
+            Ok(Some(Asked::Told(at, words))) => {
+                if let Some(tell) = &tell {
+                    let _ = tell.send((at, words));
+                }
+            }
             Ok(_) => {}
             Err(_) => gone = true,
         }
+    }
+    if let Some((used, size)) = before {
+        llm::note_context(used, size);
     }
     told();
 }

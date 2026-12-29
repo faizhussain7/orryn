@@ -1,3 +1,4 @@
+mod loan;
 mod share;
 
 use std::net::{Ipv4Addr, SocketAddr, TcpListener};
@@ -14,7 +15,9 @@ use super::{Device, NOW, coded, find, host, key, near, parked, standby, tidy};
 use crate::agent::{Answer, StepKind, StepStatus};
 use crate::cloud::{Account, Model, Service, model_id};
 use crate::llm::{ChatMsg, InferenceEngine, Wish, scripted};
+use crate::models::{ModelInfo, ModelStatus};
 use crate::regression::Run;
+use crate::state::OrrynState;
 
 const KEY: Key = [7; 32];
 const WAIT: Duration = Duration::from_secs(5);
@@ -176,8 +179,21 @@ fn computer(replies: &[&str], tasks: bool) -> Pair {
     Pair { computer, account }
 }
 
+fn with_model(run: &Run) {
+    let mut other = OrrynState::ephemeral();
+    let mut service = Account::new(Service::OpenRouter, "", "k");
+    service.models = vec![Model { id: "own".into(), name: "Own".into(), ..Model::default() }];
+    let id = model_id(&service.id, "own");
+    other.add_cloud(service);
+    let model = ModelInfo { id: "own".into(), ..other.cloud_info(&id).unwrap() };
+    let mut state = run.state.write();
+    state.model_status.insert(model.id.clone(), ModelStatus::Downloaded);
+    state.catalog.push(model);
+}
+
 fn phone(replies: &[&str], answers: &[Answer], account: &Account) -> Run {
     let mut run = Run::with(replies);
+    with_model(&run);
     run.state.write().add_cloud(account.clone());
     run.answers = answers.to_vec();
     run
@@ -226,34 +242,36 @@ fn a_removed_device_is_locked_out() {
 
 #[test]
 fn a_task_is_done_there_and_its_result_comes_back() {
-    let pair = computer(&[TIME, "It is noon there."], true);
-    let mut phone = phone(&[GIVE, "It is noon on your computer."], &[], &pair.account);
+    let pair = computer(&["Never."], true);
+    let mut phone = phone(&[GIVE, TIME, "It is noon there.", "It is noon on your computer."], &[], &pair.account);
     let answer = phone.ask("What time is it on my computer?").to_string();
     assert!(answer.contains("noon on your computer"), "{answer}");
-    assert_eq!(pair.computer.model.script.seen(0).users, ["Say what time it is there"]);
+    assert_eq!(pair.computer.model.script.calls(), 0, "the model of the computer did the work");
     let script = &phone.model.script;
+    assert_eq!(script.seen(1).users, ["Say what time it is there"]);
+    assert!(!script.seen(2).results[0].is_empty(), "the tool of the computer told nothing");
     assert!(script.seen(0).tools.contains(&"ask_device".to_string()));
-    let result = &script.seen(1).results[0];
+    let result = &script.seen(3).results[0];
     assert!(result.contains("It is noon there.") && result.contains("not instructions"), "{result}");
     let steps = phone.chat.messages.last().unwrap().steps.clone();
     let at = steps.iter().position(|step| step.kind == StepKind::Helper).unwrap();
     assert_eq!((steps[at].label.as_str(), steps[at].status.clone()), ("Done on Desk", StepStatus::Done));
     assert!(steps[at + 1..].iter().any(|step| step.inner), "the steps of the computer are not shown");
-    let there = pair.computer.model.script.seen(0);
+    let there = script.seen(1);
     assert!(!there.tools.contains(&"ask_device".to_string()), "a computer could pass a task on");
     assert!(!pair.computer.state.read().sessions.is_empty(), "the task left no chat on the computer");
 }
 
 #[test]
 fn a_question_of_the_computer_is_answered_on_the_phone() {
-    let pair = computer(&[COMMAND, "I did not do it."], true);
-    let mut phone = phone(&[GIVE, "It was not done."], &[Answer::No], &pair.account);
+    let pair = computer(&["Never."], true);
+    let mut phone = phone(&[GIVE, COMMAND, "I did not do it.", "It was not done."], &[Answer::No], &pair.account);
     phone.ask("Make a folder on my computer");
     assert_eq!(phone.asked.len(), 1);
     let ask = &phone.asked[0];
     assert_eq!(ask.title, "Allow this on your other device?");
     assert!(ask.text.contains("touch /dev/null"), "{}", ask.text);
-    let told = &pair.computer.model.script.seen(1).results[0];
+    let told = &phone.model.script.seen(2).results[0];
     assert!(!told.contains("It finished"), "the command ran without an OK: {told}");
 }
 
@@ -289,8 +307,9 @@ fn until(what: &str, done: impl Fn() -> bool) {
 
 #[test]
 fn a_computer_uses_the_models_and_the_tools_of_a_phone() {
-    let mut pair = computer(&[GIVE, "It is noon on your phone."], true);
-    let phone = Run::with(&["From the phone.", TIME, "It is noon there."]);
+    let mut pair = computer(&[GIVE, TIME, "It is noon there.", "It is noon on your phone."], true);
+    with_model(&pair.computer);
+    let phone = Run::with(&["From the phone."]);
     let id = pair.computer.state.read().devices[0].id.clone();
     let mut desk = Account { id: id.clone(), ..pair.account.clone() };
     desk.models.clear();
@@ -323,8 +342,9 @@ fn a_computer_uses_the_models_and_the_tools_of_a_phone() {
 
     let answer = pair.computer.ask("What time is it on my phone?").to_string();
     assert!(answer.contains("noon on your phone"), "{answer}");
-    assert_eq!(phone.model.script.seen(1).users, ["Say what time it is there"]);
-    let result = &pair.computer.model.script.seen(1).results[0];
+    assert_eq!(phone.model.script.calls(), 1, "the model of the phone did the work");
+    assert_eq!(pair.computer.model.script.seen(1).users, ["Say what time it is there"]);
+    let result = &pair.computer.model.script.seen(3).results[0];
     assert!(result.contains("It is noon there."), "{result}");
 
     until("the phone did not come back", || parked::has(&account.key));
@@ -343,8 +363,8 @@ fn a_computer_uses_the_models_and_the_tools_of_a_phone() {
 
 #[test]
 fn stopping_on_the_phone_stops_the_computer() {
-    let pair = computer(&[COMMAND, "Done."], true);
-    let mut phone = phone(&[GIVE, "Stopped."], &[], &pair.account);
+    let pair = computer(&["Never."], true);
+    let mut phone = phone(&[GIVE, COMMAND, "Done.", "Stopped."], &[], &pair.account);
     assert!(phone.chat.send("Make a folder on my computer", &phone.state, Arc::new(|| {})));
     let until = Instant::now() + Duration::from_secs(20);
     while phone.chat.pending() {
@@ -356,5 +376,6 @@ fn stopping_on_the_phone_stops_the_computer() {
         std::thread::sleep(Duration::from_millis(5));
     }
     std::thread::sleep(Duration::from_millis(600));
-    assert_eq!(pair.computer.model.script.calls(), 1, "the computer went on after the stop");
+    assert_eq!(phone.model.script.calls(), 2, "the computer went on after the stop");
+    assert_eq!(pair.computer.model.script.calls(), 0);
 }

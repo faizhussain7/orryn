@@ -3,8 +3,9 @@ use std::sync::LazyLock;
 use std::sync::atomic::AtomicU64;
 
 use super::*;
-use crate::cloud::Kind;
-use crate::models::ModelId;
+use crate::cloud::{Account, Kind, Model};
+use crate::link::loan::Loan;
+use crate::llm::Route;
 
 pub(super) const NOT_SENT: &str = "NOT DONE. The user did not allow this to be sent to you. Do not ask for it again. Go on without it if you can, and tell them what you could not see.";
 const NO_FILE: &str = "The user attached a file, but did not allow it to be sent to you. Say so if the question is about it.";
@@ -50,25 +51,41 @@ struct To {
     model: String,
 }
 
+impl To {
+    fn new(account: &Account, model: &Model) -> Option<Self> {
+        (!account.here(model)).then(|| Self {
+            account: account.id.clone(),
+            place: account.place(model),
+            model: model.name.clone(),
+        })
+    }
+}
+
 pub(super) struct Gate {
-    pub model: Option<ModelId>,
+    pub model: Option<Route>,
     to: Option<To>,
+    chat: String,
     refused: Mutex<HashSet<Kind>>,
     asks: AtomicU64,
 }
 
 impl Gate {
-    pub fn new(state: &SharedState) -> Self {
+    pub fn new(state: &SharedState, chat: &str, loan: Option<Arc<Loan>>) -> Self {
         let state = state.read();
-        let route = state.in_cloud();
-        let to = route.filter(|(account, model)| !account.here(model)).map(|(account, model)| To {
-            account: account.id.clone(),
-            place: account.place(model),
-            model: model.name.clone(),
-        });
+        let (model, to, chat) = match (loan, state.in_cloud()) {
+            (Some(loan), _) => {
+                let (to, chat) = (To::new(loan.account(), loan.model()), loan.chat().to_string());
+                (Some(Route::Lent(loan)), to, chat)
+            }
+            (None, Some((account, model))) => {
+                (state.settings.active_model.clone().map(Route::Chosen), To::new(account, model), chat.to_string())
+            }
+            (None, None) => (None, None, chat.to_string()),
+        };
         Self {
-            model: route.and(state.settings.active_model.clone()),
+            model,
             to,
+            chat,
             refused: Mutex::default(),
             asks: AtomicU64::new(FIRST_ASK),
         }
@@ -78,6 +95,10 @@ impl Gate {
 impl Gate {
     pub fn outside(&self) -> bool {
         self.to.is_some()
+    }
+
+    pub fn lent(&self) -> bool {
+        matches!(self.model, Some(Route::Lent(_)))
     }
 }
 
@@ -131,12 +152,12 @@ pub(super) fn holds(call: &ToolCall, on_web: bool) -> Option<Kind> {
 }
 
 impl Worker {
-    pub(super) fn cloud(&self) -> Option<&ModelId> {
+    pub(super) fn cloud(&self) -> Option<&Route> {
         self.gate.model.as_ref()
     }
 
     fn talk(&self, to: &To, kind: Kind) -> Talk {
-        (self.session.clone(), to.account.clone(), kind)
+        (self.gate.chat.clone(), to.account.clone(), kind)
     }
 
     pub(super) fn sends_freely(&self, kind: Kind) -> bool {
@@ -197,7 +218,11 @@ impl Worker {
     }
 
     pub(super) fn may_send_memories(&self, count: usize) -> bool {
-        count == 0 || self.may_still_send(Kind::Memories, "What you saved in the memory vault")
+        match (count, self.gate.lent()) {
+            (0, _) => true,
+            (_, true) => self.sends_freely(Kind::Memories),
+            _ => self.may_still_send(Kind::Memories, "What you saved in the memory vault"),
+        }
     }
 
     pub(super) fn open_file(

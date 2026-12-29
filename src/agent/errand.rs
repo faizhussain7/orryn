@@ -185,7 +185,7 @@ impl Worker {
     }
 
     fn other_model(&self) -> Option<ModelInfo> {
-        let model = self.state.read().helper_model()?;
+        let model = self.state.read().helper_model().filter(|_| !self.gate.lent())?;
         let name = chat::short_model_name(&model.name);
         let start = Instant::now();
         self.publish(|p| {

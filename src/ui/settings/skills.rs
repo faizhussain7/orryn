@@ -101,7 +101,7 @@ impl App {
             let (skill, cloud) = {
                 let state = state.read();
                 let skill = lesson.better.as_ref().and_then(|name| state.skills.iter().find(|skill| skill.name == *name).cloned());
-                (skill, state.settings.active_model.clone().filter(|_| outside && state.in_cloud().is_some()))
+                (skill, state.settings.active_model.clone().filter(|_| outside && state.in_cloud().is_some()).map(crate::llm::Route::Chosen))
             };
             let engine = crate::llm::build_shaped_engine(&state, cloud.as_ref(), crate::llm::Shape::Words);
             Ok(lesson.write(skill.as_ref(), &state, engine.as_ref(), &Default::default()))

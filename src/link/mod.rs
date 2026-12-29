@@ -1,6 +1,7 @@
 pub mod find;
 pub mod guest;
 pub mod host;
+pub mod loan;
 pub mod meet;
 mod parked;
 pub mod share;
@@ -23,6 +24,7 @@ use serde_json::Value;
 use crate::agent::{AgentStep, Wake};
 use crate::cloud::{Account, Model, Service};
 use crate::llm::{ChatMsg, GenerationStats, Wish};
+use crate::models::ModelInfo;
 use crate::state::{OrrynState, SharedState};
 
 pub const PORT: u16 = 47_632;
@@ -67,6 +69,14 @@ impl Device {
         }
     }
 
+    fn account(&self, base: &str) -> Account {
+        let mut account = Account::new(Service::Computer, base, &self.key);
+        account.id.clone_from(&self.id);
+        account.name.clone_from(&self.name);
+        account.system.clone_from(&self.system);
+        account
+    }
+
     fn tag(&self) -> String {
         key(&self.key).map(|key| hex(&wire::tag(&key))).unwrap_or_default()
     }
@@ -103,6 +113,38 @@ struct Offer {
     via: String,
 }
 
+impl Offer {
+    fn own(model: &ModelInfo, context: u32) -> Self {
+        Self {
+            id: model.id.clone(),
+            name: crate::chat::short_model_name(&model.name),
+            context,
+            sees: crate::models::sight::here(&model.repo).is_some(),
+            tools: true,
+            thinks: false,
+            free: false,
+            via: String::new(),
+        }
+    }
+
+    fn relayed(account: &Account, model: &Model) -> Self {
+        Self {
+            id: crate::cloud::model_id(&account.id, &model.id),
+            name: model.name.clone(),
+            context: model.context,
+            sees: model.sees,
+            tools: model.tools,
+            thinks: model.thinks,
+            free: model.free,
+            via: match account.here(model) {
+                true => String::new(),
+                false if account.mine() => model.via.clone(),
+                false => account.name.clone(),
+            },
+        }
+    }
+}
+
 impl From<Offer> for Model {
     fn from(offer: Offer) -> Self {
         Self {
@@ -134,7 +176,12 @@ enum Asked<'a> {
     Look,
     Wait(Here),
     Think(Thought<'a>),
-    Work { job: Cow<'a, str> },
+    Work {
+        job: Cow<'a, str>,
+        #[serde(default)]
+        loaned: Option<Loaned>,
+    },
+    Told(u64, Told<'a>),
     Answer { id: u64, yes: bool },
     Stop,
     Index,
@@ -142,6 +189,12 @@ enum Asked<'a> {
     Picture(String),
     Keep(Vec<things::Change>),
     Given(Option<String>),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Loaned {
+    chat: String,
+    model: Offer,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -154,9 +207,11 @@ pub struct Question {
 }
 
 #[derive(Serialize, Deserialize)]
-enum Told {
+enum Told<'a> {
     Here(Here),
     Still,
+    Think(u64, Thought<'a>),
+    Enough(u64),
     Piece(String),
     Thought { stats: GenerationStats, used: u32, size: u32 },
     Steps(Vec<AgentStep>),
@@ -320,10 +375,7 @@ impl OrrynState {
 
     fn befriend(&mut self, partner: &meet::Partner, base: &str) -> String {
         let device = Device::new(partner);
-        let mut account = Account::new(Service::Computer, base, &device.key);
-        account.id.clone_from(&device.id);
-        account.name.clone_from(&device.name);
-        account.system.clone_from(&device.system);
+        let account = device.account(base);
         self.add_device(device);
         if !self.settings.share {
             self.settings.share = true;
@@ -357,11 +409,7 @@ impl OrrynState {
         if self.computers().any(|account| account.id == device.id && (account.key == device.key || !account.base.is_empty())) {
             return;
         }
-        let mut account = Account::new(Service::Computer, "", &device.key);
-        account.id.clone_from(&device.id);
-        account.name.clone_from(&device.name);
-        account.system.clone_from(&device.system);
-        self.add_cloud(account);
+        self.add_cloud(device.account(""));
     }
 
     fn follow_offer(&mut self, id: &str) {

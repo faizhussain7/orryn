@@ -117,7 +117,7 @@ A second video explains the features one by one: why answers start fast, the 23 
     <td width="36%" valign="top"><img src="docs/media/cloud-ask.png" alt="Orryn asks whether three memories may be sent to a cloud model"></td>
     <td width="28%" valign="top">
       <b>On your device.</b> Pick any GGUF model from Hugging Face. Orryn marks the ones your hardware runs well.<br><br>
-      <b>On your other devices.</b> Your phone can use the bigger model on your Mac or PC, and your computer can use the models on your phone. Each can give the other tasks, over your own network.<br><br>
+      <b>On your other devices.</b> Your phone can use the bigger model on your Mac or PC, and your computer can use the models on your phone. Each can give the other tasks over your own network, and the model you chose does the thinking.<br><br>
       <b>In the cloud.</b> Sign in to OpenRouter or ChatGPT, or use your key for Claude, OpenAI, Gemini, DeepSeek, Grok, Kimi, Mistral, Groq or Cerebras. Your own server works too.<br><br>
       <b>You decide what goes out.</b> Memories, files, photos and app data each have a rule: allow, ask or off.<br><br>
       <b>It carries on.</b> If a limit is reached, another cloud model or one on your device answers instead. Prices and what you used this month are shown.

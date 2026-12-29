@@ -244,7 +244,7 @@ impl Round<'_> {
         explain(&self.account.name, trouble)
     }
 
-    fn ask(&self, words: &Asked) -> Result<Told, String> {
+    fn ask(&self, words: &Asked) -> Result<Told<'static>, String> {
         self.line.say(words).map_err(|trouble| self.lost(&trouble))?;
         match self.line.hear::<Told>(SILENCE).map_err(|trouble| self.lost(&trouble))? {
             Some(Told::Refused(why)) => Err(why),

@@ -433,9 +433,9 @@ fn tasks(friend: &Friend, account: &Account) -> String {
     let name = &friend.name;
     match (account.tasks, friend.phone()) {
         (true, true) => format!(
-            "You can give {name} tasks in any chat, like \"Find the photo of my ticket on my phone\". While it is locked it can search files, contacts and the calendar, but it cannot use other apps."
+            "You can give {name} tasks in any chat, like \"What is on my phone's calendar this week?\". The model you use here does the thinking. While the phone is locked, it can search files, contacts and the calendar, but it cannot use other apps."
         ),
-        (true, false) => format!("You can give {name} tasks in any chat, like \"Find the lease on my computer and tell me when it ends\"."),
+        (true, false) => format!("You can give {name} tasks in any chat, like \"Find the lease on my computer and tell me when it ends\". The model you use here does the thinking."),
         (false, _) => format!("{name} does not take tasks from here. You can allow them in Orryn on that {}, under Your devices.", kind(friend.phone())),
     }
 }

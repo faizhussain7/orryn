@@ -152,7 +152,7 @@ fn work_in_the_background_never_uses_the_cloud() {
     std::mem::swap(&mut *state.write(), &mut *run.state.write());
     assert!(state.read().in_cloud().is_some());
     assert!(!crate::llm::build_quiet_engine(&state).ready());
-    let id = state.read().settings.active_model.clone();
+    let id = state.read().settings.active_model.clone().map(crate::llm::Route::Chosen);
     assert!(crate::llm::build_engine(&state, id.as_ref(), None, false).label().ends_with("cloud"));
 }
 

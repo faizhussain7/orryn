@@ -63,6 +63,7 @@ use serde_json::Value;
 use crate::models::local_path;
 use crate::cloud::{CloudEngine, Local};
 use crate::link::guest::Borrowed;
+use crate::link::loan::Loan;
 use crate::models::{ModelId, ModelInfo};
 use crate::state::SharedState;
 
@@ -266,7 +267,13 @@ pub struct Wish {
     gentle: bool,
 }
 
-pub type Cloud<'a> = Option<&'a ModelId>;
+#[derive(Clone)]
+pub enum Route {
+    Chosen(ModelId),
+    Lent(Arc<Loan>),
+}
+
+pub type Cloud<'a> = Option<&'a Route>;
 
 pub fn build_engine(state: &SharedState, cloud: Cloud, think: Option<usize>, page: bool) -> Box<dyn InferenceEngine> {
     engine(state, cloud, Wish { think, page, ..Wish::default() })
@@ -312,12 +319,17 @@ pub fn build_quiet_engine(state: &SharedState) -> Box<dyn InferenceEngine> {
     engine(state, None, Wish::default())
 }
 
-fn engine(state: &SharedState, cloud: Cloud, wish: Wish) -> Box<dyn InferenceEngine> {
+pub(crate) fn engine(state: &SharedState, cloud: Cloud, wish: Wish) -> Box<dyn InferenceEngine> {
+    if let Some(Route::Lent(loan)) = cloud {
+        return loan.engine(wish);
+    }
     #[cfg(test)]
     if let Some(engine) = scripted::engine(state, wish.shape, "") {
         return engine;
     }
-    if let Some(engine) = cloud.and_then(|id| in_cloud(state, id, wish)) {
+    if let Some(Route::Chosen(id)) = cloud
+        && let Some(engine) = in_cloud(state, id, wish)
+    {
         return engine;
     }
     let guard = state.read();
