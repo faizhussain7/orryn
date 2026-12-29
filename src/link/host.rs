@@ -32,21 +32,24 @@ pub(super) struct Serving {
 }
 
 static SERVING: LazyLock<Mutex<Option<Serving>>> = LazyLock::new(Mutex::default);
-static GUESTED: AtomicUsize = AtomicUsize::new(0);
 static BUSY: LazyLock<Mutex<Vec<String>>> = LazyLock::new(Mutex::default);
 
-pub(super) struct Seat;
+#[derive(Clone, Default)]
+struct Seats(Arc<AtomicUsize>);
 
-impl Seat {
-    pub fn take() -> Option<Self> {
-        let seat = Self;
-        (GUESTED.fetch_add(1, Ordering::AcqRel) < GUESTS).then_some(seat)
+struct Seat(Seats);
+
+impl Seats {
+    fn take(&self) -> Option<Seat> {
+        let before = self.0.fetch_add(1, Ordering::AcqRel);
+        let seat = Seat(self.clone());
+        (before < GUESTS).then_some(seat)
     }
 }
 
 impl Drop for Seat {
     fn drop(&mut self) {
-        GUESTED.fetch_sub(1, Ordering::AcqRel);
+        self.0.0.fetch_sub(1, Ordering::AcqRel);
     }
 }
 
@@ -105,14 +108,14 @@ pub(super) fn start(state: &SharedState, wanted: u16) -> Result<Serving, String>
         .map_err(|problem| format!("Other devices cannot reach this computer: {problem}"))?;
     let port = listener.local_addr().map_err(|problem| problem.to_string())?.port();
     let stop = Arc::new(AtomicBool::new(false));
-    let (over, shared) = (stop.clone(), state.clone());
+    let (over, shared, seats) = (stop.clone(), state.clone(), Seats::default());
     let door = move || {
         for stream in listener.incoming() {
             if over.load(Ordering::Acquire) {
                 return;
             }
             match stream {
-                Ok(stream) => welcome(stream, &shared),
+                Ok(stream) => welcome(stream, &seats, &shared),
                 Err(_) => std::thread::sleep(TICK),
             }
         }
@@ -140,9 +143,9 @@ fn known(call: &Call, port: u16, state: &SharedState) -> Option<Reply> {
     wanted.then(|| Reply::new(name(), system(), port))
 }
 
-fn welcome(stream: TcpStream, state: &SharedState) {
+fn welcome(stream: TcpStream, seats: &Seats, state: &SharedState) {
     let close = stream.peer_addr().is_ok_and(|from| near(from.ip()));
-    let Some(seat) = Seat::take().filter(|_| close) else {
+    let Some(seat) = seats.take().filter(|_| close) else {
         return;
     };
     let state = state.clone();
