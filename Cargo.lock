@@ -3539,7 +3539,7 @@ dependencies = [
 
 [[package]]
 name = "orryn"
-version = "7.2.0"
+version = "7.2.1"
 dependencies = [
  "argon2",
  "base64 0.22.1",
@@ -3584,6 +3584,7 @@ dependencies = [
  "rune",
  "rune-kit",
  "rune-notify",
+ "security-framework 3.7.0",
  "serde",
  "serde_json",
  "sha2 0.10.9",

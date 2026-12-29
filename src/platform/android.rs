@@ -316,8 +316,9 @@ pub extern "system" fn Java_com_mfhapps_orryn_OrrynUpdates_nativeWanted(
 pub extern "system" fn Java_com_mfhapps_orryn_OrrynUpdateCheck_nativeLook(
     _env: JNIEnv,
     _class: JClass,
+    alone: jni::sys::jboolean,
 ) {
-    let _ = std::panic::catch_unwind(crate::update::look);
+    let _ = std::panic::catch_unwind(|| crate::update::look(alone != 0));
 }
 
 pub fn call(method: &str, args: &str) -> Result<String, String> {

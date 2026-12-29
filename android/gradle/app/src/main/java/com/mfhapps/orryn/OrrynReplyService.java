@@ -34,7 +34,7 @@ public final class OrrynReplyService extends Service {
     private static final long LONGEST_REPLY_MS = 20 * 60 * 1000L;
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
 
-    private static boolean wanted;
+    private static volatile boolean wanted;
     private static OrrynReplyService running;
     private static JSONObject view = new JSONObject();
     private static String asked = "";
@@ -44,6 +44,10 @@ public final class OrrynReplyService extends Service {
     static native void nativeStop();
 
     private static native void nativeAnswer(String token, boolean yes);
+
+    static boolean working() {
+        return wanted;
+    }
 
     static void begin(Context context) {
         MAIN.post(() -> {

@@ -42,11 +42,12 @@ final class OrrynNotices {
                 ALERTS, "Alerts and reminders", NotificationManager.IMPORTANCE_DEFAULT));
 
         boolean progressing = args.has("progress");
+        boolean calm = progressing || args.optBoolean("silent");
         String body = args.getString("body");
         Intent launch = new Intent(context, OrrynActivity.class)
                 .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP);
         Notification.Builder builder =
-                new Notification.Builder(context, progressing ? DOWNLOADS : ALERTS)
+                new Notification.Builder(context, calm ? DOWNLOADS : ALERTS)
                         .setSmallIcon(R.drawable.ic_stat_orryn)
                         .setColor(AMBER)
                         .setContentTitle(args.getString("title"))

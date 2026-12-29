@@ -92,6 +92,7 @@ impl App {
     pub(super) fn update_action(&mut self, tx: &mut Tx) {
         match self.update.phase() {
             Phase::Available(_) => self.update.install(self.wake()),
+            Phase::Ready(_) if super::MOBILE => self.update.install(self.wake()),
             Phase::Ready(_) if self.chat.pending() => {
                 self.say("Restart after this reply finishes", tx);
             }
@@ -100,14 +101,14 @@ impl App {
                     tx.relaunch();
                 }
             }
-            _ => self.update.check(false, self.wake()),
+            _ => self.update.check(false, false, self.wake()),
         }
     }
 
     pub(super) fn update_wanted(&mut self, tx: &mut Tx) {
         match self.update.phase() {
             Phase::Checking => return,
-            Phase::Idle => return self.update.check(false, self.wake()),
+            Phase::Idle => return self.update.check(false, false, self.wake()),
             Phase::Available(_) => self.update.install(self.wake()),
             _ => {}
         }
@@ -270,13 +271,20 @@ impl App {
         self.sheet = Some(Sheet::History);
     }
 
+    pub fn leaving(&self) {
+        self.update.leaving();
+    }
+
     pub fn check_updates(&mut self, tx: &mut Tx) {
         self.open_setting(super::settings::Page::Updates, tx);
-        self.update.check(false, self.wake());
+        self.update.check(false, false, self.wake());
     }
 }
 
 fn update_pill(app: &App, pal: &Pal) -> Option<El> {
+    if app.update.unseen() {
+        return None;
+    }
     let text = match app.update.phase() {
         Phase::Available(version) => format!("Update to {version}"),
         Phase::Downloading(_, percent) => format!("Downloading {percent}%"),

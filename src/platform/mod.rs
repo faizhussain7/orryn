@@ -8,6 +8,9 @@ mod macos;
 mod macos_controls;
 #[cfg(target_os = "macos")]
 mod macos_screen;
+#[cfg(target_os = "macos")]
+#[path = "macos_vault.rs"]
+pub mod vault;
 #[cfg(any(target_os = "android", target_os = "macos", target_os = "windows"))]
 pub mod shell;
 pub mod voice;
@@ -685,16 +688,24 @@ pub mod updates {
         call("updateOffered", json!({})).unwrap_or(false)
     }
 
-    pub fn allowed() -> bool {
-        call("updateAllowed", json!({})).unwrap_or(false)
+    pub fn allowed(alone: bool) -> bool {
+        call("updateAllowed", json!({ "alone": alone })).unwrap_or(false)
     }
 
     pub fn install(path: &str) -> Result<(), String> {
         call::<bool>("updateInstall", json!({ "path": path })).map(|_| ())
     }
 
-    pub fn watch(on: bool) {
-        let _ = call::<bool>("updateWatch", json!({ "on": on }));
+    pub fn later(path: &str) -> bool {
+        call("updateLater", json!({ "path": path })).unwrap_or(false)
+    }
+
+    pub fn free() -> bool {
+        call("updateFree", json!({})).unwrap_or(false)
+    }
+
+    pub fn watch(on: bool, alone: bool) {
+        let _ = call::<bool>("updateWatch", json!({ "on": on, "alone": alone }));
     }
 
     pub fn show(args: Value) {
