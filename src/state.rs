@@ -73,6 +73,8 @@ pub struct AppSettings {
     pub follow_ups: bool,
     #[serde(default = "enabled")]
     pub check_updates: bool,
+    #[serde(default = "enabled")]
+    pub auto_update: bool,
     #[serde(default)]
     pub download_connections: usize,
     #[serde(default)]
@@ -167,6 +169,7 @@ impl Default for AppSettings {
             show_usage: true,
             follow_ups: false,
             check_updates: true,
+            auto_update: true,
             download_connections: 0,
             download_limit_mb: 0,
             download_parallel: 2,

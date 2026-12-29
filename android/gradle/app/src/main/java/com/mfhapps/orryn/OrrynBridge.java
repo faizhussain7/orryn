@@ -191,11 +191,15 @@ public final class OrrynBridge {
             case "updateOffered": return OrrynUpdates.offered(app);
             case "updateAllowed":
                 return app.getPackageManager().canRequestPackageInstalls()
-                        || activity.get() != null && visit(activity.get(), "installs",
+                        || !args.getBoolean("alone") && activity.get() != null
+                        && visit(activity.get(), "installs",
                                 new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
                                         Uri.fromParts("package", app.getPackageName(), null)));
-            case "updateInstall": return OrrynUpdates.install(app, args.getString("path"));
-            case "updateWatch": return OrrynUpdateCheck.watch(app, args.getBoolean("on"));
+            case "updateInstall": return OrrynUpdates.install(app, args.getString("path"), false);
+            case "updateLater": return OrrynUpdateCheck.later(app, args.getString("path"));
+            case "updateFree": return OrrynUpdateCheck.free(app);
+            case "updateWatch":
+                return OrrynUpdateCheck.watch(app, args.getBoolean("on"), args.getBoolean("alone"));
             case "updateShow": return OrrynUpdateService.show(app, args);
             case "updateHide": return OrrynUpdateService.hide(app);
             case "textSize":

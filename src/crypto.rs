@@ -46,6 +46,11 @@ impl VaultKey {
         Ok(CACHE.get_or_init(|| key).clone())
     }
 
+    #[cfg(target_os = "macos")]
+    pub fn hand_over(app: &Path) -> bool {
+        Self::load_or_create().is_ok_and(|key| crate::platform::vault::hand_over(app, &key.0))
+    }
+
     pub fn encrypt(&self, plaintext: &[u8]) -> Result<Vec<u8>, String> {
         let cipher = ChaCha20Poly1305::new_from_slice(&self.0).map_err(|e| e.to_string())?;
         let nonce = ChaCha20Poly1305::generate_nonce(&mut OsRng);
@@ -140,17 +145,17 @@ fn write_key_file(file: &Path, key: &VaultKey) -> Result<(), String> {
     crate::storage::write_atomic(file, &key.0).map_err(|e| e.to_string())
 }
 
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(target_os = "windows")]
 fn platform_store(_dir: &Path) -> Option<Box<dyn KeyStore>> {
-    struct Keychain;
+    struct Credentials;
 
-    impl Keychain {
+    impl Credentials {
         fn entry() -> Result<keyring::Entry, String> {
             keyring::Entry::new("com.mfhapps.orryn", "vault-key").map_err(|e| e.to_string())
         }
     }
 
-    impl KeyStore for Keychain {
+    impl KeyStore for Credentials {
         fn load(&self) -> Result<Option<Zeroizing<Vec<u8>>>, String> {
             match Self::entry()?.get_secret() {
                 Ok(secret) => Ok(Some(Zeroizing::new(secret))),
@@ -164,7 +169,75 @@ fn platform_store(_dir: &Path) -> Option<Box<dyn KeyStore>> {
         }
     }
 
-    Some(Box::new(Keychain))
+    Some(Box::new(Credentials))
+}
+
+#[cfg(target_os = "macos")]
+fn platform_store(_dir: &Path) -> Option<Box<dyn KeyStore>> {
+    use crate::platform::vault::{Keychain, build};
+    Some(Box::new(PerBuild { items: Keychain, own: build().map(|build| own_item(&build)) }))
+}
+
+#[cfg(any(target_os = "macos", test))]
+pub(crate) const SHARED: &str = "vault-key";
+
+#[cfg(any(target_os = "macos", test))]
+pub(crate) trait Items {
+    fn read(&self, name: &str) -> Result<Option<Zeroizing<Vec<u8>>>, String>;
+    fn write(&self, name: &str, key: &[u8]) -> Result<(), String>;
+    fn names(&self) -> Vec<String>;
+    fn forget(&self, name: &str);
+}
+
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn own_item(build: &str) -> String {
+    format!("{SHARED} {build}")
+}
+
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn keep_for(items: &impl Items, name: &str, key: &[u8]) -> bool {
+    match items.read(name) {
+        Ok(None) => {
+            items.write(name, key).is_ok() && matches!(items.read(name), Ok(Some(back)) if back[..] == *key)
+        }
+        Ok(Some(kept)) => kept[..] == *key,
+        Err(_) => false,
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+struct PerBuild<I> {
+    items: I,
+    own: Option<String>,
+}
+
+#[cfg(any(target_os = "macos", test))]
+impl<I: Items> KeyStore for PerBuild<I> {
+    fn load(&self) -> Result<Option<Zeroizing<Vec<u8>>>, String> {
+        if let Some(own) = &self.own
+            && let Ok(Some(key)) = self.items.read(own)
+        {
+            for name in self.items.names() {
+                if name != *own && name != SHARED {
+                    self.items.forget(&name);
+                }
+            }
+            return Ok(Some(key));
+        }
+        let key = self.items.read(SHARED)?;
+        if let (Some(own), Some(key)) = (&self.own, &key) {
+            keep_for(&self.items, own, key);
+        }
+        Ok(key)
+    }
+
+    fn save(&self, key: &[u8]) -> Result<(), String> {
+        self.items.write(SHARED, key)?;
+        if let Some(own) = &self.own {
+            keep_for(&self.items, own, key);
+        }
+        Ok(())
+    }
 }
 
 #[cfg(target_os = "android")]
@@ -271,6 +344,76 @@ mod tests {
         let second = resolve_key(dir.path(), Some(&store)).unwrap();
         assert_eq!(first.0, second.0);
         assert!(!dir.path().join(KEY_FILE).exists());
+    }
+
+    #[derive(Default)]
+    struct Chain {
+        items: RefCell<Vec<(String, String, Vec<u8>)>>,
+        asked: std::cell::Cell<usize>,
+    }
+
+    struct Build<'a>(&'a Chain, &'static str);
+
+    impl Items for Build<'_> {
+        fn read(&self, name: &str) -> Result<Option<Zeroizing<Vec<u8>>>, String> {
+            let items = self.0.items.borrow();
+            let Some((_, maker, key)) = items.iter().find(|(item, ..)| item == name) else {
+                return Ok(None);
+            };
+            if maker != self.1 {
+                self.0.asked.set(self.0.asked.get() + 1);
+            }
+            Ok(Some(Zeroizing::new(key.clone())))
+        }
+
+        fn write(&self, name: &str, key: &[u8]) -> Result<(), String> {
+            self.0.items.borrow_mut().push((name.into(), self.1.into(), key.to_vec()));
+            Ok(())
+        }
+
+        fn names(&self) -> Vec<String> {
+            self.0.items.borrow().iter().map(|(name, ..)| name.clone()).collect()
+        }
+
+        fn forget(&self, name: &str) {
+            self.0.items.borrow_mut().retain(|(item, ..)| item != name);
+        }
+    }
+
+    fn open(chain: &Chain, build: &'static str) -> [u8; 32] {
+        let dir = TempDir::new();
+        let store = PerBuild { items: Build(chain, build), own: Some(own_item(build)) };
+        resolve_key(dir.path(), Some(&store)).unwrap().0
+    }
+
+    #[test]
+    fn a_build_is_let_in_once_and_never_asks_again() {
+        let chain = Chain::default();
+        Build(&chain, "old").write(SHARED, &[5; 32]).unwrap();
+        for _ in 0..4 {
+            assert_eq!(open(&chain, "new"), [5; 32]);
+        }
+        assert_eq!(chain.asked.get(), 1);
+    }
+
+    #[test]
+    fn an_update_that_was_handed_the_key_never_asks() {
+        let chain = Chain::default();
+        let key = open(&chain, "one");
+        assert!(keep_for(&Build(&chain, "two"), &own_item("two"), &key));
+        assert_eq!(open(&chain, "one"), key);
+        assert!(keep_for(&Build(&chain, "two"), &own_item("two"), &key));
+        assert_eq!(open(&chain, "two"), key);
+        assert_eq!(chain.asked.get(), 0);
+        assert_eq!(Build(&chain, "two").names(), [SHARED.to_string(), own_item("two")]);
+    }
+
+    #[test]
+    fn a_kept_key_is_never_replaced_by_another() {
+        let chain = Chain::default();
+        let key = open(&chain, "one");
+        assert!(!keep_for(&Build(&chain, "one"), &own_item("one"), &[9; 32]));
+        assert_eq!(open(&chain, "one"), key);
     }
 
     #[test]

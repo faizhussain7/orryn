@@ -18,6 +18,7 @@ pub fn supported() -> bool {
 }
 
 const RELEASES: &str = "https://api.github.com/repos/faizhussain7/orryn/releases?per_page=15";
+const KEPT_FOR_LATER: bool = cfg!(target_os = "android");
 const SUMS: &str = "SHA256SUMS.txt";
 const LARGEST: u64 = 600 * 1024 * 1024;
 
@@ -67,20 +68,44 @@ pub fn ready(wake: Wake) {
 }
 
 #[cfg(target_os = "android")]
-pub fn watch(on: bool) {
-    crate::platform::updates::watch(on && supported());
+pub fn watch(on: bool, alone: bool) {
+    crate::platform::updates::watch(on && supported(), alone);
 }
 
 #[cfg(not(target_os = "android"))]
-pub fn watch(_on: bool) {}
+pub fn watch(_on: bool, _alone: bool) {}
 
 #[cfg(target_os = "android")]
-pub fn look() {
-    if supported()
-        && let Ok(Some(release)) = latest()
-    {
+pub fn look(alone: bool) {
+    if !supported() {
+        return;
+    }
+    let Ok(Some(release)) = latest() else {
+        return;
+    };
+    let wake: Wake = Arc::new(|| {});
+    let kept = alone
+        && free()
+        && allowed(true).is_ok()
+        && fetch(&release, &work_dir(), &Updater::default(), &wake).is_ok_and(|file| later(&file));
+    if !kept {
         crate::notify::update_available(&release.version);
     }
+}
+
+#[cfg(target_os = "android")]
+fn free() -> bool {
+    crate::platform::updates::free()
+}
+
+#[cfg(not(target_os = "android"))]
+fn free() -> bool {
+    true
+}
+
+#[cfg(target_os = "android")]
+fn later(file: &Path) -> bool {
+    crate::platform::updates::later(&file.to_string_lossy())
 }
 
 #[derive(Debug, Clone)]
@@ -94,6 +119,7 @@ struct Release {
 #[derive(Default)]
 struct Shared {
     phase: Phase,
+    alone: bool,
     release: Option<Release>,
     changed: bool,
 }
@@ -116,10 +142,19 @@ impl Updater {
         !self.shared.lock().phase.working()
     }
 
-    pub fn clear(&self) -> Option<u64> {
+    pub fn unseen(&self) -> bool {
         let shared = self.shared.lock();
+        shared.alone && shared.phase.working()
+    }
+
+    pub fn clear(&self) -> Option<u64> {
+        let mut shared = self.shared.lock();
         if shared.phase.working() {
             return None;
+        }
+        if KEPT_FOR_LATER && matches!(shared.phase, Phase::Ready(_)) {
+            shared.phase = Phase::Idle;
+            shared.changed = true;
         }
         let freed = kept();
         remove(&work_dir()).then_some(freed)
@@ -134,7 +169,7 @@ impl Updater {
         wake();
     }
 
-    pub fn check(&self, quiet: bool, wake: Wake) {
+    pub fn check(&self, quiet: bool, alone: bool, wake: Wake) {
         if !supported() || self.shared.lock().phase.busy() {
             return;
         }
@@ -147,7 +182,9 @@ impl Updater {
                     let version = release.version.clone();
                     this.shared.lock().release = Some(release);
                     this.set(Phase::Available(version.clone()), &wake);
-                    if quiet {
+                    if quiet && alone && free() && allowed(true).is_ok() {
+                        this.start(true, wake);
+                    } else if quiet {
                         crate::notify::ask_once();
                         crate::notify::update_available(&version);
                     }
@@ -159,16 +196,24 @@ impl Updater {
     }
 
     fn advance(&self, phase: Phase, wake: &Wake) {
-        crate::notify::updating(&phase);
+        if !self.shared.lock().alone {
+            crate::notify::updating(&phase);
+        }
         self.set(phase, wake);
     }
 
     pub fn install(&self, wake: Wake) {
+        self.start(false, wake);
+    }
+
+    fn start(&self, alone: bool, wake: Wake) {
         let release = {
-            let shared = self.shared.lock();
-            if shared.phase.busy() {
+            let mut shared = self.shared.lock();
+            let kept = KEPT_FOR_LATER && matches!(shared.phase, Phase::Ready(_));
+            if shared.phase.busy() && !kept {
                 return;
             }
+            shared.alone = alone;
             shared.release.clone()
         };
         let Some(release) = release else {
@@ -180,19 +225,26 @@ impl Updater {
             .name("orryn-update".into())
             .spawn(move || {
                 let work = work_dir();
-                crate::notify::ask_once();
+                if !alone {
+                    crate::notify::ask_once();
+                }
                 this.advance(Phase::Downloading(release.version.clone(), 0), &wake);
-                let result = allowed()
+                let result = allowed(alone)
                     .and_then(|()| fetch(&release, &work, &this, &wake))
                     .and_then(|file| {
+                        #[cfg(target_os = "android")]
+                        if alone {
+                            return later(&file).then_some(false).ok_or_else(String::new);
+                        }
                         this.advance(Phase::Installing(release.version.clone()), &wake);
-                        install(&file, &work)
+                        install(&file, &work).map(|()| true)
                     });
-                if result.is_ok() {
+                if result == Ok(true) {
                     remove(&work);
                 }
                 match result {
-                    Ok(()) => this.advance(Phase::Ready(release.version.clone()), &wake),
+                    Ok(_) => this.advance(Phase::Ready(release.version.clone()), &wake),
+                    Err(_) if alone => this.set(Phase::Available(release.version.clone()), &wake),
                     Err(error) => this.advance(Phase::Failed(error), &wake),
                 }
             });
@@ -205,6 +257,12 @@ impl Updater {
                 self.set(Phase::Failed(error), wake);
                 false
             }
+        }
+    }
+
+    pub fn leaving(&self) {
+        if matches!(self.phase(), Phase::Ready(_)) {
+            let _ = swap();
         }
     }
 }
@@ -241,7 +299,12 @@ fn waiting(file: &str, current: Option<[u64; 3]>) -> bool {
         > current
 }
 
+static FETCHING: Mutex<()> = Mutex::new(());
+
 pub fn tidy() {
+    let Some(_alone) = FETCHING.try_lock() else {
+        return;
+    };
     if !cfg!(any(
         target_os = "macos",
         target_os = "windows",
@@ -382,6 +445,7 @@ fn fetch(
 ) -> Result<PathBuf, String> {
     let wanted = expected(&text(&release.sums)?, &release.file)
         .ok_or("The release has no checksum for this download")?;
+    let _one = FETCHING.lock();
     let path = work.join(&release.file);
     if sum(&path).is_some_and(|found| found == wanted) {
         return Ok(path);
@@ -451,7 +515,7 @@ fn places() -> Result<(PathBuf, PathBuf, PathBuf), String> {
 }
 
 #[cfg(target_os = "macos")]
-fn allowed() -> Result<(), String> {
+fn allowed(_alone: bool) -> Result<(), String> {
     let (app, _, _) = places()?;
     let place = app.to_string_lossy();
     if place.contains("/AppTranslocation/") || place.starts_with("/Volumes/") {
@@ -461,8 +525,8 @@ fn allowed() -> Result<(), String> {
 }
 
 #[cfg(target_os = "android")]
-fn allowed() -> Result<(), String> {
-    if crate::platform::updates::allowed() {
+fn allowed(alone: bool) -> Result<(), String> {
+    if crate::platform::updates::allowed(alone) {
         Ok(())
     } else {
         Err("Allow Orryn to install apps in Android settings, then try again".into())
@@ -470,7 +534,7 @@ fn allowed() -> Result<(), String> {
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "android")))]
-fn allowed() -> Result<(), String> {
+fn allowed(_alone: bool) -> Result<(), String> {
     Ok(())
 }
 
@@ -523,7 +587,7 @@ fn unpack(app: &Path, fresh: &Path) -> Result<(), String> {
 fn install(image: &Path, work: &Path) -> Result<(), String> {
     use std::process::Command;
 
-    let (_, fresh, _) = places()?;
+    let (app, fresh, _) = places()?;
     let mount = work.join("mount");
     std::fs::create_dir_all(&mount).map_err(|_| "The update could not be unpacked")?;
     run(Command::new("/usr/bin/hdiutil")
@@ -542,8 +606,28 @@ fn install(image: &Path, work: &Path) -> Result<(), String> {
         .arg(&mount));
     if copied.is_err() {
         let _ = std::fs::remove_dir_all(&fresh);
+    } else if same_maker(&app, &fresh) {
+        crate::crypto::VaultKey::hand_over(&fresh);
     }
     copied
+}
+
+#[cfg(target_os = "macos")]
+fn same_maker(app: &Path, fresh: &Path) -> bool {
+    use std::process::Command;
+
+    let Ok(told) = Command::new("/usr/bin/codesign").args(["-d", "-r-"]).arg(app).output() else {
+        return false;
+    };
+    let told = String::from_utf8_lossy(&told.stdout);
+    let Some(rule) = told.lines().find_map(|line| line.strip_prefix("designated => ")) else {
+        return false;
+    };
+    run(Command::new("/usr/bin/codesign")
+        .args(["--verify", "--deep", "--strict"])
+        .arg(format!("-R={rule}"))
+        .arg(fresh))
+    .is_ok()
 }
 
 #[cfg(target_os = "windows")]
@@ -647,6 +731,30 @@ mod tests {
         assert!(remove(&dir));
         assert_eq!(weight(&dir), 0);
         assert!(remove(&dir));
+    }
+
+    #[test]
+    fn an_update_that_comes_by_itself_stays_out_of_sight_until_it_is_ready() {
+        let updater = Updater::default();
+        for (alone, phase, unseen) in [
+            (true, Phase::Downloading("9.0.0".into(), 40), true),
+            (true, Phase::Installing("9.0.0".into()), true),
+            (true, Phase::Ready("9.0.0".into()), false),
+            (true, Phase::Available("9.0.0".into()), false),
+            (false, Phase::Downloading("9.0.0".into(), 40), false),
+        ] {
+            *updater.shared.lock() = Shared { phase, alone, ..Default::default() };
+            assert_eq!(updater.unseen(), unseen);
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_key_only_goes_to_an_app_from_the_same_maker() {
+        let (ls, cat) = (Path::new("/bin/ls"), Path::new("/bin/cat"));
+        assert!(same_maker(ls, ls));
+        assert!(!same_maker(ls, cat));
+        assert!(!same_maker(&std::env::current_exe().unwrap(), ls));
     }
 
     #[test]

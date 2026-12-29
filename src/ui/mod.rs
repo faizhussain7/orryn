@@ -1020,9 +1020,13 @@ impl App {
             if !MOBILE {
                 self.read_login();
             }
-            if self.state.read().settings.check_updates {
-                self.update.check(true, self.wake());
-                crate::update::watch(true);
+            let (look, alone) = {
+                let settings = &self.state.read().settings;
+                (settings.check_updates, settings.auto_update)
+            };
+            if look {
+                self.update.check(true, alone, self.wake());
+                crate::update::watch(true, alone);
             }
             crate::update::ready(self.wake());
             self.learn_chats();

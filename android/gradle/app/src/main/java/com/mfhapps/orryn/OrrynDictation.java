@@ -14,7 +14,7 @@ import java.util.List;
 
 public final class OrrynDictation extends RecognitionService {
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
-    private static OrrynDictation running;
+    private static volatile OrrynDictation running;
 
     private Callback listener;
     private long id;
@@ -22,6 +22,10 @@ public final class OrrynDictation extends RecognitionService {
     private static native void nativeStart(long id, String language);
 
     private static native void nativeStop(long id, boolean cancel);
+
+    static boolean hearing() {
+        return running != null;
+    }
 
     static boolean heard(long id, String kind, String text) {
         MAIN.post(() -> {

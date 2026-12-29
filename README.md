@@ -134,9 +134,17 @@ Settings, downloaded models and browsing data are ordinary files. The details ar
 
 1. **[Download Orryn](https://github.com/faizhussain7/orryn/releases/latest)** for Android 12 or later (64-bit ARM), Apple silicon Macs or 64-bit Windows.
 2. **Open it.** The apps are not signed with a paid developer certificate yet, so your system asks once:
-   - **Mac:** open Orryn, choose **Done**, then go to **System Settings > Privacy & Security** and click **Open Anyway**.
+   - **Mac:** open Orryn, choose **Done**, then go to **System Settings > Privacy & Security** and click **Open Anyway**. Or skip this and [install from Terminal](#install-on-a-mac-from-terminal).
    - **Windows:** choose **More info**, then **Run anyway**. No administrator is needed.
-3. **Pick a model.** Orryn suggests one that fits your device. After that, updates arrive in the app.
+3. **Pick a model.** Orryn suggests one that fits your device. After that, updates install by themselves. You can turn that off in **Settings > Updates**.
+
+### Install on a Mac from Terminal
+
+```bash
+curl -fsSL https://faizhussain7.github.io/orryn/install.sh | bash
+```
+
+This downloads the newest Orryn from its GitHub release, compares it with the release's SHA-256 list and puts it in Applications. macOS shows its "cannot verify" question only for apps that came through a browser, so it does not ask here. Apple has not checked the app either way. You can read [the script](docs/install.sh) first.
 
 | Shortcut on computers | |
 |---|---|

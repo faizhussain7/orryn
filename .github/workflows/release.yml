@@ -104,7 +104,7 @@ jobs:
 
           **Android.** Open the APK and allow your browser or file manager to install apps when asked.
 
-          **macOS.** Open the DMG and drag Orryn into Applications. The app is not notarized by Apple, so the first launch says Apple cannot verify it. Choose **Done**, then open **System Settings**, **Privacy & Security**, and choose **Open Anyway**.
+          **macOS.** Open the DMG and drag Orryn into Applications. The app is not notarized by Apple, so the first launch says Apple cannot verify it. Choose **Done**, then open **System Settings**, **Privacy & Security**, and choose **Open Anyway**. Or install it from Terminal, where macOS does not ask: `curl -fsSL https://faizhussain7.github.io/orryn/install.sh | bash`
 
           **Windows.** Run the setup. It installs for your account only and needs no administrator. SmartScreen may warn you because the app is not code signed: choose **More info**, then **Run anyway**. With the ZIP, unzip into a folder you own, keep the files together and run `orryn.exe`.
 

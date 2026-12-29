@@ -23,7 +23,15 @@ Only the latest release on `main` receives security fixes.
   models, browsing data and your own files are not.
 - The vault key is protected by Android Keystore, macOS Keychain or Windows
   Credential Manager. A backup is encrypted with a key made from your password
-  with Argon2id, so choose a strong one.
+  with Argon2id, so choose a strong one. On a Mac each version of Orryn keeps its
+  own copy of the key in the Keychain, which only that version can read. During an
+  update the running version hands the key to the new one, after checking that the
+  new app is signed by the same maker. Copies of older versions are removed.
+- Updates come from this repository's releases over https and are checked against
+  the release's SHA-256 list before they are installed. Orryn installs them by
+  itself unless you turn that off in **Settings, Updates**. On Android this happens
+  on Wi‑Fi while you are not using Orryn, and Android accepts only an update signed
+  with the same key as the app you have.
 - Inference runs on the device unless you connect and choose a cloud model. Then
   what you type, the web pages it reads, the skills it uses and the names and
   descriptions of tools go to that service. Memories, files and command output,

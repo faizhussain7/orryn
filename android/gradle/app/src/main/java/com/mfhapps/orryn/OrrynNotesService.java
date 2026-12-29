@@ -17,6 +17,8 @@ public final class OrrynNotesService extends Service {
     private static final int AMBER = 0xFFE5A446;
     private static final int ID = 0x0516;
 
+    static volatile boolean noting;
+
     private static native void nativeStop();
 
     static boolean keep(Context context, boolean on) {
@@ -49,6 +51,7 @@ public final class OrrynNotesService extends Service {
         if (intent != null && STOP.equals(intent.getAction())) {
             nativeStop();
         }
+        noting = true;
         return START_NOT_STICKY;
     }
 

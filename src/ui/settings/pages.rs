@@ -1050,6 +1050,7 @@ pub fn update_word(app: &App) -> String {
         Phase::Available(version) => format!("{version} ready"),
         Phase::Downloading(_, percent) => format!("{percent}%"),
         Phase::Installing(_) => "Installing".into(),
+        Phase::Ready(version) if MOBILE => format!("{version} ready"),
         Phase::Ready(_) => "Restart".into(),
         _ => String::new(),
     }
@@ -1067,10 +1068,13 @@ fn updates(app: &App, pal: &Pal, kit: &Kit, settings: &AppSettings) -> Vec<El> {
         Phase::Available(version) => (format!("Orryn {version}"), "A new version is available".into(), "Update"),
         Phase::Downloading(version, percent) => (format!("Orryn {version}"), format!("Downloading, {percent}%"), ""),
         Phase::Installing(version) => (format!("Orryn {version}"), "Installing".into(), ""),
+        Phase::Ready(version) if MOBILE => {
+            (format!("Orryn {version}"), "Installs while you are not using Orryn".into(), "Install now")
+        }
         Phase::Ready(version) => (format!("Orryn {version}"), "Restart to finish".into(), "Restart"),
         Phase::Failed(error) => (mine, error, "Try again"),
     };
-    let strong_action = matches!(action, "Update" | "Restart");
+    let strong_action = matches!(action, "Update" | "Restart" | "Install now");
     let mut card = row()
         .w_full()
         .padding(16.0)
@@ -1095,10 +1099,23 @@ fn updates(app: &App, pal: &Pal, kit: &Kit, settings: &AppSettings) -> Vec<El> {
     let mut more = vec![
         switch(pal, kit, "Check for updates", "", settings.check_updates, |s| {
             s.check_updates = !s.check_updates;
-            crate::update::watch(s.check_updates);
+            crate::update::watch(s.check_updates, s.auto_update);
         }),
         super::rows::link(pal, "What's new", "", crate::support::NEWS),
     ];
+    if settings.check_updates {
+        let when = mobile(
+            "Downloads on Wi‑Fi and installs while you are not using Orryn",
+            "Downloads by itself. The new version is there the next time you open Orryn",
+        );
+        more.insert(
+            1,
+            switch(pal, kit, "Install updates by itself", when, settings.auto_update, |s| {
+                s.auto_update = !s.auto_update;
+                crate::update::watch(s.check_updates, s.auto_update);
+            }),
+        );
+    }
     more.extend(downloaded_update(app, pal));
     vec![
         group(pal, "", "", [card]),

@@ -1,6 +1,6 @@
 [package]
 name = "orryn"
-version = "7.2.0"
+version = "7.2.1"
 edition = "2024"
 rust-version = "1.99"
 authors = ["MFH Apps", "MFH APP Studio"]
@@ -92,6 +92,7 @@ objc2-event-kit = "0.3"
 objc2-photos = "0.3"
 sha2 = { version = "0.10", features = ["asm"] }
 keyring = { version = "3", features = ["apple-native"] }
+security-framework = "3"
 llama-cpp-2 = { version = "0.1.161", optional = true, default-features = false, features = ["metal", "mtmd"] }
 coreaudio-rs = "0.14.2"
 

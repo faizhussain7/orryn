@@ -221,6 +221,7 @@ const FIND: &[(&str, Page, &str)] = &[
     ("Incomplete downloads", Page::Storage, "clean up partial"),
     ("Download speed", Page::Storage, "connections limit queue resume"),
     ("Check for updates", Page::Updates, "version new github"),
+    ("Install updates by itself", Page::Updates, "automatic auto background"),
     ("Report a problem", Page::Help, "bug issue email contact"),
     ("UPI and PayPal", Page::Support, "pay donate support coffee qr code"),
     ("Version", Page::About, "app information licence license rune engine maker"),

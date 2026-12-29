@@ -63,6 +63,7 @@ public final class OrrynActivity extends RuneActivity implements OrrynSize.Fitte
     protected void onStart() {
         super.onStart();
         visible = true;
+        OrrynUpdates.seen(this);
         OrrynAssist.nativeSeen(true);
     }
 
