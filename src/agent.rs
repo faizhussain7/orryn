@@ -28,6 +28,7 @@ use crate::chat;
 use crate::cloud::Kind;
 use crate::files::Saved;
 use crate::genui::{Picture, SourceItem, UiBlock};
+use crate::link::loan::Loan;
 use crate::llm::{self, ChatMsg, GenerationStats};
 use crate::mcp::Rule;
 use crate::reader;
@@ -364,6 +365,7 @@ pub struct Request {
     pub spoken: Option<Spoken>,
     pub added: bool,
     pub lent: bool,
+    pub loan: Option<Arc<Loan>>,
     pub skill: Option<String>,
     pub project: Option<Project>,
     pub meeting: Option<Paper>,
@@ -487,10 +489,10 @@ impl Turn {
             let mut progress = turn.progress.lock();
             progress.text = request.partial.clone();
             progress.steps = request.steps.clone();
-            progress.borrowed = state.read().in_cloud().is_some_and(|(account, _)| account.mine());
+            progress.borrowed = request.loan.is_some() || state.read().in_cloud().is_some_and(|(account, _)| account.mine());
         }
         let worker = Worker {
-            gate: Gate::new(&state),
+            gate: Gate::new(&state, &request.session, request.loan.clone()),
             turn: turn.clone(),
             state,
             wake,

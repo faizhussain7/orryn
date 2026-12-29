@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use parking_lot::{Condvar, Mutex};
 
 use super::guest::{SILENCE, reach};
-use super::host::{Seat, here, serve, welcomes};
+use super::host::{here, serve, welcomes};
 use super::wire::Line;
 use super::{Asked, Device, Told, learnt, told};
 use crate::cloud::Account;
@@ -176,7 +176,6 @@ fn run(keeper: &Keeper, id: &str, state: &SharedState) {
                 }
                 let shared = state.clone();
                 let _ = std::thread::Builder::new().name("orryn-link".into()).spawn(move || {
-                    let _seat = Seat::take();
                     serve(&line, &device, &shared, *words);
                     line.finish();
                 });

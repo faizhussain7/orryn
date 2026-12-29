@@ -1,8 +1,10 @@
 use std::collections::HashSet;
+use std::sync::Arc;
 
 use crate::agent::{self, AgentStep, Answer, Past, Progress, Request, Spoken, StepKind, StepStatus, Turn, Wake};
 use crate::background;
 use crate::genui::{Picture, UiBlock};
+use crate::link::loan::Loan;
 use crate::llm::ChatMsg;
 use crate::page;
 use crate::photo;
@@ -123,6 +125,7 @@ pub struct Chat {
     pub photos: Vec<Picture>,
     pub guest: bool,
     lent: bool,
+    loan: Option<Arc<Loan>>,
     screen: Option<(String, String)>,
     create: bool,
     pub project: Option<String>,
@@ -473,8 +476,8 @@ impl Chat {
         chat.send(prompt, state, wake).then_some(chat.session_id)
     }
 
-    pub fn lent(job: &str, state: &SharedState, wake: Wake) -> Option<Turn> {
-        let mut chat = Self { lent: true, ..Self::default() };
+    pub fn lent(job: &str, loan: Option<Arc<Loan>>, state: &SharedState, wake: Wake) -> Option<Turn> {
+        let mut chat = Self { lent: true, loan, ..Self::default() };
         chat.clear();
         chat.send(job, state, wake);
         chat.turn.take().map(|(_, turn)| turn)
@@ -653,9 +656,12 @@ impl Chat {
             request.image = None;
         }
         request.screen = self.messages.iter().rev().find_map(|message| message.screen.as_ref()).map(|(name, _)| (name.clone(), fresh));
-        let (model_name, far) = {
-            let state = state.read();
-            (active_model_name(&state), state.in_cloud().is_some())
+        let (model_name, far) = match &self.loan {
+            Some(loan) => (Some(loan.label()), true),
+            None => {
+                let state = state.read();
+                (active_model_name(&state), state.in_cloud().is_some())
+            }
         };
 
         let first_step = if let Some(tool) = &request.slash_tool {
@@ -762,6 +768,7 @@ impl Chat {
             spoken: None,
             added: !self.guest && !page && !ran && free,
             lent: self.lent,
+            loan: self.loan.clone(),
             skill: skill.filter(|_| free),
             project,
             meeting,

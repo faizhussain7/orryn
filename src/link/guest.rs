@@ -7,15 +7,17 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 
 use super::wire::{Line, Trouble, tag};
-use super::{Asked, PHONE, Question, Thought, Told, find, hex, key, learnt, parked};
+use super::loan::{self, Thinking};
+use super::{Asked, Loaned, PHONE, Question, Thought, Told, find, hex, key, learnt, parked};
 use crate::agent::AgentStep;
 use crate::cloud::{Account, Local, Model};
-use crate::llm::{self, ChatMsg, GenerationStats, InferenceEngine, Wish};
+use crate::llm::{self, ChatMsg, GenerationStats, InferenceEngine, Route, Wish};
 use crate::state::SharedState;
 
 const TICK: Duration = Duration::from_millis(100);
 pub(super) const SILENCE: Duration = Duration::from_secs(25);
 const GOODBYE: Duration = Duration::from_secs(6);
+const PULSE: Duration = Duration::from_secs(4);
 const COME: Duration = Duration::from_secs(4);
 
 fn away(account: &Account) -> String {
@@ -207,30 +209,50 @@ pub(crate) struct Lent {
     line: Arc<Line>,
     name: String,
     heard: Instant,
+    state: SharedState,
+    route: Option<Route>,
+    thinking: Option<Thinking>,
+    pulse: Instant,
 }
 
 impl Lent {
-    pub fn give(account: &Account, job: &str, state: &SharedState) -> Result<Self, String> {
+    pub fn give(account: &Account, job: &str, chat: &str, route: Option<&Route>, state: &SharedState) -> Result<Self, String> {
         let line = reach(account, state)?;
-        line.say(&Asked::Work { job: job.into() }).map_err(|trouble| explain(&account.name, &trouble))?;
-        Ok(Self { line, name: account.name.clone(), heard: Instant::now() })
+        let loaned = loan::offer(state, route).map(|model| Loaned { chat: chat.into(), model });
+        line.say(&Asked::Work { job: job.into(), loaned }).map_err(|trouble| explain(&account.name, &trouble))?;
+        Ok(Self {
+            line,
+            name: account.name.clone(),
+            heard: Instant::now(),
+            state: state.clone(),
+            route: route.cloned(),
+            thinking: None,
+            pulse: Instant::now(),
+        })
     }
 
     pub fn answer(&self, id: u64, yes: bool) {
         let _ = self.line.say(&Asked::Answer { id, yes });
     }
 
-    pub fn stop(&self) {
+    pub fn stop(&mut self) {
+        self.thinking = None;
         let _ = self.line.say(&Asked::Stop);
     }
 
     pub fn next(&mut self) -> Option<News> {
         let lost = || {
             format!(
-                "The connection to {} broke. The task may still go on there, and its chat in Orryn on that device shows how it ends",
+                "The connection to {} broke. The chat of this task in Orryn on that device shows how far it came",
                 self.name
             )
         };
+        if let Some(thinking) = self.thinking.as_ref().filter(|thinking| thinking.busy())
+            && self.pulse.elapsed() >= PULSE
+        {
+            self.pulse = Instant::now();
+            let _ = self.line.say(&Asked::Told(thinking.turn, Told::Still));
+        }
         let words = match self.line.hear::<Told>(TICK) {
             Ok(Some(words)) => words,
             Ok(None) if self.heard.elapsed() < SILENCE => return None,
@@ -243,6 +265,14 @@ impl Lent {
             Told::Settled => Some(News::Ask(None)),
             Told::Done(text) => Some(News::Over(Ok(text))),
             Told::Refused(problem) => Some(News::Over(Err(problem))),
+            Told::Think(turn, thought) => {
+                self.thinking = Thinking::start(&self.line, turn, thought, &self.state, self.route.as_ref());
+                None
+            }
+            Told::Enough(turn) => {
+                self.thinking.take_if(|thinking| thinking.turn == turn);
+                None
+            }
             _ => None,
         }
     }

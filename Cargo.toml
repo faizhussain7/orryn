@@ -1,6 +1,6 @@
 [package]
 name = "orryn"
-version = "7.3.0"
+version = "7.3.1"
 edition = "2024"
 rust-version = "1.99"
 authors = ["MFH Apps", "MFH APP Studio"]

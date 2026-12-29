@@ -28,6 +28,7 @@ Run `scripts/regress.sh` before every release (add `--android` to build the phon
 | Backup | `src/backup.rs` tests | A wrong password or a changed file never opens, and bringing a backup back keeps what is already on the device. |
 | Graphics card | `src/llm/graphics.rs` tests | A model goes on the card only as far as it fits, a separate card is chosen over a built-in one, and a crash leaves a mark that turns the card off. With `ORRYN_MODEL=<model file>` on a PC with a card, `the_graphics_card_answers_like_the_processor` must pass. |
 | Routines | `src/routines.rs` tests | A timed routine runs once a day and never hours late, answers to its name, and understands the ways people write a time. |
+| Tasks for another device | `src/link/tests/loan.rs`, `src/link/tests.rs` | The model chosen where the user types does the work, also when the other device has no model. Private things of that device are asked about once in each chat, its memories stay there, and an older Orryn still gets its task done. |
 | Locked phone and translation | `src/regression/turns.rs` | From the lock screen the model gets no memories and no device tools. A translated sentence is sent alone, without tools or earlier messages. |
 | Opening prompt | `src/tools/regression.rs`, `src/regression/turns.rs` | It stays small, is the same for every question, and never says the opposite of what the tools do. |
 | Java | `scripts/regress.sh` | Every Java file compiles except the three that need the Rune library. This is the check that would have caught the 2.1.0 build failure. |

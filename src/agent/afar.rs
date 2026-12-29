@@ -14,7 +14,7 @@ impl Worker {
         let name = &account.name;
         let start = Instant::now();
         let detail = self.begin_part(StepKind::Helper, format!("{name} is working on this…"), job);
-        let found = Lent::give(&account, job, &self.state).and_then(|lent| self.follow(lent, name, asked));
+        let found = Lent::give(&account, job, &self.session, self.cloud(), &self.state).and_then(|lent| self.follow(lent, name, asked));
         let (label, ok) = match &found {
             Ok(_) => (format!("Done on {name}"), true),
             Err(_) => (format!("{name} did not finish this"), false),
