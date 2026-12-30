@@ -20,6 +20,7 @@ pub struct Viewer {
     across: Option<bool>,
     chrome: bool,
     paper: Option<String>,
+    place: &'static str,
 }
 
 #[derive(Clone, Copy)]
@@ -50,11 +51,16 @@ impl Viewer {
             across: None,
             chrome: true,
             paper: None,
+            place: "",
         }
     }
 
     pub fn of_paper(items: Vec<Picture>, id: String) -> Self {
-        Self { paper: Some(id), ..Self::new(items, 0) }
+        Self { paper: Some(id), place: "Kept encrypted in My documents", ..Self::new(items, 0) }
+    }
+
+    pub fn of_face(face: Picture) -> Self {
+        Self { place: "Kept encrypted in Personalize", ..Self::new(vec![face], 0) }
     }
 
     fn zoom_to(&mut self, zoom: f32, about: [f32; 2], frame: Frame) {
@@ -335,7 +341,7 @@ pub fn view(
                 .on_press(|app: &mut App| app.viewer = None),
         )
         .child(row().grow(1.0).center().child(label(
-            format!("{} of {count}", at + 1),
+            if count > 1 { format!("{} of {count}", at + 1) } else { String::new() },
             13.0,
             pal.secondary,
         )));
@@ -373,7 +379,7 @@ pub fn view(
                 .gap(2.0)
                 .child(strong(title.clone(), 13.5, pal.text).w_full().truncate())
                 .child(
-                    label(if viewer.paper.is_some() { "Kept encrypted in My documents".into() } else { site(&picture.page_url) }, 12.0, pal.muted)
+                    label(if viewer.place.is_empty() { site(&picture.page_url) } else { viewer.place.into() }, 12.0, pal.muted)
                         .w_full()
                         .truncate(),
                 ),
@@ -426,7 +432,7 @@ pub fn view(
         );
     }
     let question = format!("Tell me more about this: {title}");
-    if viewer.paper.is_none() {
+    if viewer.place.is_empty() {
         actions = actions.child(pill(pal, "view-ask", "Ask about this", false).on_press(
             move |app: &mut App, tx: &mut Tx| {
                 app.viewer = None;

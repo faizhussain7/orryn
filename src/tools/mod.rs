@@ -18,6 +18,7 @@ mod calls;
 pub mod code;
 mod missing;
 mod papers;
+mod portrait;
 pub mod rating;
 #[cfg(test)]
 mod regression;
@@ -465,6 +466,10 @@ pub enum ToolCall {
         title: String,
         read: bool,
     },
+    SavedPhoto {
+        id: String,
+        title: String,
+    },
     NotConnected(missing::Missing),
     SearchChats {
         about: String,
@@ -664,6 +669,7 @@ impl ToolCall {
             Self::ListMemories => "Reading Memory…".into(),
             Self::SavedDocument { title, read: true, .. } => format!("Reading {title}…"),
             Self::SavedDocument { title, .. } => format!("Opening {title}…"),
+            Self::SavedPhoto { title, .. } => format!("Showing {title}…"),
             Self::SearchChats { about } => format!("Looking through earlier chats for \"{about}\"…"),
             Self::ListPermissions => "Checking permissions…".into(),
             Self::RequestPermission { perm } => format!("Preparing {} permission…", perm.label()),
@@ -888,6 +894,7 @@ pub fn run_tool(call: &ToolCall, state: &SharedState, chat: &str) -> ToolOutput 
         ToolCall::SaveMemory { fact } => run_save_memory(fact, state),
         ToolCall::ListMemories => run_list_memories(state),
         ToolCall::SavedDocument { id, title, read } => papers::run(id, title, *read, state),
+        ToolCall::SavedPhoto { id, title } => portrait::run(id, title, state),
         ToolCall::SearchChats { about } => run_search_chats(about, state, chat),
         ToolCall::ListPermissions => run_list_permissions(),
         ToolCall::RequestPermission { perm } => run_request_permission(*perm),
@@ -1778,6 +1785,8 @@ fn run_get_location() -> ToolOutput {
     }
 }
 
+pub const UNSEEN: &str = "Nobody has looked inside them, so who or what is in a photo is not known. If the user asked about photos of a person or a thing, say that Orryn cannot tell that yet.";
+
 fn run_list_photos(limit: i32) -> ToolOutput {
     if !check_permission(DevicePerm::Photos) {
         return permission_needed_output(
@@ -1847,7 +1856,7 @@ fn run_list_photos(limit: i32) -> ToolOutput {
                     detail: format!("Latest {}", ctx_lines.len()),
                     ok: true,
                     llm_context: format!(
-                        "Device has {total} photos in gallery. Recent items:\n{}",
+                        "The gallery has {total} photos in all. {UNSEEN} Recent items:\n{}",
                         ctx_lines.join("\n")
                     ),
                     fallback_reply: format!("You have **{total} photos** in your gallery."),

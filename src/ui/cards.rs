@@ -102,6 +102,8 @@ fn status_mark(pal: &Pal, status: &str) -> El {
         .mt(4.0)
 }
 
+const TALLEST: f32 = 440.0;
+
 pub(super) fn picture(
     app: &App,
     pal: &Pal,
@@ -114,7 +116,7 @@ pub(super) fn picture(
     let image = app.picture(id, &item.bytes);
     let frame = match image.as_ref().and_then(|i| i.size().map(|size| (i, size))) {
         Some((image, [w, h])) => {
-            let height = (width * h as f32 / w.max(1) as f32).min(width * 1.3);
+            let height = (width * h as f32 / w.max(1) as f32).min(width * 1.3).min(TALLEST);
             el().pixels(image.pixels())
                 .size(height * w as f32 / h.max(1) as f32, height)
                 .max_w(width)
@@ -310,7 +312,7 @@ pub fn block(app: &App, pal: &Pal, kit: &Kit, block: &UiBlock, key: &str, width:
             card.child(header(
                 pal,
                 title,
-                Some(format!("{} pictures", items.len())),
+                (items.len() > 1).then(|| format!("{} pictures", items.len())),
             ))
             .child(grid)
         }

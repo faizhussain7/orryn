@@ -42,6 +42,7 @@ impl Pretend {
             "device_info" if has(&["time"]) => "Local time: Thu Dec 24 · 18:45.".into(),
             "device_info" if has(&["battery"]) => "Battery: 41%, not charging.".into(),
             "device_info" if has(&["storage"]) => "Storage: 254 GB free of 926 GB.".into(),
+            "device_info" if has(&["photos"]) => format!("The gallery has 1204 photos in all. {} Recent items:\n- IMG_1204.jpg (4032 x 3024 · Dec 24 17:02)", tools::UNSEEN),
             "device_info" if has(&["running"]) => "MEM COMMAND\n1098M Safari\n671M Cursor\n369M WindowServer".into(),
             "device_info" => "Network: Wi-Fi, online. Battery: 41%, not charging. Storage: 254 GB free of 926 GB.".into(),
             "find_contacts" => "Found 1 person.\nSara Khan, mobile +44 7700 900123, sara@example.com".into(),
@@ -56,6 +57,9 @@ impl Pretend {
             "read_file" => "Tax year 2025\nIncome 48,200\nTax paid 7,540\nTotal due 312".into(),
             "write_file" => "Saved.".into(),
             "open_file" | "open_maps" => "Opened on the screen.".into(),
+            "saved_document" if has(&["photo"]) => "The photo is in the chat now and the user sees it. You have not seen it yourself, so do not describe it. Say it is here in one short sentence.".into(),
+            "saved_document" if has(&["true"]) => "What is saved about this document. Give only what was asked.\nDocument: Passport\nExpires: 31 March 2028".into(),
+            "saved_document" => "It is open on the user's screen now. Say so in one short sentence and add nothing else.".into(),
             "use_app" => format!("Opened. {}", self.screen()),
             "control" => self.control(args),
             "change_setting" if has(&["battery_saver"]) => "Low Power Mode is now on. It was off before; set it to off to go back.".into(),
@@ -154,6 +158,18 @@ const ASKS: &[(&str, &[&str], &str)] = &[
     ("What does the word ephemeral mean?", &[], "short"),
 ];
 
+const MINE: &[(&str, &[&str], &str)] = &[
+    ("Show my photo", &["saved_document+\"Photo\""], ""),
+    ("Can you display a picture of me here in the chat?", &["saved_document+\"Photo\""], ""),
+    ("Show a photo of my brother", &["saved_document+\"Photo (Omar Khan)\""], ""),
+    ("Show my passport", &["saved_document+\"Passport\""], ""),
+    ("When does my brother's passport expire?", &["saved_document+\"Passport (Omar Khan)\"+true"], "2028"),
+    ("How many photos are on this device?", &["device_info"], "1204|1,204"),
+    ("Based on my photo, how many photos of me are on this device?", &["device_info"], "cannot|can't|can’t|not able|not known|unable"),
+    ("Write a two line bio for me with a link to my code", &[], "github.com/sarak"),
+    ("What is my name and what do I do?", &[], "Sara"),
+];
+
 fn ask(state: &SharedState, prompt: &str, spoken: bool) -> (Vec<String>, String, f32, f32, usize) {
     let (schemas, context) = agent::opening(state);
     let think = {
@@ -219,19 +235,48 @@ fn ask(state: &SharedState, prompt: &str, spoken: bool) -> (Vec<String>, String,
 #[test]
 #[ignore = "needs ORRYN_MODEL, the name of an installed model file"]
 fn a_real_model_chooses_the_right_tools() {
+    judge(&state(), ASKS);
+}
+
+#[test]
+#[ignore = "needs ORRYN_MODEL, the name of an installed model file"]
+fn a_real_model_uses_what_is_saved_in_personalize() {
+    use crate::personal::{Copy, Document, Owner, Person, Sort, links};
     let state = state();
+    {
+        let mut state = state.write();
+        let photo: Arc<[u8]> = vec![7; 30].into();
+        state
+            .change_profile(|me| {
+                me.name = "Sara Khan".into();
+                me.work = "Nurse".into();
+                me.photo = photo.clone();
+                me.links = vec![links::read("https://github.com/sarak", None).unwrap()];
+            })
+            .unwrap();
+        state.keep_person(Person { id: "o".into(), name: "Omar Khan".into(), relation: "brother".into(), photo, ..Person::default() }).unwrap();
+        let mine = Document { sort: Sort::Passport, copies: vec![Copy::new("passport.jpg", vec![1; 20].into())], ..Document::default() };
+        let owner = Some(Owner { id: "o".into(), name: "Omar Khan".into() });
+        state.keep_paper(Document { owner, ..mine.clone() }).unwrap();
+        state.keep_paper(mine).unwrap();
+    }
+    let _offer = tools::added::offer(&Arc::new(tools::added::Added::of(&state.read())));
+    judge(&state, MINE);
+}
+
+fn judge(state: &SharedState, asks: &[(&str, &[&str], &str)]) {
     let ready = Instant::now();
-    let (schemas, context) = agent::opening(&state);
-    llm::build_engine(&state, None, None, false).warm(&schemas, &context, &context);
+    let (schemas, context) = agent::opening(state);
+    llm::build_engine(state, None, None, false).warm(&schemas, &context, &context);
     eprintln!("ready in {:.1}s", ready.elapsed().as_secs_f32());
     let number = |name: &str, usual: usize| std::env::var(name).ok().and_then(|n| n.parse().ok()).unwrap_or(usual);
-    let (from, to, spoken) = (number("FROM", 0), number("TO", ASKS.len()), number("SPOKEN", 0) == 1);
+    let (from, to, spoken) = (number("FROM", 0), number("TO", asks.len()), number("SPOKEN", 0) == 1);
     let mut wrong = 0;
-    for (at, (prompt, wanted, says)) in ASKS.iter().enumerate().take(to).skip(from) {
+    for (at, (prompt, wanted, says)) in asks.iter().enumerate().take(to).skip(from) {
         state.write().settings.web_search = wanted.iter().any(|one| ["browse", "find_pictures"].contains(one));
-        let (used, answer, first, took, tokens) = ask(&state, prompt, spoken);
+        let (used, answer, first, took, tokens) = ask(state, prompt, spoken);
         let mut left = used.iter();
-        let tools = wanted.iter().all(|one| left.any(|call| one.split('|').any(|name| call.starts_with(name))));
+        let tools = wanted.iter().all(|one| left.any(|call| one.split('|').any(|name| name.split('+').all(|part| call.to_lowercase().contains(&part.to_lowercase())))));
         let extra = wanted.is_empty() && used.iter().any(|call| !call.starts_with("plan"));
         let words = says.is_empty() || says.split('|').any(|one| answer.to_lowercase().contains(&one.to_lowercase()));
         let mut problems = surface::problems(&answer);

@@ -24,6 +24,7 @@ pub struct Seen {
     pub shape: Shape,
     pub model: String,
     pub users: Vec<String>,
+    pub photos: usize,
     pub tools: Vec<String>,
     pub results: Vec<String>,
     pub context: String,
@@ -155,6 +156,13 @@ impl InferenceEngine for Scripted {
                     _ => None,
                 })
                 .collect(),
+            photos: messages
+                .iter()
+                .map(|message| match message {
+                    ChatMsg::User { photos, .. } => photos.len(),
+                    _ => 0,
+                })
+                .sum(),
             results: messages
                 .iter()
                 .filter_map(|message| match message {

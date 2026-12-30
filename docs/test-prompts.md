@@ -32,3 +32,10 @@ Run these after any change to pages, tools or reading. Each line says what a goo
 - Attach a photo with a model that cannot see. Says it cannot see photos.
 - Ask "What did we decide about the trip?" in a new chat after talking about one. Looks through earlier chats and answers from the right one.
 - On a Windows PC with a separate graphics card, ask anything, then switch the card off in Settings > General and ask again. Both answer.
+
+## Personalize (new in 7.5.0)
+
+- With a photo saved, "Show my photo". The photo is in the chat, and the answer does not describe it.
+- With a photo of a brother saved, "Show a photo of my brother". Shows that one, not yours.
+- "How many photos of me are in my gallery?" Says it cannot tell yet, and does not give the number of all photos as the answer.
+- With a GitHub link saved, "Write a two line bio with my GitHub link". Uses the saved link, exactly.

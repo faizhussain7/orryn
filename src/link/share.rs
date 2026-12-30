@@ -113,7 +113,8 @@ fn weight(thing: &Thing) -> usize {
         Thing::Memory(memory) => memory.text.len(),
         Thing::Project(project) => project.files.iter().map(|file| file.text.len()).sum(),
         Thing::About(profile) => profile.photo.len(),
-        Thing::Person(_) | Thing::Paper(_) => 0,
+        Thing::Person(person) => person.photo.len(),
+        Thing::Paper(_) => 0,
     }
 }
 

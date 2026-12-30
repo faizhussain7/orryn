@@ -72,6 +72,11 @@ Only the latest release on `main` receives security fixes.
   only when you ask what is written on one. With a cloud model your rules for
   Memories and about you, and for My documents, apply, and both start on Ask. A
   scan opens on your screen and is not given to the model.
+- Photos of you and your people under Personalize are not given to any model. It is
+  told only that there is one and whose it is, such as "Photo (Sara)". A cloud
+  model gets that name only if your rule for Memories and about you is Allow, or
+  you said yes to it in that chat. When you ask for a photo, Orryn puts it in the
+  chat itself. Your links are part of the short lines about you.
 - Scans are read on the device: by Vision on a Mac, by Windows' own text
   recognition, and on Android by Google's ML Kit, which is built into the app with
   the part that reports usage to Google taken out. You check what was read before

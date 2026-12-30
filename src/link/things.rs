@@ -182,7 +182,7 @@ impl Thing {
                 (Self::Project(kept), None)
             }
             (Self::About(mine), Self::About(theirs)) => (Self::About(mine.blend(theirs)), None),
-            (Self::Person(mine), Self::Person(theirs)) if mine.changed_at > theirs.changed_at => (Self::Person(mine), None),
+            (Self::Person(mine), Self::Person(theirs)) => (Self::Person(mine.blend(theirs)), None),
             (Self::Paper(mine), Self::Paper(theirs)) if mine.changed_at > theirs.changed_at => (Self::Paper(mine), None),
             (_, theirs) => (theirs, None),
         }

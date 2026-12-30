@@ -4,18 +4,23 @@ pub mod dates;
 pub mod desk;
 pub mod expiry;
 pub mod intake;
+pub mod links;
 pub mod names;
 pub mod papers;
 pub mod scan;
 mod zone;
 
 use std::path::Path;
+use std::sync::Arc;
 
 use crate::crypto::VaultKey;
 use crate::storage;
 
+use about::ME;
 pub use about::{Person, Profile};
 pub use papers::{Copy, Document, Owner, Sort};
+
+const PHOTO: &str = "Photo";
 
 #[derive(Debug, Clone, Default)]
 pub struct Personal {
@@ -84,15 +89,35 @@ impl Personal {
     }
 
     pub fn titles(&self) -> Vec<(String, String)> {
-        let mut titles: Vec<(String, String)> = Vec::new();
-        for paper in &self.papers {
-            let title = self.title(paper);
-            let same = titles.iter().filter(|(_, known)| *known == title || known.starts_with(&format!("{title} #"))).count();
-            let title = if same == 0 { title } else { format!("{title} #{}", same + 1) };
-            titles.push((paper.id.clone(), title));
-        }
-        titles
+        apart(self.papers.iter().map(|paper| (&paper.id, self.title(paper))))
     }
+
+    pub fn photos(&self) -> Vec<(String, String)> {
+        let me = ME.to_string();
+        let mine = (!self.profile.photo.is_empty()).then(|| (&me, PHOTO.to_string()));
+        let theirs = self.people.iter().filter(|one| !one.photo.is_empty()).map(|one| (&one.id, format!("{PHOTO} ({})", one.name)));
+        apart(mine.into_iter().chain(theirs))
+    }
+
+    pub fn photo(&self, id: &str) -> Option<(String, Arc<[u8]>)> {
+        let (name, photo) = if id == ME {
+            (&self.profile.name, &self.profile.photo)
+        } else {
+            self.person(id).map(|one| (&one.name, &one.photo))?
+        };
+        let name = if name.is_empty() { "You".into() } else { name.clone() };
+        (!photo.is_empty()).then(|| (name, photo.clone()))
+    }
+}
+
+fn apart<'a>(all: impl Iterator<Item = (&'a String, String)>) -> Vec<(String, String)> {
+    let mut titles: Vec<(String, String)> = Vec::new();
+    for (id, title) in all {
+        let same = titles.iter().filter(|(_, known)| *known == title || known.starts_with(&format!("{title} #"))).count();
+        let title = if same == 0 { title } else { format!("{title} #{}", same + 1) };
+        titles.push((id.clone(), title));
+    }
+    titles
 }
 
 #[cfg(test)]
@@ -127,5 +152,16 @@ mod tests {
         let titles: Vec<String> = personal.titles().into_iter().map(|(_, title)| title).collect();
         assert_eq!(titles, ["Visa", "Visa #2"]);
         assert_eq!(personal.kept("Visa #2").map(|paper| paper.id.as_str()), Some("2"));
+    }
+
+    #[test]
+    fn only_people_with_a_photo_are_offered_one() {
+        let person = |id: &str, name: &str, photo: &[u8]| Person { id: id.into(), name: name.into(), photo: photo.into(), ..Person::default() };
+        let mut personal = Personal { people: vec![person("o", "Omar", &[1]), person("l", "Lina", &[])], ..Personal::default() };
+        assert_eq!(personal.photos(), [("o".to_string(), "Photo (Omar)".to_string())]);
+        personal.profile.photo = vec![2].into();
+        assert_eq!(personal.photos()[0].1, "Photo");
+        assert_eq!(personal.photo(ME).map(|(name, _)| name).as_deref(), Some("You"));
+        assert!(personal.photo("l").is_none() && personal.photo("x").is_none());
     }
 }

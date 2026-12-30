@@ -2,7 +2,7 @@ use rune::{El, Tx, col, icon, row};
 
 use super::chats::latest;
 use super::motion::arrive;
-use super::settings::Page;
+use super::settings::{Face, Page};
 use super::theme::{self, Pal, button, display, icon_button, label, pill, strong};
 use super::{App, Layout, MOBILE, Sheet, TALK_KEYS, Tab, icons, offers, voice};
 use crate::device::human_bytes;
@@ -405,6 +405,30 @@ fn hello(app: &App, pal: &Pal, ready: bool, size: f32) -> El {
         .children(super::projects::chip(app, pal).map(|chip| row().w_full().pt(6.0).child(chip)))
 }
 
+fn mine(app: &App, pal: &Pal, size: f32) -> Option<El> {
+    let face = {
+        let state = app.state.read();
+        Some(Face::from(&state.personal.profile)).filter(|face| state.settings.use_personal && !face.blank())?
+    };
+    Some(
+        row()
+            .key("home-me")
+            .role("button")
+            .label("Personalize")
+            .help("Personalize")
+            .focusable(true)
+            .shrink()
+            .radius(size / 2.0)
+            .press_scale(0.94)
+            .transition(arrive())
+            .on_press(|app: &mut App, tx: &mut Tx| {
+                app.open_setting(Page::Personalize, tx);
+                app.tap(tx);
+            })
+            .child(face.draw(app, pal, size)),
+    )
+}
+
 fn browse(pal: &Pal) -> El {
     button(pal, "get-model", "Browse models", theme::Kind::Primary)
         .on_press(|app: &mut App, tx: &mut Tx| app.go(Tab::Models, tx))
@@ -445,6 +469,7 @@ pub fn desk(app: &App, pal: &Pal, width: f32, composer: El) -> El {
                 .gap(20.0)
                 .px(8.0)
                 .center_y()
+                .children(mine(app, pal, 60.0))
                 .child(hello(app, pal, ready, 36.0).grow(1.0))
                 .children(ready.then_some(keys)),
         )
@@ -491,7 +516,7 @@ pub fn view(app: &App, pal: &Pal, width: f32, layout: Layout) -> El {
         .gap(18.0)
         .pt(layout.under_bar + 22.0)
         .pb(app.footer_height + layout.over_dock + 12.0)
-        .child(row().w_full().px(4.0).child(hello(app, pal, ready, 34.0).grow(1.0)));
+        .child(row().w_full().px(4.0).gap(12.0).child(hello(app, pal, ready, 34.0).grow(1.0)).children(mine(app, pal, 44.0)));
     let middle = col().w_full().grow(1.0).center().py(8.0);
     page = page.child(if orb {
         middle.child(talk(app, pal, side, room >= 460.0))
