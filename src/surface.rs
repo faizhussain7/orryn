@@ -42,6 +42,7 @@ pub enum Kind {
     Deck,
     Timer,
     Countdown,
+    File,
 }
 
 impl Kind {
@@ -81,6 +82,7 @@ impl Kind {
             "facts" | "details" | "keyvalue" => Self::Facts,
             "plan" | "steps" | "roadmap" => Self::Plan,
             "deck" | "carousel" | "cards" => Self::Deck,
+            "file" | "document" => Self::File,
             "timer" | "stopwatch" => Self::Timer,
             "countdown" => Self::Countdown,
             _ => return None,
@@ -123,6 +125,7 @@ pub struct Node {
     pub unit: String,
     pub right: Option<String>,
     pub why: String,
+    pub on: String,
     pub action: Option<Action>,
     pub lines: Vec<String>,
     pub children: Vec<Node>,
@@ -153,6 +156,7 @@ impl Node {
             unit: String::new(),
             right: None,
             why: String::new(),
+            on: String::new(),
             action: None,
             lines: Vec::new(),
             children: Vec::new(),
@@ -496,7 +500,9 @@ fn node(line: &str) -> Option<Node> {
             return None;
         }
     }
-    let Some(kind) = Kind::from_word(&word) else {
+    let bare = !element_like && crate::place::of(cut_action(rest).0).is_some();
+    let kind = Kind::from_word(&word).filter(|kind| *kind != Kind::File || element_like || bare);
+    let Some(kind) = kind else {
         let shown = if element_like {
             let quoted: Vec<String> = tokens(cut_action(rest).0)
                 .into_iter()
@@ -513,6 +519,10 @@ fn node(line: &str) -> Option<Node> {
     let mut node = Node::new(kind);
     let (head, action) = cut_action(rest);
     node.action = action.map(parse_action);
+    let (path, head) = if kind == Kind::File && bare { cut_path(head) } else { ("", head) };
+    if !path.is_empty() {
+        node.args.push(path.to_string());
+    }
     for (token, quoted) in tokens(head) {
         match token.split_once('=') {
             Some((key, value)) if !quoted && !key.is_empty() => {
@@ -526,6 +536,7 @@ fn node(line: &str) -> Option<Node> {
                     "unit" => node.unit = value,
                     "right" | "correct" => node.right = Some(value),
                     "why" | "because" => node.why = value,
+                    "on" | "device" if kind == Kind::File => node.on = value,
                     _ => node.args.push(value),
                 }
             }
@@ -566,6 +577,12 @@ fn is_name(word: &str) -> bool {
     !word.is_empty()
         && word.starts_with(|c: char| c.is_ascii_lowercase())
         && word.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+fn cut_path(head: &str) -> (&str, &str) {
+    let end = [" \"", " '", " on=", " device="].iter().filter_map(|mark| head.find(mark)).min();
+    let (path, rest) = head.split_at(end.unwrap_or(head.len()));
+    (path.trim(), rest)
 }
 
 fn cut_action(rest: &str) -> (&str, Option<&str>) {
@@ -774,6 +791,21 @@ pub fn repeat_values(
     for (field, part) in item.split('|').enumerate() {
         values.insert(format!("{name}_{}", field + 1), part.trim().to_string());
     }
+}
+
+pub fn pair(line: &str) -> Option<(&str, &str)> {
+    let line = line.strip_prefix("- ").unwrap_or(line).trim();
+    let quoted = line.strip_prefix('"').and_then(|rest| rest.split_once('"'));
+    let (name, value) = match quoted {
+        Some((name, rest)) => {
+            let rest = rest.trim_start();
+            (name, rest.strip_prefix([':', '=']).unwrap_or(rest))
+        }
+        None => line.split_once(':').or_else(|| line.split_once('='))?,
+    };
+    let value = value.trim();
+    let inside = value.strip_prefix('"').and_then(|rest| rest.strip_suffix('"'));
+    Some((name.trim(), inside.filter(|inside| !inside.contains('"')).unwrap_or(value)))
 }
 
 pub fn series(cells: &str) -> Vec<&str> {
@@ -1197,6 +1229,9 @@ fn audit(nodes: &[Node], seen: &mut Audit) {
             Kind::Facts | Kind::Plan if node.lines.is_empty() => seen
                 .found
                 .push(format!("{:?} has no lines indented under it", node.kind)),
+            Kind::File if node.arg(0).trim().is_empty() => seen
+                .found
+                .push("file needs the full path of the file after it".into()),
             Kind::Stat if node.arg(1).is_empty() => seen
                 .found
                 .push(format!("stat \"{label}\" has no value after its name")),

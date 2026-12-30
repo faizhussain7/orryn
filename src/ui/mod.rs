@@ -6,6 +6,8 @@ mod chats;
 mod compare;
 mod composer;
 mod desktop;
+#[cfg(test)]
+mod fits;
 mod home;
 mod icons;
 mod marks;
@@ -900,6 +902,19 @@ impl App {
                     self.say("Copied link", tx);
                 }
             },
+            GenUiAction::OpenFile { path, on } => {
+                let near = on.is_empty() || std::path::Path::new(&path).exists();
+                if crate::place::elsewhere(&path) || !near {
+                    let on = if on.is_empty() { "the device it is on".into() } else { on };
+                    self.send(format!("Open this file on {on}: {path}"), tx);
+                } else {
+                    self.background(move || {
+                        let (Ok(message) | Err(message)) =
+                            crate::files::open(&path).map(|name| format!("Opened {name}"));
+                        (message, None)
+                    });
+                }
+            }
             GenUiAction::DialPhone(number) => report(self, tools::dial_phone(&number), tx),
             GenUiAction::SendSms(number, body) => {
                 report(self, tools::compose_sms(&number, &body), tx)
@@ -2107,6 +2122,10 @@ fn downloaded(app: &App) -> Vec<ModelInfo> {
 
 pub fn spec() -> AppSpec<App> {
     let headless = !MOBILE && rune::is_headless();
+    spec_from(if headless { sample_app } else { load_app })
+}
+
+fn spec_from(start: fn() -> App) -> AppSpec<App> {
     AppSpec {
         min_size: Some((360.0, 560.0)),
         fonts: FONTS,
@@ -2120,11 +2139,6 @@ pub fn spec() -> AppSpec<App> {
         poll: Some(|app, _, tx| app.poll(tx)),
         on_key: Some(|app, event, tx| app.key(event, tx)),
         scenes: SCENES,
-        ..AppSpec::new(
-            "Orryn",
-            (1080.0, 740.0),
-            if headless { sample_app } else { load_app },
-            view,
-        )
+        ..AppSpec::new("Orryn", (1080.0, 740.0), start, view)
     }
 }

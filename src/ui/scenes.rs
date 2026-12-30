@@ -698,6 +698,7 @@ pub const SCENES: &[Scene] = &[
     ("ui-trend", |app| showcase(app, 10)),
     ("ui-long", |app| showcase(app, 11)),
     ("ui-timer", |app| showcase(app, 12)),
+    ("ui-files", |app| showcase(app, 13)),
     ("ui-quiz-done", |app| {
         showcase(app, 2);
         for (question, picked) in [("q1", "Paris"), ("q2", "Sydney")] {
@@ -770,6 +771,10 @@ pub const SHOWCASE: &[(&str, &str)] = &[
     (
         "Help me focus for an hour",
         "Two rounds, then a longer break.\n```ui\ncard \"Focus hour\"\n  timer \"Work\" 25m\n  timer \"Break\" 5m\n  countdown \"New year\" 2030-01-01\n  deck\n    card \"Before you start\"\n      text \"Put the phone in another room.\"\n    card \"While you work\"\n      text \"Write stray thoughts on paper and carry on.\"\n    card \"On the break\"\n      text \"Stand up and look out of a window.\"\n```",
+    ),
+    (
+        "Find my resident ID on my phone and show where it is",
+        "```ui\ncard \"Resident ID found\"\n  row\n    stat \"Name\" \"Sara Khan Abdul Rahman\"\n    stat \"Expires\" \"22 May 2026\"\n  file \"/storage/emulated/0/Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Documents/Sent/Resident ID_22-05-2026.pdf\" \"Resident ID, 1 page\" on=\"Pixel 9 Pro\"\n  facts \"Also found\"\n    \"Scan\": /storage/emulated/0/Documents/Adobe Scan/SCAN_20250116_112112288.pdf\n    \"Folder\": /storage/emulated/0/Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Documents/Sent/\n    \"Sponsor\": Northwind Network Solutions for Industry\n    \"Reference\": NORTHWIND_NETWORK_SOLUTIONS_FOR_INDUSTRY_2026_0000418\n    \"Device\": Pixel 9 Pro\n  callout \"Preview\" \"The file was opened on your phone screen.\" tone=good\n```\n\n### Summary\n\n- **File path:** `/storage/emulated/0/Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Documents/Sent/Resident ID_22-05-2026.pdf`\n- **Also searched:** `Documents`, `Downloads`",
     ),
 ];
 
@@ -1154,7 +1159,7 @@ fn float(app: &mut App, stage: crate::voice::Stage) {
     app.voice.reply = Some(2);
 }
 
-fn showcase(app: &mut App, at: usize) {
+pub(super) fn showcase(app: &mut App, at: usize) {
     sample_model(app);
     let Some((ask, reply)) = SHOWCASE.get(at) else {
         return;

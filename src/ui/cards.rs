@@ -1,6 +1,7 @@
 use rune::{El, Tx, col, el, icon, row};
 use rune_kit::{BarChart, Kit};
 
+use super::surface::file;
 use super::theme::{Kind, Pal, button, chip, divider, label, panel, strong};
 use super::{App, icons};
 use crate::genui::{GenUiAction, MetricItem, NativeAction, Picture, SourceItem, UiBlock};
@@ -15,7 +16,7 @@ fn header(pal: &Pal, title: &str, note: Option<String>) -> El {
         .w_full()
         .gap(8.0)
         .center_y()
-        .child(strong(title, 14.0, pal.text).grow(1.0).min_w(0.0).wrap());
+        .child(strong(title, 14.0, pal.text).grow(1.0).min_w(0.0).wrap_anywhere());
     if let Some(note) = note {
         line = line.child(chip(note, pal.secondary, pal.raised));
     }
@@ -188,7 +189,7 @@ pub(super) fn plan(
                         .grow(1.0)
                         .min_w(0.0)
                         .pt(1.0)
-                        .wrap(),
+                        .wrap_anywhere(),
                 ),
         );
     }
@@ -425,7 +426,7 @@ pub fn block(app: &App, pal: &Pal, kit: &Kit, block: &UiBlock, key: &str, width:
                     .py(7.0)
                     .pr(8.0)
                     .shrink()
-                    .child(label(value, 12.0, color).w_full().wrap())
+                    .child(label(value, 12.0, color).w_full().wrap_anywhere())
             };
             let mut head = row().gap(0.0);
             for index in 0..columns {
@@ -484,9 +485,9 @@ pub fn block(app: &App, pal: &Pal, kit: &Kit, block: &UiBlock, key: &str, width:
                     .grow(1.0)
                     .min_w(0.0)
                     .gap(2.0)
-                    .child(label(step.title.clone(), 12.5, pal.text).w_full().wrap());
+                    .child(label(step.title.clone(), 12.5, pal.text).w_full().wrap_anywhere());
                 if !step.detail.is_empty() {
-                    text = text.child(label(step.detail.clone(), 11.5, pal.muted).w_full().wrap());
+                    text = text.child(label(step.detail.clone(), 11.5, pal.muted).w_full().wrap_anywhere());
                 }
                 let line = row()
                     .key(id.clone())
@@ -579,13 +580,29 @@ pub fn block(app: &App, pal: &Pal, kit: &Kit, block: &UiBlock, key: &str, width:
                         )
                         .grow(1.0)
                         .min_w(0.0)
-                        .wrap(),
+                        .wrap_anywhere(),
                     );
                 card = card.child(act(line, GenUiAction::ToggleCheck(item.id.clone())));
             }
             card
         }
-        UiBlock::KeyValue { title, rows } | UiBlock::Files { title, rows } => {
+        UiBlock::Files { title, rows } => {
+            let mut card = card.child(header(pal, title, None));
+            for (index, (path, detail)) in rows.iter().enumerate() {
+                let line = file::found(pal, path, detail)
+                    .key(format!("{key}-file{index}"))
+                    .role("button")
+                    .label(format!("Open {path}"))
+                    .focusable(true)
+                    .w_full()
+                    .py(4.0)
+                    .radius(10.0)
+                    .hover(pal.raised);
+                card = card.child(act(line, GenUiAction::OpenFile { path: path.clone(), on: String::new() }));
+            }
+            card
+        }
+        UiBlock::KeyValue { title, rows } => {
             let mut card = card.child(header(pal, title, None));
             for (index, (name, value)) in rows.iter().enumerate() {
                 let color = match value.to_ascii_lowercase().as_str() {
@@ -593,18 +610,7 @@ pub fn block(app: &App, pal: &Pal, kit: &Kit, block: &UiBlock, key: &str, width:
                     "not set" | "off" | "absent" => pal.muted,
                     _ => pal.text,
                 };
-                let long = value.chars().count() > 34;
-                let name_el = label(name.clone(), 12.0, pal.muted);
-                let value_el = label(value.clone(), 12.0, color).wrap();
-                let line = if long {
-                    col().gap(2.0).child(name_el).child(value_el.w_full())
-                } else {
-                    row()
-                        .gap(10.0)
-                        .child(name_el.grow(1.0))
-                        .child(value_el.shrink())
-                };
-                let line = line
+                let line = file::fact(pal, name, value, color, width - 34.0)
                     .key(format!("{key}-kv{index}"))
                     .role("button")
                     .label(format!("Copy {name}"))
@@ -630,7 +636,7 @@ pub fn block(app: &App, pal: &Pal, kit: &Kit, block: &UiBlock, key: &str, width:
         } => {
             let mut card = card.child(header(pal, title, badge.clone()));
             if let Some(subtitle) = subtitle {
-                card = card.child(label(subtitle.clone(), 12.5, pal.secondary).w_full().wrap());
+                card = card.child(label(subtitle.clone(), 12.5, pal.secondary).w_full().wrap_anywhere());
             }
             for (name, value) in fields {
                 card = card.child(
@@ -642,7 +648,7 @@ pub fn block(app: &App, pal: &Pal, kit: &Kit, block: &UiBlock, key: &str, width:
                             label(value.clone(), 12.0, pal.text)
                                 .grow(1.0)
                                 .min_w(0.0)
-                                .wrap(),
+                                .wrap_anywhere(),
                         ),
                 );
             }
@@ -685,7 +691,7 @@ pub fn block(app: &App, pal: &Pal, kit: &Kit, block: &UiBlock, key: &str, width:
                         label(item.label.clone(), 12.5, pal.secondary)
                             .grow(1.0)
                             .min_w(0.0)
-                            .wrap(),
+                            .wrap_anywhere(),
                     );
                 list = list.child(act(entry, GenUiAction::SendPrompt(item.prompt.clone())));
             }
@@ -737,7 +743,7 @@ pub fn block(app: &App, pal: &Pal, kit: &Kit, block: &UiBlock, key: &str, width:
                 card.child(header(pal, title, None))
                     .child(label(when.clone(), 12.0, pal.accent));
             for extra in [location, notes].into_iter().flatten() {
-                card = card.child(label(extra.clone(), 12.0, pal.secondary).w_full().wrap());
+                card = card.child(label(extra.clone(), 12.0, pal.secondary).w_full().wrap_anywhere());
             }
             card.child(act(
                 button(pal, format!("{key}-keep"), "Remember this", Kind::Ghost),

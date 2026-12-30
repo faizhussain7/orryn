@@ -34,6 +34,7 @@ Run `scripts/regress.sh` before every release (add `--android` to build the phon
 | Opening prompt | `src/tools/regression.rs`, `src/regression/turns.rs` | It stays small, is the same for every question, and never says the opposite of what the tools do. |
 | Java | `scripts/regress.sh` | Every Java file compiles except the three that need the Rune library. This is the check that would have caught the 2.1.0 build failure. |
 | Screens and generated cards, real pixels | `scripts/regress.sh` | Renders Home, the chat list, editing, comparing models, photos, backup, Models, the search, Routines, Activity, Voice, the desktop panel and every card scene, dark and light, narrow and wide, with the real app and fails on a crash or blank picture. |
+| Generated cards fit | `src/ui/fits.rs`, `src/place.rs` | Measures every word of every sample card at phone, small-window and desktop width and fails if any runs past the edge of what holds it. File paths from Android, macOS and Windows are read as a name and a short folder. |
 | Both builds | `scripts/regress.sh` | Desktop and Android Rust builds. |
 
 ## The rule

@@ -1,4 +1,5 @@
 mod blocks;
+pub mod file;
 
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -26,7 +27,7 @@ struct Scene<'a> {
     values: HashMap<String, String>,
     asks_input: bool,
     repeating: bool,
-    tiled: Cell<bool>,
+    tiled: Cell<Option<f32>>,
     main: Cell<bool>,
 }
 
@@ -59,7 +60,7 @@ pub fn view(
         pictures,
         asks_input: typed,
         repeating: false,
-        tiled: Cell::new(false),
+        tiled: Cell::new(None),
         main: Cell::new(false),
         values,
     };
@@ -145,7 +146,7 @@ impl Scene<'_> {
         let title = self.text(node.arg(0));
         let mut card = panel(self.pal).key(key).shrink().gap(14.0);
         if !title.is_empty() {
-            card = card.child(display(title, 19.0, self.pal.text).w_full().wrap());
+            card = card.child(display(title, 19.0, self.pal.text).w_full().wrap_anywhere());
         }
         let buttons = node.children.iter().filter(|child| child.kind == Kind::Button).count();
         let before = self.main.replace(buttons == 1 && controls(&node.children));
@@ -213,7 +214,7 @@ impl Scene<'_> {
                     .min_h(40.0)
                     .gap(GAP)
                     .center_y()
-                    .child(strong(first, 13.5, pal.text).grow(1.0).min_w(0.0).wrap())
+                    .child(strong(first, 13.5, pal.text).grow(1.0).min_w(0.0).wrap_anywhere())
                     .child(chevron(pal, key, open))
                     .on_press(move |app: &mut App| {
                         if !app.checked.remove(&id) {
@@ -261,9 +262,9 @@ impl Scene<'_> {
                 }
                 tabs
             }
-            Kind::Title => display(first, 17.0, pal.text).key(key).w_full().wrap(),
-            Kind::Text => label(first, 13.5, pal.text).key(key).w_full().wrap(),
-            Kind::Note => label(first, 12.0, pal.muted).key(key).w_full().wrap(),
+            Kind::Title => display(first, 17.0, pal.text).key(key).w_full().wrap_anywhere(),
+            Kind::Text => label(first, 13.5, pal.text).key(key).w_full().wrap_anywhere(),
+            Kind::Note => label(first, 12.0, pal.muted).key(key).w_full().wrap_anywhere(),
             Kind::Badge => {
                 let color = self.tone(&node.tone);
                 chip(first, color, pal.raised).key(key).min_w(48.0).justify_center().shrink()
@@ -282,12 +283,12 @@ impl Scene<'_> {
                     .label(name.clone())
                     .focusable(true)
                     .py(2.0)
-                    .child(label(name, 13.0, pal.accent).min_w(0.0).wrap())
+                    .child(label(name, 13.0, pal.accent).min_w(0.0).wrap_anywhere())
                     .on_press(move |app: &mut App, tx: &mut Tx| {
                         app.card_action(GenUiAction::OpenUrl(url.clone()), tx)
                     })
             }
-            Kind::Stat => self.stat(node, key),
+            Kind::Stat => self.stat(node, key, width),
             Kind::Progress => {
                 let percent = self.percent(node);
                 let color = match node.tone.as_str() {
@@ -303,7 +304,7 @@ impl Scene<'_> {
                             .w_full()
                             .gap(GAP)
                             .items_end()
-                            .child(label(first, 13.0, pal.text).grow(1.0).min_w(0.0).wrap())
+                            .child(label(first, 13.0, pal.text).grow(1.0).min_w(0.0).wrap_anywhere())
                             .child(self.figure(key, format!("{percent:.0}%"), 13.0, pal.text).shrink()),
                     )
                     .child(self.track(key, percent, width, 8.0, color))
@@ -318,6 +319,7 @@ impl Scene<'_> {
                 row()
                     .key(key)
                     .w_full()
+                    .grow(1.0)
                     .px(14.0)
                     .py(12.0)
                     .gap(12.0)
@@ -336,7 +338,7 @@ impl Scene<'_> {
                             .min_w(0.0)
                             .gap(2.0)
                             .child(self.figure(key, format!("{percent:.0}%"), 18.0, pal.text))
-                            .child(label(first, 12.0, pal.muted).w_full().wrap()),
+                            .child(label(first, 12.0, pal.muted).w_full().wrap_anywhere()),
                     )
             }
             Kind::Rating => self.rating(node, key),
@@ -345,7 +347,8 @@ impl Scene<'_> {
             Kind::Share => self.share(node, key, width),
             Kind::Table => self.table(node, key, width),
             Kind::Step => self.steps(std::slice::from_ref(node), key),
-            Kind::Facts => self.facts(node, key),
+            Kind::Facts => self.facts(node, key, width),
+            Kind::File => self.file(node, key),
             Kind::Plan => self.plan(node, key),
             Kind::Each => el().key(key),
             Kind::Picture => {
@@ -400,7 +403,7 @@ impl Scene<'_> {
                     .key(key)
                     .w_full()
                     .gap(5.0)
-                    .child(label(name, 13.0, pal.secondary).w_full().wrap())
+                    .child(label(name, 13.0, pal.secondary).w_full().wrap_anywhere())
                     .child(input)
             }
             Kind::Slider => {
@@ -433,7 +436,7 @@ impl Scene<'_> {
                                 label(name.clone(), 13.0, pal.secondary)
                                     .grow(1.0)
                                     .min_w(0.0)
-                                    .wrap(),
+                                    .wrap_anywhere(),
                             )
                             .child(self.figure(key, self.amount(node, value), 16.0, pal.text).shrink()),
                     )
@@ -464,7 +467,7 @@ impl Scene<'_> {
                         label(name.clone(), 13.5, pal.text)
                             .grow(1.0)
                             .min_w(0.0)
-                            .wrap(),
+                            .wrap_anywhere(),
                     )
                     .child(
                         Switch::new(on)
@@ -506,7 +509,7 @@ impl Scene<'_> {
                     .child(
                         label(self.text(node.arg(0)), 13.0, pal.secondary)
                             .w_full()
-                            .wrap(),
+                            .wrap_anywhere(),
                     )
                     .child(options)
             }
@@ -517,8 +520,8 @@ impl Scene<'_> {
         let fit = (((width + GAP) / (least + GAP)).floor() as usize).max(1);
         let columns = wanted.clamp(1, 4).min(fit);
         let tile = ((width - GAP * (columns - 1) as f32) / columns as f32).floor();
-        let mut grid = row().key(key).w_full().gap(GAP).flex_wrap().items_start();
-        let before = self.tiled.replace(true);
+        let mut grid = row().key(key).w_full().gap(GAP).flex_wrap().items_stretch();
+        let before = self.tiled.replace(Some(self.tile_size(&node.children, tile)));
         let children = self.list(&node.children, key, tile);
         self.tiled.set(before);
         for (index, child) in children.into_iter().enumerate() {

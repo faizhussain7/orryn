@@ -26,7 +26,7 @@ pub use calls::{
     unread_call, without_calls,
 };
 use registry::{ON_PHONE, ONLINE, TOOLS, offered_here, works_here};
-pub use registry::{about_device, example, guide, control_guide, helper_schemas, openai_tool_schemas, page_guide};
+pub use registry::{about_device, example, file_guide, guide, control_guide, helper_schemas, openai_tool_schemas, page_guide};
 
 pub fn nothing_done(why: &str) -> ToolOutput {
     let why = if why.is_empty() { "No step was given." } else { why };

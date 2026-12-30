@@ -6,16 +6,29 @@ use rune_kit::{LineChart, RollingText};
 use super::super::motion::{MOVE, step};
 use super::super::theme::{Pal, divider, label, strong, style};
 use super::super::{App, cards, icons};
-use super::{GAP, Scene};
+use super::{GAP, Scene, file};
 use crate::genui::GenUiAction;
-use crate::surface::{Kind, Node, grouped, moment, number, same, series};
+use crate::surface::{Kind, Node, grouped, moment, number, pair, same, series};
 use crate::timers::{clock, now, span};
 
 const SHORT_NAME: usize = 6;
 const MOST_COLUMNS: usize = 10;
+const FIGURE: f32 = 32.0;
+const TILE_FIGURE: f32 = 21.0;
+const TILE_PAD: f32 = 14.0;
+const LEAST_FIGURE: f32 = 15.0;
+const LETTER: f32 = 0.6;
 
 pub(super) fn act(element: El, action: GenUiAction) -> El {
     element.on_press(move |app: &mut App, tx: &mut Tx| app.card_action(action.clone(), tx))
+}
+
+pub(super) fn letters(text: &str) -> f32 {
+    text.chars().map(|c| if c as u32 >= 0x1100 { 1.0 } else { LETTER }).sum()
+}
+
+fn fitting(text: &str, size: f32, width: f32) -> f32 {
+    (width / letters(text).max(LETTER)).clamp(LEAST_FIGURE, size)
 }
 
 fn tidy(value: f32) -> String {
@@ -77,7 +90,7 @@ impl Scene<'_> {
     }
 
     pub(super) fn heading(&self, title: &str) -> El {
-        strong(title, 13.5, self.pal.text).w_full().wrap()
+        strong(title, 13.5, self.pal.text).w_full().wrap_anywhere()
     }
 
     pub(super) fn figure(&self, key: &str, text: String, size: f32, color: rune::Color) -> El {
@@ -88,7 +101,7 @@ impl Scene<'_> {
                 .color(color)
                 .build(self.kit)
         } else {
-            strong(text, size, color).w_full().wrap()
+            strong(text, size, color).w_full().wrap_anywhere()
         }
     }
 
@@ -103,39 +116,57 @@ impl Scene<'_> {
         )
     }
 
-    pub(super) fn stat(&self, node: &Node, key: &str) -> El {
-        let pal = self.pal;
+    fn stated(&self, node: &Node) -> String {
         let raw = node.arg(1);
-        let mut value = self.text(raw);
+        let value = self.text(raw);
         if value.trim().is_empty() {
+            return String::new();
+        }
+        let value = if raw.contains('{') { grouped(&value) } else { value };
+        joined(&value, &self.text(&node.unit))
+    }
+
+    pub(super) fn tile_size(&self, nodes: &[Node], tile: f32) -> f32 {
+        nodes
+            .iter()
+            .filter(|node| node.kind == Kind::Stat)
+            .map(|node| fitting(&self.stated(node), TILE_FIGURE, tile - 2.0 * TILE_PAD))
+            .fold(TILE_FIGURE, f32::min)
+    }
+
+    pub(super) fn stat(&self, node: &Node, key: &str, width: f32) -> El {
+        let pal = self.pal;
+        let value = self.stated(node);
+        if value.is_empty() {
             return el().key(key);
         }
-        if raw.contains('{') {
-            value = grouped(&value);
-        }
-        let value = joined(&value, &self.text(&node.unit));
-        let tiled = self.tiled.get();
-        let mut stat = col().key(key).w_full().gap(if tiled { 4.0 } else { 2.0 });
-        if tiled {
-            stat = stat.px(14.0).py(12.0).radius(14.0).fill(pal.raised);
-        }
-        let size = match (tiled, value.chars().count()) {
-            (true, _) => 21.0,
-            (false, 0..=12) => 32.0,
-            (false, 13..=24) => 22.0,
-            _ => 16.0,
+        let tile = self.tiled.get();
+        let mut stat = col().key(key).w_full().gap(if tile.is_some() { 4.0 } else { 2.0 });
+        let (size, width) = match tile {
+            Some(size) => {
+                stat = stat.grow(1.0).px(TILE_PAD).py(12.0).radius(14.0).fill(pal.raised);
+                (size, width - 2.0 * TILE_PAD)
+            }
+            None => (FIGURE, self.inner(key, width)),
+        };
+        let size = fitting(&value, size, width);
+        let color = self.tone(&node.tone);
+        let words = if letters(&value) * size <= width {
+            self.figure(key, value, size, color)
+        } else {
+            strong(value, size, color).w_full().wrap_anywhere()
         };
         stat = stat
-            .child(label(self.text(node.arg(0)), 12.0, pal.muted).w_full().wrap())
-            .child(self.figure(key, value, size, self.tone(&node.tone)));
+            .child(label(self.text(node.arg(0)), 12.0, pal.muted).w_full().wrap_anywhere())
+            .child(words);
         if !node.arg(2).is_empty() {
             let hint = self.text(node.arg(2));
             let color = cards::trend(pal, &hint);
-            stat = stat.child(label(hint, 12.0, color).w_full().wrap());
+            stat = stat.child(label(hint, 12.0, color).w_full().wrap_anywhere());
         }
         let points = node.trend.as_ref().map(|trend| super::sparkline(&self.text(trend))).unwrap_or_default();
         if points.len() >= 2 {
-            stat = stat.child(self.spark(key, &points, if tiled { 28.0 } else { 44.0 }));
+            stat = stat.child(self.spark(key, &points, if tile.is_some() { 28.0 } else { 44.0 }));
         }
         stat
     }
@@ -186,7 +217,7 @@ impl Scene<'_> {
             .w_full()
             .gap(10.0)
             .center_y()
-            .child(label(self.text(node.arg(0)), 13.0, pal.text).grow(1.0).min_w(0.0).wrap())
+            .child(label(self.text(node.arg(0)), 13.0, pal.text).grow(1.0).min_w(0.0).wrap_anywhere())
             .child(stars)
             .child(strong(shown, 13.0, pal.text).shrink())
     }
@@ -203,9 +234,9 @@ impl Scene<'_> {
             .grow(1.0)
             .min_w(0.0)
             .gap(3.0)
-            .child(strong(self.text(node.arg(0)), 13.0, pal.text).w_full().wrap());
+            .child(strong(self.text(node.arg(0)), 13.0, pal.text).w_full().wrap_anywhere());
         if !node.arg(1).is_empty() {
-            words = words.child(label(self.text(node.arg(1)), 13.0, pal.secondary).w_full().wrap());
+            words = words.child(label(self.text(node.arg(1)), 13.0, pal.secondary).w_full().wrap_anywhere());
         }
         row()
             .key(key)
@@ -269,7 +300,7 @@ impl Scene<'_> {
             };
             let color = if mark.is_empty() { pal.muted } else { pal.accent };
             top = top.child(act(
-                place(label(format!("{name}{mark}"), 12.0, color).wrap(), at)
+                place(label(format!("{name}{mark}"), 12.0, color).wrap_anywhere(), at)
                     .key(format!("{key}-head{at}"))
                     .role("button")
                     .label(format!("Sort by {name}"))
@@ -289,7 +320,7 @@ impl Scene<'_> {
                 } else {
                     label(text, 13.0, if at == 0 { pal.secondary } else { pal.text })
                 };
-                line = line.child(place(words.wrap(), at));
+                line = line.child(place(words.wrap_anywhere(), at));
             }
             let name = cells.first().cloned().unwrap_or_default();
             body = body.child(divider(pal)).child(line.key(format!("{key}-row-{name}")).motion(MOVE));
@@ -326,19 +357,17 @@ impl Scene<'_> {
         self.framed(key, table)
     }
 
-    pub(super) fn facts(&self, node: &Node, key: &str) -> El {
+    pub(super) fn facts(&self, node: &Node, key: &str, width: f32) -> El {
         let pal = self.pal;
         let rows: Vec<(String, String)> = node
             .lines
             .iter()
-            .filter_map(|line| {
-                let (name, value) = line.split_once(':').or_else(|| line.split_once('='))?;
-                Some((self.text(name.trim()), self.text(value.trim())))
-            })
+            .filter_map(|line| pair(line).map(|(name, value)| (self.text(name), self.text(value))))
             .collect();
         if rows.is_empty() {
             return el().key(key);
         }
+        let width = self.inner(key, width);
         let mut list = col().key(key).w_full();
         let title = self.text(node.arg(0));
         if !title.is_empty() {
@@ -348,18 +377,9 @@ impl Scene<'_> {
             if at > 0 {
                 list = list.child(divider(pal));
             }
-            let long = value.chars().count() > 34;
-            let words = label(value.clone(), 13.0, pal.text).wrap();
-            let line = if long {
-                col().gap(3.0).child(label(name.clone(), 12.5, pal.muted)).child(words.w_full())
-            } else {
-                row()
-                    .gap(12.0)
-                    .child(label(name.clone(), 13.0, pal.muted).grow(1.0))
-                    .child(words.shrink())
-            };
             list = list.child(act(
-                line.key(format!("{key}-kv{at}"))
+                file::fact(pal, &name, &value, pal.text, width)
+                    .key(format!("{key}-kv{at}"))
                     .role("button")
                     .label(format!("Copy {name}"))
                     .focusable(true)
@@ -441,9 +461,9 @@ impl Scene<'_> {
                 .pt(3.0)
                 .min_h(if at + 1 < steps.len() { 44.0 } else { 24.0 })
                 .pb(if at + 1 < steps.len() { 14.0 } else { 2.0 })
-                .child(strong(title.clone(), 13.5, color).w_full().wrap());
+                .child(strong(title.clone(), 13.5, color).w_full().wrap_anywhere());
             if !detail.is_empty() {
-                words = words.child(label(detail.clone(), 13.0, pal.secondary).w_full().wrap());
+                words = words.child(label(detail.clone(), 13.0, pal.secondary).w_full().wrap_anywhere());
             }
             list = list.child(act(
                 row()
@@ -503,7 +523,7 @@ impl Scene<'_> {
                         crossed(name, 13.5, if on { pal.muted } else { pal.text }, on)
                             .grow(1.0)
                             .min_w(0.0)
-                            .wrap(),
+                            .wrap_anywhere(),
                     )
                     .on_press(move |app: &mut App, tx: &mut Tx| {
                         app.values.insert(state.clone(), u8::from(!on).to_string());
@@ -522,7 +542,7 @@ impl Scene<'_> {
             .key(key)
             .w_full()
             .gap(GAP)
-            .child(strong(self.text(node.arg(0)), 14.0, pal.text).w_full().wrap().pb(2.0));
+            .child(strong(self.text(node.arg(0)), 14.0, pal.text).w_full().wrap_anywhere().pb(2.0));
         for (at, option) in node.args.iter().skip(1).enumerate() {
             let text = self.text(option);
             let correct = same(option, right);
@@ -548,7 +568,7 @@ impl Scene<'_> {
                 .radius(14.0)
                 .fill(fill)
                 .border(1.0, edge)
-                .child(label(text, 13.5, color).grow(1.0).min_w(0.0).wrap());
+                .child(label(text, 13.5, color).grow(1.0).min_w(0.0).wrap_anywhere());
             if let Some(glyph) = glyph {
                 line = line.child(icon(glyph, 16.0).color(edge).shrink().transition(super::super::motion::swap()));
             }
@@ -575,7 +595,7 @@ impl Scene<'_> {
                 label(words, 13.0, if good { pal.success } else { pal.secondary })
                     .key(format!("{key}-why"))
                     .w_full()
-                    .wrap()
+                    .wrap_anywhere()
                     .transition(step()),
             );
         }
@@ -614,7 +634,7 @@ impl Scene<'_> {
                 .grow(1.0)
                 .min_w(0.0)
                 .gap(2.0)
-                .child(label(name.clone(), 12.5, pal.muted).w_full().wrap())
+                .child(label(name.clone(), 12.5, pal.muted).w_full().wrap_anywhere())
                 .child(self.figure(key, clock(left), 32.0, if running { pal.accent } else { pal.text })),
         );
         if timer.is_some() {
@@ -682,7 +702,7 @@ impl Scene<'_> {
 
     pub(super) fn deck(&self, node: &Node, key: &str, width: f32) -> El {
         let wide = (width * 0.78).clamp(180.0, 280.0);
-        let before = self.tiled.replace(false);
+        let before = self.tiled.replace(None);
         let mut line = row().key(format!("{key}-deck")).w_full().gap(10.0).items_stretch().scroll_x();
         for (at, child) in node.children.iter().enumerate() {
             let place = format!("{key}.{at}");
@@ -812,7 +832,7 @@ impl Scene<'_> {
                         row()
                             .w_full()
                             .gap(GAP)
-                            .child(label(name.clone(), 13.0, pal.text).grow(1.0).min_w(0.0).wrap())
+                            .child(label(name.clone(), 13.0, pal.text).grow(1.0).min_w(0.0).wrap_anywhere())
                             .child(strong(joined(&tidy(*value), unit), 13.0, pal.text).shrink()),
                     )
                     .child(self.track(
@@ -932,7 +952,7 @@ impl Scene<'_> {
                 .gap(10.0)
                 .center_y()
                 .child(el().size(9.0, 9.0).radius(4.5).shrink().fill(color))
-                .child(label(name, 13.0, pal.text).grow(1.0).min_w(0.0).wrap());
+                .child(label(name, 13.0, pal.text).grow(1.0).min_w(0.0).wrap_anywhere());
             if !shown.ends_with('%') && (total - 100.0).abs() > 0.5 {
                 line = line.child(label(grouped(&shown), 13.0, pal.muted).shrink());
             }

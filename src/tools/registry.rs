@@ -136,6 +136,18 @@ pub fn page_guide(told: impl Fn(&str) -> bool) -> Option<&'static str> {
     (offered_here("browser") && !told(PAGE_GUIDE)).then_some(PAGE_GUIDE)
 }
 
+const FILE_GUIDE: &str = r#"To show a file in the answer, write one line for it in a ```ui block, with its path exactly as it is here:
+```ui
+card "Title"
+  file "full/path/report.pdf" "What it is" on="Device name"
+```
+Leave out on for a file on this device. Call a file checked or verified only if you have read it."#;
+
+pub fn file_guide(call: &ToolCall, found: &str, told: impl Fn(&str) -> bool) -> Option<&'static str> {
+    let finds = matches!(call, ToolCall::FindFiles { .. } | ToolCall::ListFolder { .. } | ToolCall::AskDevice { .. });
+    (finds && found.contains('/') && !told(FILE_GUIDE)).then_some(FILE_GUIDE)
+}
+
 const SHAPES: &str = r#"
 
 Give short questions a short plain answer. When a layout is clearer, use a Markdown table, a ```mermaid diagram or a ```ui block, which has one element per line and children indented two spaces:
