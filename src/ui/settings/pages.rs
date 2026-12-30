@@ -263,7 +263,7 @@ fn voice(app: &App, pal: &Pal, kit: &Kit, settings: &AppSettings, width: f32) ->
             pal,
             kit,
             "Hey Orryn",
-            "Say “Hey Orryn” or “Hi Orryn” to start. The microphone stays on while Orryn is open",
+            "Say “Hey Orryn” and what you want in one go. The microphone stays on while Orryn is open",
             settings.hey_orryn,
             |s| s.hey_orryn = !s.hey_orryn,
         ),

@@ -61,7 +61,7 @@ for part in "$@"; do
       ;;
     --talk)
       step "Whole spoken talks with the real ears and voice (needs the voice files)"
-      cargo test --lib -- --ignored --test-threads 1 a_talk_goes_on the_name_is_heard
+      cargo test --lib -- --ignored --test-threads 1 a_talk_goes_on the_name_is_heard what_is_said_right_after
       ;;
     --model=*)
       step "A real model picks tools, answers and draws cards (needs an installed model file)"

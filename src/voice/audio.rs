@@ -6,6 +6,11 @@ use rune::Live;
 use sherpa_onnx::LinearResampler;
 
 pub const RATE: i32 = 16_000;
+
+pub const fn span(ms: usize) -> usize {
+    RATE as usize * ms / 1000
+}
+
 const FADE: usize = 480;
 const RECENT: usize = 2;
 const KEPT: Duration = Duration::from_secs(15);
