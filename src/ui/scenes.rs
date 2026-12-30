@@ -52,6 +52,10 @@ pub const SCENES: &[Scene] = &[
     }),
     ("home-setup", sample_model),
     ("home-first", |_| {}),
+    ("home-me", |app| {
+        personal(app);
+        home(app);
+    }),
     ("home-again", |app| {
         home(app);
         shelf(app);
@@ -206,6 +210,18 @@ pub const SCENES: &[Scene] = &[
         personal(app);
         setting(app, Page::Personalize);
         bright(app);
+    }),
+    ("set-person", |app| {
+        personal(app);
+        setting(app, Page::Personalize);
+        let omar = app.state.read().personal.people[0].clone();
+        app.personal.person = Some(super::settings::PersonForm::of(&omar));
+        app.personal.link = Some(super::settings::LinkForm::typed("https://github.com/sarakhan"));
+    }),
+    ("photo-open", |app| {
+        personal(app);
+        setting(app, Page::Personalize);
+        app.viewer = Some(super::viewer::Viewer::of_face(sunset("Sara Khan")));
     }),
     ("set-personalize-none", |app| setting(app, Page::Personalize)),
     ("set-paper-new", |app| {
@@ -501,6 +517,15 @@ pub const SCENES: &[Scene] = &[
         rivals(app);
         setting(app, Page::Assistant);
         app.unfolded = Some("Helper model");
+    }),
+    ("chat-my-photo", |app| {
+        personal(app);
+        conversation(app);
+        let photo = app.state.read().personal.photo(crate::personal::about::ME);
+        if let (Some(message), Some((name, bytes))) = (app.chat.messages.last_mut(), photo) {
+            message.body = "Here is your photo.".into();
+            message.blocks = vec![UiBlock::Gallery { title: "Photo".into(), items: vec![crate::photo::attached(name, bytes)] }];
+        }
     }),
     ("chat-page", |app| {
         conversation(app);
@@ -1149,13 +1174,15 @@ fn done(app: &mut App) {
 fn personal(app: &mut App) {
     use crate::personal::{Copy, Document, Owner, Person, Profile, Sort};
     let photo = crate::photo::portrait(&sunset("me").bytes).unwrap_or_default();
+    let link = |text: &str| crate::personal::links::read(text, None).unwrap_or_default();
     let profile = Profile {
         name: "Sara Khan".into(),
         written: "سارة خان".into(),
         city: "Rome".into(),
         work: "Nurse at a children's hospital".into(),
         answers: "Short, with metric units".into(),
-        photo,
+        photo: photo.clone(),
+        links: vec![link("https://www.linkedin.com/in/sarakhan"), link("https://www.instagram.com/sara.khan"), link("sarakhan.example")],
         changed_at: 1,
     };
     let person = |id: &str, name: &str, relation: &str| Person { id: id.into(), name: name.into(), relation: relation.into(), ..Person::default() };
@@ -1169,7 +1196,7 @@ fn personal(app: &mut App) {
         copies: vec![Copy::new("scan.jpg", sunset("scan").bytes)],
         ..Document::default()
     };
-    let omar = person("omar", "Omar Khan", "Brother");
+    let omar = Person { photo, ..person("omar", "Omar Khan", "Brother") };
     let mut state = app.state.write();
     state.personal.papers = vec![
         paper("id", Sort::ResidentId, 24),

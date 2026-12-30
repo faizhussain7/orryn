@@ -148,6 +148,7 @@ pub(super) fn holds(call: &ToolCall, on_web: bool) -> Option<Kind> {
         | ToolCall::FindPictures { .. }
         | ToolCall::FindTools { .. }
         | ToolCall::NotConnected(_)
+        | ToolCall::SavedPhoto { .. }
         | ToolCall::Code { .. }
         | ToolCall::Skill { .. } => None,
     }

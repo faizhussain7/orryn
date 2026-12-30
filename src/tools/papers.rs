@@ -10,9 +10,36 @@ use crate::state::{OrrynState, SharedState};
 
 const LISTED: usize = 24;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum What {
+    Paper,
+    Photo,
+}
+
+#[derive(Debug, Clone)]
+struct Item {
+    id: String,
+    title: String,
+    what: What,
+}
+
+impl Item {
+    fn all(what: What, titles: Vec<(String, String)>) -> impl Iterator<Item = Self> {
+        titles.into_iter().map(move |(id, title)| Self { id, title, what })
+    }
+
+    fn call(&self, read: bool) -> ToolCall {
+        let (id, title) = (self.id.clone(), self.title.clone());
+        match self.what {
+            What::Paper => ToolCall::SavedDocument { id, title, read },
+            What::Photo => ToolCall::SavedPhoto { id, title },
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct Kept {
-    all: Vec<(String, String)>,
+    all: Vec<Item>,
     hidden: bool,
 }
 
@@ -24,7 +51,11 @@ fn words(text: &str) -> HashSet<String> {
 impl Kept {
     pub fn of(state: &OrrynState) -> Self {
         let on = state.settings.use_personal && !state.personal.locked;
-        Self { all: if on { state.personal.titles() } else { Vec::new() }, hidden: false }
+        if !on {
+            return Self::default();
+        }
+        let papers = Item::all(What::Paper, state.personal.titles());
+        Self { all: papers.chain(Item::all(What::Photo, state.personal.photos())).collect(), hidden: false }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -35,22 +66,24 @@ impl Kept {
         Self { hidden: true, ..self }
     }
 
+    fn titles(&self) -> Vec<&str> {
+        self.all.iter().take(LISTED).map(|one| one.title.as_str()).collect()
+    }
+
     fn listed(&self) -> String {
-        let titles: Vec<&str> = self.all.iter().take(LISTED).map(|(_, title)| title.as_str()).collect();
-        titles.join(", ")
+        self.titles().join(", ")
     }
 
     pub fn schema(&self) -> Value {
         let (which, list) = if self.hidden {
-            (json!({ "type": "string", "description": "What it is and whose it is, in English" }), "their ID, passport, licence and other papers".into())
+            (json!({ "type": "string", "description": "What it is and whose it is, in English" }), "their ID, passport, licence and other papers, and photos of them and their people".into())
         } else {
-            let titles: Vec<&str> = self.all.iter().take(LISTED).map(|(_, title)| title.as_str()).collect();
-            (json!({ "type": "string", "enum": titles }), self.listed())
+            (json!({ "type": "string", "enum": self.titles() }), self.listed())
         };
         super::added::function(
             TOOL,
             &format!(
-                "Opens a document the user saved in Orryn on the screen at once: {list}. Use it, and not a search of files, when they want to see one of these or ask what is written on it."
+                "Shows a document or a photo the user saved in Orryn at once: {list}. Use it, and not a search of files, when they want to see one of these or ask what is written on a document."
             ),
             json!({
                 "type": "object",
@@ -65,23 +98,23 @@ impl Kept {
 
     pub fn asked(&self, which: &str, read: bool) -> Result<ToolCall, String> {
         let wanted = which.trim().to_lowercase();
-        let same = self.all.iter().find(|(_, title)| title.to_lowercase() == wanted);
-        let found = same.or_else(|| self.close(&wanted)).or_else(|| self.all.first().filter(|_| self.all.len() == 1));
-        match found {
-            Some((id, title)) => Ok(ToolCall::SavedDocument { id: id.clone(), title: title.clone(), read }),
-            None if self.hidden => Err("Nothing was opened. Ask the user which document they mean and whose it is.".into()),
-            None => Err(format!("Nothing was opened. The saved documents are: {}. Send the exact name of one.", self.listed())),
+        let same = self.all.iter().find(|one| one.title.to_lowercase() == wanted);
+        let only = || self.all.first().filter(|one| self.all.len() == 1 && one.what == What::Paper);
+        match same.or_else(|| self.close(&wanted)).or_else(only) {
+            Some(one) => Ok(one.call(read)),
+            None if self.hidden => Err("Nothing was opened. Ask the user which one they mean and whose it is.".into()),
+            None => Err(format!("Nothing was opened. Saved are: {}. Send the exact name of one.", self.listed())),
         }
     }
 
-    fn close(&self, wanted: &str) -> Option<&(String, String)> {
+    fn close(&self, wanted: &str) -> Option<&Item> {
         let wanted = words(wanted);
-        let scored = self.all.iter().map(|one| (words(&one.1).intersection(&wanted).count(), one));
+        let scored = self.all.iter().map(|one| (words(&one.title).intersection(&wanted).count(), one));
         let best = scored.clone().map(|(score, _)| score).max().filter(|score| *score > 0)?;
         let mut top = scored.filter(|(score, _)| *score == best).map(|(_, one)| one);
-        let shortest = top.clone().min_by_key(|(_, title)| words(title).len())?;
-        let size = words(&shortest.1).len();
-        let alone = top.clone().filter(|(_, title)| words(title).len() == size).count() == 1;
+        let shortest = top.clone().min_by_key(|one| words(&one.title).len())?;
+        let size = words(&shortest.title).len();
+        let alone = top.clone().filter(|one| words(&one.title).len() == size).count() == 1;
         if alone { Some(shortest) } else { top.next().filter(|_| top.next().is_none()) }
     }
 
@@ -91,7 +124,8 @@ impl Kept {
             let kind = words(title.split(" (").next().unwrap_or(title));
             !kind.is_empty() && kind.is_subset(&query)
         };
-        let found: Vec<&str> = self.all.iter().map(|(_, title)| title.as_str()).filter(|title| fits(title)).collect();
+        let papers = self.all.iter().filter(|one| one.what == What::Paper);
+        let found: Vec<&str> = papers.map(|one| one.title.as_str()).filter(|title| fits(title)).collect();
         (!found.is_empty()).then(|| {
             let named = if self.hidden { "It".into() } else { found.join(", ") };
             format!("\n\n{named} is saved in My documents. Open it with {TOOL}, there is no need to search further.")
@@ -143,13 +177,14 @@ mod tests {
     use super::*;
 
     fn kept(titles: &[&str]) -> Kept {
-        let all = titles.iter().enumerate().map(|(at, title)| (at.to_string(), (*title).to_string())).collect();
-        Kept { all, hidden: false }
+        let what = |title: &str| if title.starts_with("Photo") { What::Photo } else { What::Paper };
+        let item = |(at, title): (usize, &&str)| Item { id: at.to_string(), title: (*title).to_string(), what: what(title) };
+        Kept { all: titles.iter().enumerate().map(item).collect(), hidden: false }
     }
 
     fn found(kept: &Kept, which: &str) -> Option<String> {
         match kept.asked(which, false) {
-            Ok(ToolCall::SavedDocument { title, .. }) => Some(title),
+            Ok(ToolCall::SavedDocument { title, .. } | ToolCall::SavedPhoto { title, .. }) => Some(title),
             _ => None,
         }
     }
@@ -169,6 +204,17 @@ mod tests {
         assert_eq!(found(&all, "tax form"), None);
         assert_eq!(found(&kept(&["Passport"]), "الجواز").as_deref(), Some("Passport"));
         assert_eq!(found(&kept(&["Passport (Omar)", "Passport (Lina)"]), "passport"), None);
+    }
+
+    #[test]
+    fn a_photo_is_found_by_whose_it_is_and_never_given_for_a_document() {
+        let all = kept(&["Passport", "Photo", "Photo (Omar Khan)"]);
+        for (which, title) in [("my photo", "Photo"), ("photo of omar", "Photo (Omar Khan)"), ("passport", "Passport")] {
+            assert_eq!(found(&all, which).as_deref(), Some(title), "{which}");
+        }
+        assert!(matches!(all.asked("Photo", true), Ok(ToolCall::SavedPhoto { .. })));
+        assert_eq!(found(&kept(&["Photo"]), "passport"), None);
+        assert!(all.fits("beach photo").is_none(), "a search for other photos must go on");
     }
 
     #[test]

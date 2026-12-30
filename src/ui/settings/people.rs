@@ -2,17 +2,19 @@ use rune::{El, TextEdit, Tx, col, icon, row};
 use rune_kit::Kit;
 
 use super::super::motion::unfold;
-use super::super::theme::{Kind, Pal, button, entry, field, label, strong};
+use super::super::theme::{Kind, Pal, button, entry, field, icon_button, label, strong};
 use super::super::{App, icons};
+use super::faces::Face;
 use super::rows::{group, line, named, pressable};
 use crate::personal::Person;
-use crate::personal::about::initials;
 
 const TITLE: &str = "Add a person";
+const SIZE: f32 = 44.0;
 
 #[derive(Default)]
 pub struct Form {
-    id: String,
+    pub id: String,
+    pub face: Face,
     name: TextEdit,
     relation: TextEdit,
     written: TextEdit,
@@ -24,6 +26,7 @@ impl Form {
     pub fn of(person: &Person) -> Self {
         Self {
             id: person.id.clone(),
+            face: Face::from(person),
             name: TextEdit::new(person.name.as_str()),
             relation: TextEdit::new(person.relation.as_str()),
             written: TextEdit::new(person.written.as_str()),
@@ -44,6 +47,7 @@ impl App {
             name: now.name.text.clone(),
             relation: now.relation.text.clone(),
             written: now.written.text.clone(),
+            photo: now.face.photo.clone(),
             ..Person::default()
         };
         let kept = self.state.write().keep_person(person);
@@ -86,13 +90,31 @@ fn words(pal: &Pal, kit: &Kit, key: &'static str, title: &'static str, edit: &Te
     named(pal, title, field(pal, edit, input).w_full())
 }
 
-fn fields(pal: &Pal, kit: &Kit, now: &Form) -> El {
+fn portrait(app: &App, pal: &Pal, now: &Form) -> El {
+    let face = Face { name: now.name.text.clone(), ..now.face.clone() };
+    let whose = now.id.clone();
+    let mut buttons = row().grow(1.0).min_w(0.0).gap(8.0).flex_wrap().child(
+        button(pal, "person-photo", if face.blank() { "Add a photo" } else { "Change photo" }, Kind::Secondary)
+            .on_press(move |app: &mut App, tx: &mut Tx| app.pick_face(whose.clone(), tx)),
+    );
+    if !face.blank() {
+        buttons = buttons.child(button(pal, "person-photo-drop", "Remove photo", Kind::Ghost).on_press(|app: &mut App, tx: &mut Tx| {
+            form(app).face.change(Default::default());
+            app.tap(tx);
+        }));
+    }
+    let picture = if face.blank() { face.draw(app, pal, 72.0) } else { face.opens(app, pal, "person-photo-see", 72.0) };
+    row().w_full().gap(14.0).center_y().child(picture).child(buttons)
+}
+
+fn fields(app: &App, pal: &Pal, kit: &Kit, now: &Form) -> El {
     let known = !now.id.is_empty();
     let mut body = col().key("person-form").w_full().padding(16.0).gap(14.0).transition(unfold());
     if !known {
         body = body.child(strong(TITLE, 14.5, pal.text));
     }
     body = body
+        .child(portrait(app, pal, now))
         .child(words(pal, kit, "person-name", "Name", &now.name, "Omar Khan", |form| &mut form.name))
         .child(words(pal, kit, "person-relation", "Who they are to you", &now.relation, "Brother", |form| &mut form.relation))
         .child(words(pal, kit, "person-written", "Name as written on their documents, in any script", &now.written, "عمر خان", |form| &mut form.written));
@@ -120,28 +142,27 @@ fn fields(pal: &Pal, kit: &Kit, now: &Form) -> El {
     )
 }
 
-fn one(pal: &Pal, person: &Person) -> El {
-    let shown = person.clone();
-    let hint = [&person.relation, &person.written].into_iter().filter(|text| !text.is_empty()).cloned().collect::<Vec<_>>().join(", ");
-    let mark = row()
-        .size(36.0, 36.0)
-        .radius(18.0)
-        .center()
-        .shrink()
-        .fill(pal.raised)
-        .child(strong(initials(&person.name), 12.5, pal.secondary));
+fn one(app: &App, pal: &Pal, person: &Person, papers: usize) -> El {
+    let (face, shown, changed) = (Face::from(person), person.clone(), person.clone());
+    let papers = match papers {
+        0 => String::new(),
+        1 => "1 document".into(),
+        many => format!("{many} documents"),
+    };
+    let hint = [&person.relation, &person.written, &papers].into_iter().filter(|text| !text.is_empty()).cloned().collect::<Vec<_>>().join(", ");
     let mut words = col().grow(1.0).min_w(0.0).gap(2.0).child(label(person.name.clone(), 14.0, pal.text).w_full().wrap());
     if !hint.is_empty() {
         words = words.child(label(hint, 12.5, pal.muted).w_full().wrap());
     }
-    row()
+    let mut change = row()
         .key(format!("person-{}", person.id))
         .role("button")
         .label(format!("Change {}", person.name))
         .focusable(true)
-        .w_full()
-        .min_h(56.0)
-        .px(16.0)
+        .grow(1.0)
+        .min_w(0.0)
+        .min_h(64.0)
+        .pl(if face.blank() { 16.0 } else { 8.0 })
         .py(10.0)
         .gap(12.0)
         .center_y()
@@ -150,28 +171,40 @@ fn one(pal: &Pal, person: &Person) -> El {
         .on_press(move |app: &mut App, tx: &mut Tx| {
             app.personal.person = Some(Form::of(&shown));
             app.tap(tx);
-        })
-        .child(mark)
-        .child(words)
-        .child(icon(&icons::EDIT, 15.0).color(pal.muted).shrink())
+        });
+    let mut whole = row().w_full().pr(8.0).gap(4.0).center_y();
+    if face.blank() {
+        change = change.child(face.draw(app, pal, SIZE));
+    } else {
+        whole = whole.pl(16.0).child(face.opens(app, pal, &format!("person-see-{}", person.id), SIZE));
+    }
+    let edit = icon_button(pal, format!("person-change-{}", person.id), &icons::EDIT, "Change this person");
+    whole.child(change.child(words)).child(edit.on_press(move |app: &mut App, tx: &mut Tx| {
+        app.personal.person = Some(Form::of(&changed));
+        app.tap(tx);
+    }))
 }
 
 pub fn section(app: &App, pal: &Pal, kit: &Kit) -> El {
-    let people = app.state.read().personal.people.clone();
+    let (people, owned) = {
+        let state = app.state.read();
+        let owned: Vec<String> = state.personal.papers.iter().filter_map(|paper| paper.owner.as_ref()).map(|owner| owner.id.clone()).collect();
+        (state.personal.people.clone(), owned)
+    };
     let now = app.personal.person.as_ref();
     let mut rows: Vec<El> = Vec::new();
     for person in &people {
         rows.push(match now.filter(|form| form.id == person.id) {
-            Some(form) => fields(pal, kit, form),
-            None => one(pal, person),
+            Some(form) => fields(app, pal, kit, form),
+            None => one(app, pal, person, owned.iter().filter(|id| **id == person.id).count()),
         });
     }
     match now.filter(|form| form.id.is_empty()) {
-        Some(form) => rows.push(fields(pal, kit, form)),
+        Some(form) => rows.push(fields(app, pal, kit, form)),
         None => rows.push(
             pressable(
                 pal,
-                line(pal, TITLE, "Family and others whose papers you keep", icon(&icons::PLUS, 18.0).color(pal.accent)),
+                line(pal, TITLE, "Family and friends, with a photo and their documents", icon(&icons::PLUS, 18.0).color(pal.accent)),
                 TITLE,
             )
             .on_press(|app: &mut App, tx: &mut Tx| {
@@ -180,5 +213,5 @@ pub fn section(app: &App, pal: &Pal, kit: &Kit) -> El {
             }),
         ),
     }
-    group(pal, "Your people", "So Orryn does not take a paper of your brother or your child for yours.", rows)
+    group(pal, "Your people", "So Orryn knows who you mean. Say \"Show a photo of my brother\" and it comes into the chat.", rows)
 }

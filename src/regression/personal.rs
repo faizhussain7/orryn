@@ -47,6 +47,23 @@ fn a_question_about_a_document_gives_only_that_one() {
 }
 
 #[test]
+fn a_photo_comes_into_the_chat_and_no_model_sees_it() {
+    let show = call("saved_document", r#"{"which":"Photo (Omar Khan)"}"#);
+    let (mut run, _) = known(&[&show, "Here it is.", "You are welcome."]);
+    let photo: std::sync::Arc<[u8]> = vec![7; 30].into();
+    let omar = run.state.read().personal.people[0].clone();
+    run.state.write().keep_person(Person { photo: photo.clone(), ..omar }).unwrap();
+    run.ask("Show a photo of my brother");
+    let shown: Vec<_> = crate::photo::shown(&run.chat.messages.last().unwrap().blocks).cloned().collect();
+    assert_eq!(shown.iter().map(|one| (one.title.as_str(), one.bytes.clone())).collect::<Vec<_>>(), [("Omar Khan", photo)]);
+    assert!(run.model.script.seen(1).results[0].contains("You have not seen it"));
+    run.ask("Thanks");
+    for turn in 0..3 {
+        assert_eq!(run.model.script.seen(turn).photos, 0, "turn {turn}");
+    }
+}
+
+#[test]
 fn turning_personalize_off_hides_all_of_it() {
     let (mut run, _) = known(&["Hello."]);
     run.state.write().settings.use_personal = false;

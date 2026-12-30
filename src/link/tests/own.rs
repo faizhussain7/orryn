@@ -84,6 +84,28 @@ fn everything_about_me_becomes_the_same_with_the_scans() {
 }
 
 #[test]
+fn photos_of_people_and_links_go_along() {
+    let two = two(ABOUT, ABOUT);
+    fill(two.desk());
+    let photo: Arc<[u8]> = vec![7; 90].into();
+    let link = crate::personal::links::read("https://github.com/sarak", None).unwrap();
+    {
+        let mut desk = two.desk().write();
+        desk.keep_person(Person { photo: photo.clone(), ..person("o", "Omar Khan") }).unwrap();
+        desk.change_profile(|profile| profile.links.push(link.clone())).unwrap();
+    }
+    two.sync().unwrap();
+    {
+        let mut phone = two.phone().write();
+        assert_eq!(phone.personal.people[0].photo, photo);
+        assert_eq!(phone.personal.profile.links, [link]);
+        phone.keep_person(person("o", "Omar Khan")).unwrap();
+    }
+    two.sync().unwrap();
+    assert!(two.desk().read().personal.people[0].photo.is_empty(), "a photo removed on one goes on both");
+}
+
+#[test]
 fn documents_stay_where_they_are_when_only_about_me_is_shared() {
     let two = two(ABOUT, BOTH);
     fill(two.desk());

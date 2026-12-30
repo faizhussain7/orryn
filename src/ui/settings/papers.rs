@@ -4,6 +4,7 @@ use rune_kit::{Kit, Spinner};
 use super::super::motion::{LOOP, unfold};
 use super::super::theme::{Kind, Pal, button, entry, field, icon_button, label, marked, pill, strong};
 use super::super::{App, icons};
+use super::faces::Face;
 use super::rows::{group, named, tile};
 use crate::personal::intake::{self, Taken};
 use crate::personal::scan::Scan;
@@ -311,7 +312,16 @@ fn fields(app: &App, pal: &Pal, kit: &Kit, now: &Form) -> El {
     )
 }
 
-fn one(pal: &Pal, title: &str, paper: &Document) -> El {
+fn mark(app: &App, pal: &Pal, owner: Option<&Face>) -> El {
+    let tile = tile(pal, &icons::CARD, 40.0, pal.accent);
+    let Some(owner) = owner else {
+        return tile;
+    };
+    let small = row().absolute(23.0, 22.0).padding(2.0).radius(11.0).fill(pal.card).child(owner.draw(app, pal, 18.0));
+    row().size(40.0, 40.0).shrink().child(tile).child(small)
+}
+
+fn one(app: &App, pal: &Pal, title: &str, paper: &Document, owner: Option<&Face>) -> El {
     let today = chrono::Local::now().date_naive();
     let ink = match paper.left(today) {
         Some(left) if left < 0 => pal.danger,
@@ -345,7 +355,7 @@ fn one(pal: &Pal, title: &str, paper: &Document) -> El {
                 .on_press(move |app: &mut App, tx: &mut Tx| {
                     if blank { app.change_paper(&shown, tx) } else { app.open_paper(&shown, tx) }
                 })
-                .child(tile(pal, &icons::CARD, 40.0, pal.accent))
+                .child(mark(app, pal, owner))
                 .child(
                     col()
                         .grow(1.0)
@@ -372,16 +382,18 @@ impl App {
 }
 
 pub fn section(app: &App, pal: &Pal, kit: &Kit) -> El {
-    let (papers, titles) = {
+    let (papers, titles, faces) = {
         let state = app.state.read();
-        (state.personal.papers.clone(), state.personal.titles())
+        let faces: Vec<(String, Face)> = state.personal.people.iter().map(|person| (person.id.clone(), Face::from(person))).collect();
+        (state.personal.papers.clone(), state.personal.titles(), faces)
     };
+    let whose = |paper: &Document| paper.owner.as_ref().and_then(|owner| faces.iter().find(|(id, _)| *id == owner.id)).map(|(_, face)| face);
     let now = app.personal.paper.as_ref();
     let mut rows: Vec<El> = Vec::new();
     for (paper, (_, title)) in papers.iter().zip(&titles) {
         rows.push(match now.filter(|form| form.id == paper.id) {
             Some(form) => fields(app, pal, kit, form),
-            None => one(pal, title, paper),
+            None => one(app, pal, title, paper, whose(paper)),
         });
     }
     rows.push(match now.filter(|form| form.id.is_empty()) {

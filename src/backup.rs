@@ -435,7 +435,7 @@ mod tests {
         {
             let mut from = from.write();
             from.change_profile(|me| me.name = "Sara Khan".into()).unwrap();
-            from.keep_person(Person { id: "o".into(), name: "Omar Khan".into(), ..Person::default() }).unwrap();
+            from.keep_person(Person { id: "o".into(), name: "Omar Khan".into(), photo: vec![5; 9].into(), ..Person::default() }).unwrap();
             let owner = Some(Owner { id: "o".into(), name: "Omar Khan".into() });
             let copies = vec![Copy::new("front.jpg", b"a private scan".to_vec().into())];
             from.keep_paper(Document { sort: Sort::Passport, number: "X1234567".into(), owner, copies, ..Document::default() }).unwrap();
@@ -447,6 +447,7 @@ mod tests {
         {
             let to = to.read();
             assert_eq!(to.personal.titles()[0].1, "Passport (Omar Khan)");
+            assert_eq!(to.personal.people[0].photo[..], [5; 9]);
             let paper = &to.personal.papers[0];
             assert_eq!((paper.number.as_str(), &to.copy_of(&paper.copies[0]).unwrap()[..]), ("X1234567", &b"a private scan"[..]));
         }

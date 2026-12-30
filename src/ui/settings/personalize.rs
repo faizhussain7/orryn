@@ -2,18 +2,20 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
-use rune::{El, FileDialogOptions, TextEdit, Tx, col, el, icon, row};
+use rune::{El, TextEdit, Tx, col, icon, row};
 use rune_kit::Kit;
 
-use super::super::theme::{Kind, Pal, button, display, entry, field, label, strong};
+use super::super::theme::{Kind, Pal, button, display, entry, field, label};
 use super::super::{App, icons};
+use super::faces::{Arrived, Face};
 use super::rows::{group, leads, named, switch};
-use super::{Page, papers, people};
+use super::{Page, links, papers, people};
 use crate::cloud;
 use crate::mcp::Rule;
-use crate::personal::about::initials;
+use crate::personal::about::ME;
 use crate::personal::{Profile, intake::Taken};
 
+const FACE: f32 = 96.0;
 const PAUSE: Duration = Duration::from_millis(900);
 
 #[derive(Default)]
@@ -25,6 +27,8 @@ pub struct Personalize {
     answers: TextEdit,
     seen: i64,
     typed: Option<Instant>,
+    pub faces: Arrived,
+    pub link: Option<links::Form>,
     pub person: Option<people::Form>,
     pub paper: Option<papers::Form>,
     pub reading: bool,
@@ -52,6 +56,7 @@ impl Personalize {
     }
 
     pub fn leave(&mut self) {
+        self.link = None;
         self.person = None;
         self.paper = None;
     }
@@ -85,72 +90,31 @@ impl App {
             self.personal.fill(&profile);
             changed = true;
         }
-        changed | self.papers_arrived(tx)
-    }
-
-    fn pick_face(&mut self, tx: &mut Tx) {
-        let options = FileDialogOptions { title: "Choose a photo of you".into(), ..Default::default() };
-        tx.pick_file(options, |app: &mut App, answer, tx| match answer {
-            Ok(Some(file)) => {
-                let state = app.state.clone();
-                app.background(move || {
-                    let kept = file
-                        .read_bytes()
-                        .map_err(|e| format!("Could not read that photo: {e}"))
-                        .and_then(|bytes| crate::photo::portrait(&bytes))
-                        .and_then(|photo| state.write().change_profile(|profile| profile.photo = photo));
-                    crate::link::share::hurry();
-                    (kept.err().unwrap_or_default(), None)
-                });
-            }
-            Ok(None) => {}
-            Err(error) => app.say(format!("Could not open the file picker: {error}"), tx),
-        });
-    }
-
-    fn drop_face(&mut self, tx: &mut Tx) {
-        let kept = self.state.write().change_profile(|profile| profile.photo = Arc::default());
-        crate::link::share::hurry();
-        match kept {
-            Ok(()) => self.tap(tx),
-            Err(problem) => self.say(problem, tx),
-        }
+        changed | self.faces_arrived(tx) | self.papers_arrived(tx)
     }
 }
 
-pub fn face(app: &App, pal: &Pal, size: f32) -> El {
-    let (photo, name, at) = {
-        let state = app.state.read();
-        let profile = &state.personal.profile;
-        (profile.photo.clone(), profile.name.clone(), profile.changed_at)
-    };
-    let shown = (!photo.is_empty()).then(|| app.picture(&format!("me-{at}-{}", photo.len()), &photo)).flatten();
-    if let Some(image) = shown.filter(|image| image.size().is_some()) {
-        return el().pixels(image.pixels()).size(size, size).clip_rounded(size / 2.0).shrink();
-    }
-    let letters = initials(&name);
-    let inside = if letters.is_empty() {
-        icon(&icons::PERSON, size * 0.46).color(pal.accent)
-    } else {
-        strong(letters, size * 0.34, pal.accent)
-    };
-    row().size(size, size).radius(size / 2.0).center().shrink().fill(pal.accent_soft).child(inside)
-}
-
-pub fn me(app: &App, pal: &Pal, split: bool, on: bool) -> El {
-    let (name, papers, people) = {
-        let state = app.state.read();
-        let personal = &state.personal;
-        (personal.profile.name.clone(), personal.papers.len(), personal.people.len())
-    };
+fn held(app: &App, most: usize) -> String {
+    let state = app.state.read();
+    let personal = &state.personal;
     let some = |count: usize, one: &str, many: &str| match count {
         0 => None,
         1 => Some(format!("1 {one}")),
         _ => Some(format!("{count} {many}")),
     };
-    let kept: Vec<String> = some(papers, "document", "documents").into_iter().chain(some(people, "person", "people")).collect();
-    let hint = if kept.is_empty() { "Name and documents".to_string() } else { kept.join(", ") };
-    let title = if name.is_empty() { "Personalize".to_string() } else { name };
+    let kept = [
+        some(personal.papers.len(), "document", "documents"),
+        some(personal.people.len(), "person", "people"),
+        some(personal.profile.links.len(), "link", "links"),
+    ];
+    kept.into_iter().flatten().take(most).collect::<Vec<_>>().join(", ")
+}
+
+pub fn me(app: &App, pal: &Pal, split: bool, on: bool) -> El {
+    let face = Face::from(&app.state.read().personal.profile);
+    let kept = held(app, 2);
+    let hint = if kept.is_empty() { "Name, photo and documents".to_string() } else { kept };
+    let title = if face.name.is_empty() { "Personalize".to_string() } else { face.name.clone() };
     let line = row()
         .key("setting-me")
         .role("button")
@@ -166,7 +130,7 @@ pub fn me(app: &App, pal: &Pal, split: bool, on: bool) -> El {
             app.open_setting(Page::Personalize, tx);
             app.tap(tx);
         })
-        .child(face(app, pal, if split { 36.0 } else { 52.0 }))
+        .child(face.draw(app, pal, if split { 36.0 } else { 52.0 }))
         .child(
             col()
                 .grow(1.0)
@@ -188,23 +152,30 @@ pub fn me(app: &App, pal: &Pal, split: bool, on: bool) -> El {
 }
 
 fn head(app: &App, pal: &Pal) -> El {
-    let (name, photo) = {
-        let state = app.state.read();
-        (state.personal.profile.name.clone(), !state.personal.profile.photo.is_empty())
-    };
-    let title = if name.is_empty() { "What should Orryn call you?".to_string() } else { name };
+    let face = Face::from(&app.state.read().personal.profile);
+    let title = if face.name.is_empty() { "What should Orryn call you?".to_string() } else { face.name.clone() };
+    let kept = held(app, 3);
     let mut buttons = row().w_full().gap(8.0).flex_wrap().child(
-        button(pal, "me-photo", if photo { "Change photo" } else { "Add a photo" }, Kind::Secondary)
-            .on_press(|app: &mut App, tx: &mut Tx| app.pick_face(tx)),
+        button(pal, "me-photo", if face.blank() { "Add a photo" } else { "Change photo" }, Kind::Secondary)
+            .on_press(|app: &mut App, tx: &mut Tx| app.pick_face(ME.into(), tx)),
     );
-    if photo {
+    if !face.blank() {
         buttons = buttons.child(
-            button(pal, "me-photo-drop", "Remove", Kind::Ghost).on_press(|app: &mut App, tx: &mut Tx| app.drop_face(tx)),
+            button(pal, "me-photo-drop", "Remove", Kind::Ghost)
+                .on_press(|app: &mut App, tx: &mut Tx| app.change_face(Arc::default(), tx)),
         );
     }
-    row().w_full().gap(16.0).center_y().child(face(app, pal, 72.0)).child(
-        col().grow(1.0).min_w(0.0).gap(10.0).child(display(title, 24.0, pal.text).w_full().wrap()).child(buttons),
-    )
+    let picture = if face.blank() { face.draw(app, pal, FACE) } else { face.opens(app, pal, "me-photo-see", FACE) };
+    let mut words = col().w_full().gap(2.0).child(display(title, 24.0, pal.text).w_full().wrap());
+    if !kept.is_empty() {
+        words = words.child(label(kept, 12.5, pal.muted).w_full().wrap());
+    }
+    row()
+        .w_full()
+        .gap(16.0)
+        .center_y()
+        .child(picture)
+        .child(col().grow(1.0).min_w(0.0).gap(12.0).child(words).child(buttons))
 }
 
 type Edit = fn(&mut Personalize) -> &mut TextEdit;
@@ -242,13 +213,13 @@ fn use_of(app: &App, pal: &Pal, kit: &Kit) -> El {
         pal,
         kit,
         "Use this in chats",
-        "Orryn knows your name, your people and which documents you saved. It reads a number or date only when you ask for it",
+        "Orryn knows your name, links, people and which documents you saved. It reads a number or date only when you ask for it, and no model sees the photos",
         on,
         |settings| settings.use_personal = !settings.use_personal,
     )];
     if state.accounts().any(cloud::Account::open) {
         let rule = match state.settings.cloud.get(cloud::Kind::Memories) {
-            Rule::Allow => "They get your name and your people, as you allowed for memories",
+            Rule::Allow => "They get your name, links and people, as you allowed for memories",
             Rule::Ask => "They get nothing from this page until you say yes in that chat",
             Rule::Off => "They get nothing from this page",
         };
@@ -268,6 +239,7 @@ pub fn page(app: &App, pal: &Pal, kit: &Kit) -> Vec<El> {
     vec![
         head(app, pal),
         about(pal, kit, &app.personal),
+        links::section(app, pal, kit),
         people::section(app, pal, kit),
         papers::section(app, pal, kit),
         use_of(app, pal, kit),

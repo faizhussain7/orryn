@@ -3,7 +3,9 @@ mod activity;
 mod backup;
 mod cloud;
 mod devices;
+mod faces;
 mod fetch;
+mod links;
 mod mcp;
 mod own;
 mod pages;
@@ -28,8 +30,11 @@ use crate::voice::Setup;
 pub use backup::Safe;
 pub use cloud::{Clouds, traits};
 pub use devices::Devices;
+pub use faces::Face;
+pub use links::Form as LinkForm;
 pub use mcp::Services;
 pub use own::{Own, Sort};
+pub use people::Form as PersonForm;
 use personalize::me;
 pub use personalize::Personalize;
 pub use routines::Draft;
@@ -193,8 +198,9 @@ fn counted(some: usize) -> String {
 }
 
 const FIND: &[(&str, Page, &str)] = &[
-    ("Your name and photo", Page::Personalize, "me profile picture personalize personalise account city work about"),
+    ("Your name and photo", Page::Personalize, "me profile picture portrait personalize personalise account city work about"),
     ("How you like answers", Page::Personalize, "style tone short long personalize"),
+    ("Your links", Page::Personalize, "social socials linkedin instagram facebook youtube tiktok snapchat github telegram twitter x website email profile"),
     ("Your people", Page::Personalize, "family wife husband son daughter mother father friend relation"),
     ("My documents", Page::Personalize, "passport id card resident licence license visa insurance scan expiry expires number file"),
     ("Memory", Page::Assistant, "vault facts remember"),

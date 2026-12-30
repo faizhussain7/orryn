@@ -12,7 +12,7 @@ use crate::llm::Photo;
 pub const MOST: usize = 4;
 const LONGEST: u32 = 1280;
 const LARGE: u32 = 2400;
-const FACE: u32 = 384;
+const FACE: u32 = 720;
 const QUALITY: u8 = 88;
 const APPLE: &[&[u8]] = &[b"heic", b"heix", b"hevc", b"heim", b"heis", b"mif1", b"msf1", b"avif"];
 
@@ -44,7 +44,8 @@ pub fn portrait(bytes: &[u8]) -> Result<Arc<[u8]>, String> {
     let picture = opened(bytes)?;
     let side = picture.width().min(picture.height());
     let (left, top) = ((picture.width() - side) / 2, (picture.height() - side) / 4);
-    pressed(picture.crop_imm(left, top, side, side).resize_exact(FACE, FACE, FilterType::Triangle))
+    let kept = side.min(FACE);
+    pressed(picture.crop_imm(left, top, side, side).resize_exact(kept, kept, FilterType::Triangle))
 }
 
 fn opened(bytes: &[u8]) -> Result<DynamicImage, String> {
