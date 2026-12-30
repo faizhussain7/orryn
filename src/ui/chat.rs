@@ -178,7 +178,7 @@ fn rewrite(app: &App, pal: &Pal, kit: &Kit, key: &str, width: f32, latest: bool)
                     .gap(8.0)
                     .pl(8.0)
                     .center_y()
-                    .child(label(note, 12.0, pal.muted).grow(1.0).min_w(0.0).wrap())
+                    .child(label(note, 12.0, pal.muted).grow(1.0).min_w(0.0).wrap_anywhere())
                     .child(
                         button(pal, "rewrite-cancel", "Cancel", Kind::Ghost)
                             .on_press(|app: &mut App| app.editing = None),
@@ -250,7 +250,7 @@ fn bubble(app: &App, pal: &Pal, kit: &Kit, message: &Message, width: f32, last: 
                     })
                     .child(
                         label(message.body.clone(), 14.0, pal.text)
-                            .wrap()
+                            .wrap_anywhere()
                             .selectable(true),
                     ),
             );
@@ -376,7 +376,7 @@ fn bubble(app: &App, pal: &Pal, kit: &Kit, message: &Message, width: f32, last: 
                 13.0,
                 pal.muted,
             )
-            .wrap(),
+            .wrap_anywhere(),
         );
     }
     if !answer.is_empty() {
@@ -538,7 +538,7 @@ fn lesson_offer(pal: &Pal, lesson: &Lesson, key: &str) -> El {
         .center_y()
         .flex_wrap()
         .transition(arrive())
-        .child(label(words, 13.0, pal.secondary).grow(1.0).min_w(180.0).wrap())
+        .child(label(words, 13.0, pal.secondary).grow(1.0).min_w(180.0).wrap_anywhere())
         .child(
             row()
                 .gap(4.0)
@@ -604,7 +604,7 @@ pub(super) fn approval(pal: &Pal, ask: &Approval, key: &str) -> El {
         .transition(arrive())
         .shrink()
         .gap(10.0)
-        .child(label(ask.title, 14.0, pal.text).w_full().wrap())
+        .child(label(ask.title, 14.0, pal.text).w_full().wrap_anywhere())
         .child(
             col()
                 .w_full()
@@ -614,12 +614,12 @@ pub(super) fn approval(pal: &Pal, ask: &Approval, key: &str) -> El {
                 .child(
                     label(ask.text.clone(), 12.5, pal.text)
                         .w_full()
-                        .wrap()
+                        .wrap_anywhere()
                         .selectable(true),
                 ),
         );
     if let Some(note) = &ask.note {
-        card = card.child(label(note.clone(), 12.0, pal.muted).w_full().wrap());
+        card = card.child(label(note.clone(), 12.0, pal.muted).w_full().wrap_anywhere());
     }
     card.child(buttons)
 }
@@ -634,6 +634,7 @@ fn app_touch() -> bool {
 
 pub(super) fn markdown(kit: &Kit, source: String, key: &str) -> El {
     let rendered = Markdown::new(source)
+        .wrap_anywhere(true)
         .on_link_tx(|app: &mut App, url, tx| {
             app.card_action(GenUiAction::OpenUrl(url.to_string()), tx)
         })
@@ -756,7 +757,7 @@ fn thought(pal: &Pal, message: &Message, text: &str, thinking: bool, key: &str) 
     if message.thought_open && !text.is_empty() {
         block = block.child(
             label(text.to_string(), 12.5, pal.secondary)
-                .wrap()
+                .wrap_anywhere()
                 .selectable(true)
                 .key(format!("{key}-thought-text"))
                 .transition(unfold()),
@@ -798,7 +799,7 @@ fn entry(pal: &Pal, kit: &Kit, message: &Message, at: usize, step: &AgentStep, k
         let shown = if step.kind == StepKind::Thought {
             label(output.clone(), 12.5, pal.secondary)
                 .w_full()
-                .wrap()
+                .wrap_anywhere()
                 .selectable(true)
         } else {
             let mut whole = output.clone();
@@ -834,7 +835,7 @@ fn added(pal: &Pal, step: &AgentStep, key: String) -> El {
         .py(9.0)
         .radius(18.0)
         .fill(pal.accent_soft)
-        .child(label(step.label.clone(), 13.5, pal.text).wrap().selectable(true));
+        .child(label(step.label.clone(), 13.5, pal.text).wrap_anywhere().selectable(true));
     col()
         .key(key)
         .label(format!("You said: {}", step.label))

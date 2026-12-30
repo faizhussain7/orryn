@@ -129,6 +129,10 @@ pub fn stand_by(names: &[&str]) {
     let _ = names;
 }
 
+pub fn working() -> Vec<String> {
+    LIVE.lock().iter().filter(|live| !live.turn.cancelled()).map(|live| live.session.clone()).collect()
+}
+
 pub fn find(session: &str) -> Option<(u64, Turn)> {
     LIVE.lock()
         .iter()

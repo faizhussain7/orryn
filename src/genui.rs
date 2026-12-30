@@ -41,6 +41,13 @@ pub enum GenUiAction {
         before: Option<String>,
     },
     OpenUrl(String),
+    OpenFile {
+        path: String,
+        on: String,
+    },
+    KeepFile {
+        path: String,
+    },
     ViewPictures(Vec<Picture>, usize),
     SetValue(String, String),
     DialPhone(String),

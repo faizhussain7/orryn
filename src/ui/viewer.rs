@@ -19,6 +19,7 @@ pub struct Viewer {
     swipe: [f32; 2],
     across: Option<bool>,
     chrome: bool,
+    paper: Option<String>,
 }
 
 #[derive(Clone, Copy)]
@@ -48,7 +49,12 @@ impl Viewer {
             swipe: [0.0; 2],
             across: None,
             chrome: true,
+            paper: None,
         }
+    }
+
+    pub fn of_paper(items: Vec<Picture>, id: String) -> Self {
+        Self { paper: Some(id), ..Self::new(items, 0) }
     }
 
     fn zoom_to(&mut self, zoom: f32, about: [f32; 2], frame: Frame) {
@@ -319,7 +325,7 @@ pub fn view(
     }
 
     let page = url.clone();
-    let header = row()
+    let mut header = row()
         .absolute(left + 8.0, top)
         .size(width - 16.0, BAR)
         .center_y()
@@ -332,18 +338,28 @@ pub fn view(
             format!("{} of {count}", at + 1),
             13.0,
             pal.secondary,
-        )))
-        .child(
-            icon_button(pal, "view-page", &icons::WEB, "Open the source page").on_press(
-                move |app: &mut App, tx: &mut Tx| {
-                    app.card_action(GenUiAction::OpenUrl(page.clone()), tx)
-                },
-            ),
-        )
-        .child(
-            icon_button(pal, "view-share", &icons::SHARE, "Share link")
-                .on_press(move |app: &mut App, tx: &mut Tx| share(app, url.clone(), tx)),
+        )));
+    if let Some(id) = viewer.paper.clone() {
+        let shown = picture.id.clone();
+        header = header.child(
+            icon_button(pal, "view-save", &icons::SAVE, "Save a copy")
+                .on_press(move |app: &mut App, tx: &mut Tx| app.save_copy(&id, &shown, tx)),
         );
+    }
+    if !url.is_empty() {
+        header = header
+            .child(
+                icon_button(pal, "view-page", &icons::WEB, "Open the source page").on_press(
+                    move |app: &mut App, tx: &mut Tx| {
+                        app.card_action(GenUiAction::OpenUrl(page.clone()), tx)
+                    },
+                ),
+            )
+            .child(
+                icon_button(pal, "view-share", &icons::SHARE, "Share link")
+                    .on_press(move |app: &mut App, tx: &mut Tx| share(app, url.clone(), tx)),
+            );
+    }
     screen = screen.child(header);
 
     let mut footer = col()
@@ -357,7 +373,7 @@ pub fn view(
                 .gap(2.0)
                 .child(strong(title.clone(), 13.5, pal.text).w_full().truncate())
                 .child(
-                    label(site(&picture.page_url), 12.0, pal.muted)
+                    label(if viewer.paper.is_some() { "Kept encrypted in My documents".into() } else { site(&picture.page_url) }, 12.0, pal.muted)
                         .w_full()
                         .truncate(),
                 ),
@@ -410,12 +426,14 @@ pub fn view(
         );
     }
     let question = format!("Tell me more about this: {title}");
-    actions = actions.child(pill(pal, "view-ask", "Ask about this", false).on_press(
-        move |app: &mut App, tx: &mut Tx| {
-            app.viewer = None;
-            app.card_action(GenUiAction::SendPrompt(question.clone()), tx);
-        },
-    ));
+    if viewer.paper.is_none() {
+        actions = actions.child(pill(pal, "view-ask", "Ask about this", false).on_press(
+            move |app: &mut App, tx: &mut Tx| {
+                app.viewer = None;
+                app.card_action(GenUiAction::SendPrompt(question.clone()), tx);
+            },
+        ));
+    }
     if zoomed {
         actions = actions.child(
             pill(pal, "view-fit", "Fit", false).on_press(|app: &mut App| {

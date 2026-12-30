@@ -63,6 +63,8 @@ impl App {
                 app.work(move || {
                     let sealed = backup::seal(&backup::gather(&state), &password)?;
                     file.write_bytes(&sealed).map_err(|e| format!("Could not save the backup: {e}"))?;
+                    let now = chrono::Utc::now().timestamp_millis();
+                    state.write().change_nudges(|nudges| nudges.backed_up_at = now);
                     Ok("Backup saved. Keep the password safe".into())
                 });
             }
@@ -126,6 +128,10 @@ pub fn page(app: &App, pal: &Pal, kit: &Kit) -> Vec<El> {
         _ => "Nobody can open the backup without this password, not even us".into(),
     };
     let ready = fault.is_none() && !busy;
+    let last = chrono::DateTime::from_timestamp_millis(app.state.read().nudges.backed_up_at)
+        .filter(|at| at.timestamp() > 0)
+        .map(|at| format!("Last saved on {}", at.with_timezone(&chrono::Local).format("%-d %B %Y")))
+        .unwrap_or_default();
     let save = col()
         .w_full()
         .padding(16.0)
@@ -174,7 +180,7 @@ pub fn page(app: &App, pal: &Pal, kit: &Kit) -> Vec<El> {
             .child(icon(&icons::LOCK, 20.0).color(pal.accent).shrink())
             .child(
                 label(
-                    "One locked file with your chats, memories, saved pages, routines, services, skills and settings. Models and sign-ins are not in it.",
+                    "One locked file with your chats, memories, personal details, documents, saved pages, routines, services, skills and settings. Models and sign-ins are not in it.",
                     13.5,
                     pal.secondary,
                 )
@@ -182,7 +188,7 @@ pub fn page(app: &App, pal: &Pal, kit: &Kit) -> Vec<El> {
                 .min_w(0.0)
                 .wrap(),
             ),
-        group(pal, "Save", "", [save]),
+        group(pal, "Save", &last, [save]),
         group(pal, "Bring back", "", back),
     ]
 }

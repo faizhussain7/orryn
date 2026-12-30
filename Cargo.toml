@@ -1,6 +1,6 @@
 [package]
 name = "orryn"
-version = "7.3.5"
+version = "7.4.0"
 edition = "2024"
 rust-version = "1.99"
 authors = ["MFH Apps", "MFH APP Studio"]
@@ -86,10 +86,12 @@ objc2-app-kit = { version = "0.3", features = ["NSImage", "NSImageRep", "NSBitma
 objc2-av-foundation = { version = "0.3", default-features = false, features = ["std", "AVCaptureDevice", "AVMediaFormat", "block2"] }
 objc2-web-kit = { version = "0.3", features = ["WKWebView", "WKSnapshotConfiguration", "block2"] }
 objc2-core-foundation = "0.3"
+objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "objc2", "CGAffineTransform", "CGBitmapContext", "CGColorSpace", "CGContext", "CGDataProvider", "CGImage", "CGPDFDocument", "CGPDFPage"] }
 objc2-contacts = "0.3"
 objc2-core-location = "0.3"
 objc2-event-kit = "0.3"
 objc2-photos = "0.3"
+objc2-vision = { version = "0.3", default-features = false, features = ["std", "VNObservation", "VNRecognizeTextRequest", "VNRequest", "VNRequestHandler", "VNTypes", "objc2-core-foundation"] }
 sha2 = { version = "0.10", features = ["asm"] }
 keyring = { version = "3", features = ["apple-native"] }
 security-framework = "3"
@@ -99,7 +101,7 @@ coreaudio-rs = "0.14.2"
 [target.'cfg(target_os = "windows")'.dependencies]
 llama-cpp-2 = { version = "0.1.161", optional = true, default-features = false, features = ["mtmd", "vulkan"] }
 sherpa-onnx = { version = "2.0.4", default-features = false, features = ["shared"] }
-windows = { version = "0.62", features = ["Data_Xml_Dom", "Devices_Bluetooth", "Devices_Enumeration", "Devices_Geolocation", "Devices_Radios", "Foundation", "Foundation_Collections", "Media_Control", "Media_Core", "Media_SpeechSynthesis", "Storage_Streams", "Security_Authorization_AppCapabilityAccess", "System_UserProfile", "UI_Notifications", "Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Media_Audio", "Win32_Media_Audio_Endpoints", "Win32_Security", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Ole", "Win32_System_Registry", "Win32_System_Shutdown", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_System_Variant", "Win32_UI_Accessibility", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
+windows = { version = "0.62", features = ["Data_Pdf", "Data_Xml_Dom", "Devices_Bluetooth", "Devices_Enumeration", "Devices_Geolocation", "Devices_Radios", "Foundation", "Foundation_Collections", "Globalization", "Graphics_Imaging", "Media_Control", "Media_Core", "Media_Ocr", "Media_SpeechSynthesis", "Storage_Streams", "Security_Authorization_AppCapabilityAccess", "System_UserProfile", "UI_Notifications", "Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Media_Audio", "Win32_Media_Audio_Endpoints", "Win32_Security", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Ole", "Win32_System_Registry", "Win32_System_Shutdown", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_System_Variant", "Win32_UI_Accessibility", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Console", "Win32_System_LibraryLoader", "Win32_System_Performance", "Win32_System_Power"] }
 keyring = { version = "3", features = ["windows-native"] }
 

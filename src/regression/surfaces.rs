@@ -284,3 +284,51 @@ fn a_sum_that_cannot_be_worked_out_is_sent_back() {
         assert_eq!(problems(&card(bad)).len(), 1, "{bad}");
     }
 }
+
+#[test]
+fn a_fact_is_read_the_same_with_or_without_quotes() {
+    use crate::surface::pair;
+    for (line, want) in [
+        ("Where: Paris", ("Where", "Paris")),
+        ("\"Where\": Paris", ("Where", "Paris")),
+        ("\"Where\": \"Paris\"", ("Where", "Paris")),
+        ("\"Where\" \"Paris\"", ("Where", "Paris")),
+        ("- Where: \"Paris\"", ("Where", "Paris")),
+        ("\"Time: local\" = 10:30", ("Time: local", "10:30")),
+        ("Folder: C:\\Users\\sara", ("Folder", "C:\\Users\\sara")),
+        ("Said: \"yes\" and \"no\"", ("Said", "\"yes\" and \"no\"")),
+    ] {
+        assert_eq!(pair(line), Some(want), "{line}");
+    }
+    assert_eq!(pair("nothing here"), None);
+}
+
+#[test]
+fn a_file_keeps_its_whole_path_however_it_is_written() {
+    let path = "/storage/emulated/0/WhatsApp Documents/Resident ID.pdf";
+    for line in [
+        format!("file \"{path}\" \"Resident ID\" on=\"Pixel 9 Pro\""),
+        format!("file '{path}' 'Resident ID' on=\"Pixel 9 Pro\""),
+        format!("file {path} \"Resident ID\" on=\"Pixel 9 Pro\""),
+        format!("- file \"{path}\" \"Resident ID\" device=\"Pixel 9 Pro\""),
+    ] {
+        let nodes = parse(&line);
+        assert_eq!(format!("{:?}", nodes[0].kind), "File", "{line}");
+        assert_eq!(nodes[0].args, [path, "Resident ID"], "{line}");
+        assert_eq!(nodes[0].on, "Pixel 9 Pro", "{line}");
+    }
+    assert_eq!(args("```ui\ncard \"A\"\n  file saved on the desktop\n```", "Text"), [["file saved on the desktop"]]);
+    assert!(!problems("```ui\ncard \"A\"\n  file \"\" \"Resident ID\"\n```").is_empty());
+}
+
+#[test]
+fn how_to_show_a_file_is_told_once_and_only_when_files_were_found() {
+    use crate::tools::{ToolCall, file_guide};
+    let find = ToolCall::FindFiles { query: "lease".into() };
+    let guide = file_guide(&find, "- Documents/lease.pdf (2 MB)", |_| false).unwrap();
+    assert!(file_guide(&find, "- Documents/lease.pdf (2 MB)", |told| told == guide).is_none());
+    assert!(file_guide(&find, "Nothing was found.", |_| false).is_none());
+    assert!(file_guide(&ToolCall::OpenFile { path: "a/b.pdf".into() }, "Opened a/b.pdf", |_| false).is_none());
+    assert_eq!(args(guide, "File"), [["full/path/report.pdf", "What it is"]]);
+    assert!(problems(guide).is_empty());
+}

@@ -10,8 +10,8 @@ android {
         applicationId = "com.mfhapps.orryn"
         minSdk = 31
         targetSdk = 36
-        versionCode = 47
-        versionName = "7.3.5"
+        versionCode = 48
+        versionName = "7.4.0"
 
         ndk {
             abiFilters += listOf("arm64-v8a")
@@ -49,6 +49,23 @@ android {
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
+    }
+}
+
+dependencies {
+    implementation("com.google.mlkit:text-recognition:16.0.1")
+}
+
+tasks.matching { it.name == "minifyReleaseWithR8" }.configureEach {
+    doLast {
+        val kept = layout.buildDirectory.file("outputs/mapping/release/seeds.txt").get().asFile.readLines().toSet()
+        listOf(
+            "com.google.mlkit.common.internal.CommonComponentRegistrar",
+            "com.google.mlkit.vision.common.internal.VisionCommonRegistrar",
+            "com.google.mlkit.vision.text.internal.TextRegistrar"
+        ).forEach {
+            check("$it: ${it.substringAfterLast('.')}()" in kept) { "$it cannot be started in this build, so scans could not be read" }
+        }
     }
 }
 

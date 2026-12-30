@@ -195,6 +195,9 @@ icon!(FOLDER_ADD, "o-folder-add", r#"<path d="M3.500 18V6.500a1 1 0 0 1 1-1H9l2 
 icon!(HEAT, "o-heat", r#"<path d="M10 13.500V6a2 2 0 0 1 4 0v7.500a4 4 0 1 1-4 0zM12 10v6.500"/>"#);
 icon!(COMPARE, "o-compare", r#"<rect x="3.500" y="5" width="7" height="14" rx="1.500"/><rect x="13.500" y="5" width="7" height="14" rx="1.500"/>"#);
 icon!(LOCK, "o-lock", r#"<rect x="5.500" y="10.500" width="13" height="9.500" rx="2"/><path d="M8.500 10.500V8a3.500 3.500 0 0 1 7 0v2.500M12 14.500v1.500"/>"#);
+icon!(SAVE, "o-save", r#"<path d="M12 4v10.500M7.750 10.500L12 14.750l4.250-4.250M5 19.500h14"/>"#);
+icon!(PERSON, "o-person", r#"<circle cx="12" cy="8.250" r="3.750"/><path d="M4.500 19.500c.8-3.700 3.700-5.750 7.500-5.750s6.700 2.050 7.500 5.750"/>"#);
+icon!(CARD, "o-card", r#"<rect x="3" y="5.500" width="18" height="13" rx="2.500"/><circle cx="8.500" cy="10.750" r="1.750"/><path d="M5.750 15.500c.4-1.300 1.400-2 2.750-2s2.350.7 2.750 2M14.500 10h3.500M14.500 14h3.500"/>"#);
 icon!(PHOTO, "o-photo", r#"<rect x="3.500" y="5" width="17" height="14" rx="2"/><circle cx="8.500" cy="10" r="1.500"/><path d="M4 17l5-4.500 3.500 3 3-2.500 5 4"/>"#);
 
 pub static CHATGPT: Icon = Icon {

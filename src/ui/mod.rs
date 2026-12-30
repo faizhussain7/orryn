@@ -6,6 +6,8 @@ mod chats;
 mod compare;
 mod composer;
 mod desktop;
+#[cfg(test)]
+mod fits;
 mod home;
 mod icons;
 mod marks;
@@ -14,9 +16,11 @@ mod memory;
 mod models;
 mod motion;
 mod notes;
+mod nudges;
 mod offers;
 mod pages;
 mod palette;
+mod papers;
 mod photos;
 mod projects;
 mod recall;
@@ -148,6 +152,7 @@ pub enum Sheet {
     Model(Box<ModelInfo>),
     DeleteModel(Box<ModelInfo>),
     Rival(usize),
+    Nudge(crate::nudges::Nudge),
 }
 
 #[derive(Clone, Copy, Default)]
@@ -227,6 +232,9 @@ pub struct App {
     pub shelf: settings::Shelf,
     pub clouds: settings::Clouds,
     pub devices: settings::Devices,
+    pub personal: settings::Personalize,
+    pub desk: papers::Desk,
+    reminder: nudges::Reminder,
     #[cfg(target_os = "android")]
     pub standing: crate::platform::assist::Standing,
     #[cfg(target_os = "android")]
@@ -255,8 +263,12 @@ pub struct App {
 impl App {
     fn new(state: SharedState, frozen: bool) -> Self {
         let chat = Chat::restore(&state);
+        let personal = settings::Personalize::of(&state.read().personal.profile);
         let mut app = Self {
             state,
+            personal,
+            desk: Default::default(),
+            reminder: Default::default(),
             chat,
             library: Library::default(),
             hub: Default::default(),
@@ -900,6 +912,28 @@ impl App {
                     self.say("Copied link", tx);
                 }
             },
+            GenUiAction::KeepFile { path } => self.keep_file(&path, tx),
+            GenUiAction::OpenFile { path, .. } if crate::personal::papers::kept(&path) => {
+                let title = path.trim_start_matches(crate::personal::papers::KEPT);
+                let id = self.state.read().personal.kept(title).map(|paper| paper.id.clone());
+                match id {
+                    Some(id) => self.open_paper(&id, tx),
+                    None => self.say(format!("{title} is not saved on this device"), tx),
+                }
+            }
+            GenUiAction::OpenFile { path, on } => {
+                let near = on.is_empty() || std::path::Path::new(&path).exists();
+                if crate::place::elsewhere(&path) || !near {
+                    let on = if on.is_empty() { "the device it is on".into() } else { on };
+                    self.send(format!("Open this file on {on}: {path}"), tx);
+                } else {
+                    self.background(move || {
+                        let (Ok(message) | Err(message)) =
+                            crate::files::open(&path).map(|name| format!("Opened {name}"));
+                        (message, None)
+                    });
+                }
+            }
             GenUiAction::DialPhone(number) => report(self, tools::dial_phone(&number), tx),
             GenUiAction::SendSms(number, body) => {
                 report(self, tools::compose_sms(&number, &body), tx)
@@ -1129,6 +1163,8 @@ impl App {
         changed |= self.keep_notes(false);
         changed |= self.watch_clouds(tx);
         changed |= self.watch_devices(tx);
+        changed |= self.watch_personal(tx) | self.watch_desk(tx);
+        changed |= self.watch_nudges(tx);
         if !self.frozen
             && let Some(left) = crate::link::share::tend(&self.state)
         {
@@ -2046,6 +2082,7 @@ fn sheets(
             "Delete model?".into(),
             models::confirm_delete(pal, info),
         ),
+        Sheet::Nudge(nudge) => ("nudge", nudges::title(*nudge).into(), nudges::view(pal, *nudge)),
         Sheet::Rival(at) => ("rival", "Choose a model".into(), compare::rivals(app, pal, *at)),
     };
     let (window_w, window_h) = cx.window_size();
@@ -2107,6 +2144,10 @@ fn downloaded(app: &App) -> Vec<ModelInfo> {
 
 pub fn spec() -> AppSpec<App> {
     let headless = !MOBILE && rune::is_headless();
+    spec_from(if headless { sample_app } else { load_app })
+}
+
+fn spec_from(start: fn() -> App) -> AppSpec<App> {
     AppSpec {
         min_size: Some((360.0, 560.0)),
         fonts: FONTS,
@@ -2120,11 +2161,6 @@ pub fn spec() -> AppSpec<App> {
         poll: Some(|app, _, tx| app.poll(tx)),
         on_key: Some(|app, event, tx| app.key(event, tx)),
         scenes: SCENES,
-        ..AppSpec::new(
-            "Orryn",
-            (1080.0, 740.0),
-            if headless { sample_app } else { load_app },
-            view,
-        )
+        ..AppSpec::new("Orryn", (1080.0, 740.0), start, view)
     }
 }

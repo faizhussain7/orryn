@@ -72,6 +72,7 @@ fn explain(lines: &[String], size: u64) -> String {
     let advice = if has(&["unknown model architecture", "unknown pre-tokenizer"]) {
         "Orryn can't run this type of model yet. Choose a different model.".to_string()
     } else if has(&["allocate", "mmap failed", "bad_alloc"]) {
+        crate::nudges::cue(crate::nudges::Nudge::Cloud);
         format!(
             "There isn't enough free memory for this {} model. Close other apps or choose a smaller model.",
             crate::device::human_bytes(size)

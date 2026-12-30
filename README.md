@@ -109,6 +109,8 @@ A second video explains the features one by one: why answers start fast, the 23 
 
 **It looks ahead.** Get ready for a meeting, finish what you started, or turn a habit into a routine. These are only offers: nothing happens until you press one.
 
+**It knows you, if you want it to.** Under **Personalize**, tell it your name, your people and how you like answers. Keep your ID, passport or licence in **My documents** and say "show my passport" to open it. Orryn reads the name, number and expiry date from the scan, you check them, and it reminds you before the document runs out.
+
 ## Your device or the cloud
 
 <table>
@@ -134,11 +136,12 @@ A second video explains the features one by one: why answers start fast, the 23 
 | | |
 |---|---|
 | **Replies** | Made on your device, unless you choose a cloud model. The chat always shows when one is in use |
-| **What Orryn keeps** | Chats and their photos, memories, saved pages, connected services, keys and sign-ins are encrypted on your device. The key is kept by Android Keystore, macOS Keychain or Windows Credential Manager |
+| **What Orryn keeps** | Chats and their photos, memories, your details and documents, saved pages, connected services, keys and sign-ins are encrypted on your device. The key is kept by Android Keystore, macOS Keychain or Windows Credential Manager |
 | **Backups** | Encrypted, and opened only with the password you choose. Keys and sign-ins for cloud models are left out |
+| **Your documents** | Scans are read on your device. The model knows only which documents you have and whose they are. It gets a name, number or date when you ask for one, and Orryn asks before a cloud model does |
 | **Your voice** | Heard and spoken on your device. Recordings are not sent anywhere |
 | **Your apps** | Unless you choose otherwise, Orryn asks before it uses one. It never types passwords, and refuses terminals, password apps and the banking and payment apps it knows |
-| **What the model is told** | A short note about its tools, [public in the code](src/tools/registry.rs). No hidden prompt |
+| **What the model is told** | A short note about its tools, [public in the code](src/tools/registry.rs), and what you saved yourself: your memories, the details under Personalize and the kinds of documents you keep. You can switch each off. No hidden prompt |
 | **Going online** | Only for downloads, an update check you can turn off, and the web features, services and cloud models you turn on |
 
 Settings, downloaded models and browsing data are ordinary files. The details are in [SECURITY.md](SECURITY.md).
@@ -180,7 +183,7 @@ This downloads the newest Orryn from its GitHub release, compares it with the re
 - Editing a message keeps every version. Chats can be named, pinned and put in projects, which share instructions and files.
 - Attachments up to 60 MB, and up to four photos in a message with a model that can see.
 - Thinking on Auto, always on, off or limited in length. Long tasks have no fixed number of steps.
-- Chats, memories and projects can stay the same on your phone and computer, over your own network and without an account. Off until you switch it on, on both.
+- Chats, memories and projects can stay the same on your phone and computer, over your own network and without an account. Off until you switch it on, on both. Your details and people, and your documents, have a switch each.
 - A backup that only your password opens, for moving to another phone or computer.
 
 **Getting things done**
@@ -259,6 +262,7 @@ cargo build --release --manifest-path browser/Cargo.toml --target-dir target
 - A computer reaches your phone while Orryn is open there or its "Ready for" notification is shown. Android can stop that to save battery. While the phone is locked, Orryn can search it but not use other apps.
 - Meeting notes hear only what the microphone hears, so with headphones on a call the other people are missing. They do not mark who spoke.
 - On Android, models run on the processor. Graphics card support on Windows has been tried only with a software card on a build server.
+- Orryn reads the text on Arabic scans on a Mac, but not on Android, where you type it in. Reading scans is new, so check what it filled in.
 - Voice was tested on recordings, not with many real people and rooms. It needs about 407 MB of downloads.
 - Some services accept only apps they already know, so they cannot be connected yet.
 - The Windows build is opened on a build server before each release, not on an everyday PC yet.

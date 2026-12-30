@@ -16,6 +16,8 @@ use crate::state::SharedState;
 pub mod added;
 mod calls;
 pub mod code;
+mod missing;
+mod papers;
 pub mod rating;
 #[cfg(test)]
 mod regression;
@@ -26,7 +28,7 @@ pub use calls::{
     unread_call, without_calls,
 };
 use registry::{ON_PHONE, ONLINE, TOOLS, offered_here, works_here};
-pub use registry::{about_device, example, guide, control_guide, helper_schemas, openai_tool_schemas, page_guide};
+pub use registry::{about_device, example, file_guide, guide, control_guide, helper_schemas, openai_tool_schemas, page_guide};
 
 pub fn nothing_done(why: &str) -> ToolOutput {
     let why = if why.is_empty() { "No step was given." } else { why };
@@ -458,6 +460,12 @@ pub enum ToolCall {
         fact: String,
     },
     ListMemories,
+    SavedDocument {
+        id: String,
+        title: String,
+        read: bool,
+    },
+    NotConnected(missing::Missing),
     SearchChats {
         about: String,
     },
@@ -542,6 +550,7 @@ impl ToolCall {
                     | Self::ListTools
                     | Self::AskHelper { .. }
                     | Self::FindTools { .. }
+                    | Self::NotConnected(_)
                     | Self::Skill { .. }
                     | Self::Service(_)
                     | Self::Code { .. }
@@ -605,6 +614,7 @@ impl ToolCall {
                     | Self::ListPhotos { .. }
                     | Self::ReadClipboard
                     | Self::ListMemories
+                    | Self::SavedDocument { read: true, .. }
                     | Self::SearchChats { .. }
                     | Self::RunCommand { .. }
             )
@@ -652,6 +662,8 @@ impl ToolCall {
             Self::AskDevice { name, .. } => format!("Giving this to {name}…"),
             Self::SaveMemory { .. } => "Saving to Memory…".into(),
             Self::ListMemories => "Reading Memory…".into(),
+            Self::SavedDocument { title, read: true, .. } => format!("Reading {title}…"),
+            Self::SavedDocument { title, .. } => format!("Opening {title}…"),
             Self::SearchChats { about } => format!("Looking through earlier chats for \"{about}\"…"),
             Self::ListPermissions => "Checking permissions…".into(),
             Self::RequestPermission { perm } => format!("Preparing {} permission…", perm.label()),
@@ -660,6 +672,7 @@ impl ToolCall {
             Self::ReadPage { .. } => "Reading the page…".into(),
             Self::FindPictures { .. } => "Finding pictures…".into(),
             Self::FindTools { .. } => "Looking for the right tool…".into(),
+            Self::NotConnected(_) => "Checking what is connected…".into(),
             Self::Skill { name, file } if file.is_empty() => format!("Reading the skill {name}…"),
             Self::Skill { file, .. } => format!("Reading \"{file}\"…"),
             Self::Service(one) => format!("{}…", one.label()),
@@ -874,11 +887,13 @@ pub fn run_tool(call: &ToolCall, state: &SharedState, chat: &str) -> ToolOutput 
         }
         ToolCall::SaveMemory { fact } => run_save_memory(fact, state),
         ToolCall::ListMemories => run_list_memories(state),
+        ToolCall::SavedDocument { id, title, read } => papers::run(id, title, *read, state),
         ToolCall::SearchChats { about } => run_search_chats(about, state, chat),
         ToolCall::ListPermissions => run_list_permissions(),
         ToolCall::RequestPermission { perm } => run_request_permission(*perm),
         ToolCall::ListTools => run_list_tools(),
         ToolCall::FindTools { about } => added::find(about),
+        ToolCall::NotConnected(what) => what.run(),
         ToolCall::Skill { name, file } => added::open_skill(name, file, state),
         ToolCall::WebSearch { .. } | ToolCall::ReadPage { .. } | ToolCall::FindPictures { .. } => {
             ToolOutput {
@@ -1304,7 +1319,9 @@ fn run_find_files(query: &str) -> Result<ToolOutput, String> {
         (_, true) => "Newest files".to_string(),
         (_, false) => format!("Files matching \"{query}\""),
     };
-    Ok(files_output(title, &found, ""))
+    let mut out = files_output(title, &found, "");
+    out.llm_context.extend(added::saved(query));
+    Ok(out)
 }
 
 fn run_list_folder(path: &str) -> Result<ToolOutput, String> {

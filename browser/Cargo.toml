@@ -1,6 +1,6 @@
 [package]
 name = "orryn-browser"
-version = "7.3.5"
+version = "7.4.0"
 edition = "2024"
 license = "MIT"
 publish = false

@@ -7,13 +7,15 @@ use base64::engine::general_purpose::STANDARD;
 use parking_lot::Mutex;
 
 use super::guest::{SILENCE, explain, reach};
-use super::things::{Act, Change, Found, Index, Key, Kind, Plan, Thing, plan};
+use super::things::{Act, Change, Found, Index, Key, Kind, Plan, TALKS, Thing, Tie, plan};
 use super::wire::{Line, Trouble};
 use super::{Asked, Device, Told, name, told};
 use crate::cloud::Account;
 use crate::state::{Brought, OrrynState, SharedState};
 
 pub const SYNC: &str = "Keep chats in sync";
+pub const SYNC_ABOUT: &str = "Keep me and my people in sync";
+pub const SYNC_PAPERS: &str = "Keep my documents in sync";
 const EVERY: Duration = Duration::from_secs(60);
 const LATER: Duration = Duration::from_secs(300);
 const SOON: Duration = Duration::from_secs(2);
@@ -26,6 +28,28 @@ pub enum Phase {
     Busy,
     Done(i64),
     Failed(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Part {
+    Talks,
+    Own,
+}
+
+impl Part {
+    fn of(self, all: BTreeSet<Kind>) -> BTreeSet<Kind> {
+        all.into_iter().filter(|kind| TALKS.contains(kind) == (self == Self::Talks)).collect()
+    }
+}
+
+fn names(kinds: &BTreeSet<Kind>) -> String {
+    let all = [(Kind::Chat, SYNC), (Kind::About, SYNC_ABOUT), (Kind::Paper, SYNC_PAPERS)];
+    let named: Vec<String> = all.iter().filter(|(kind, _)| kinds.contains(kind)).map(|(_, name)| format!("\"{name}\"")).collect();
+    named.join(" and ")
+}
+
+fn unshared(kinds: &BTreeSet<Kind>, there: &str) -> String {
+    format!("Turn on {} for this device in Orryn on {there} too, under Your devices", names(kinds))
 }
 
 static PHASES: Mutex<BTreeMap<String, Phase>> = Mutex::new(BTreeMap::new());
@@ -44,7 +68,7 @@ pub fn hurry() {
 pub fn tend(state: &SharedState) -> Option<Duration> {
     let with: Vec<String> = {
         let state = state.read();
-        state.computers().filter(|account| account.sync).map(|account| account.id.clone()).collect()
+        state.computers().filter(|account| !account.shares().is_empty()).map(|account| account.id.clone()).collect()
     };
     if with.is_empty() {
         return None;
@@ -62,7 +86,8 @@ pub fn tend(state: &SharedState) -> Option<Duration> {
 }
 
 pub fn start(id: &str, state: &SharedState) {
-    let Some(account) = state.read().computers().find(|account| account.id == id && account.sync).cloned() else {
+    let found = state.read().computers().find(|account| account.id == id && !account.shares().is_empty()).cloned();
+    let Some(account) = found else {
         return;
     };
     if PHASES.lock().insert(id.to_string(), Phase::Busy) == Some(Phase::Busy) {
@@ -87,58 +112,76 @@ fn weight(thing: &Thing) -> usize {
         Thing::Chat(chat) => chat.every_message().map(|message| message.body.len() + 2_000 * message.blocks.len()).sum(),
         Thing::Memory(memory) => memory.text.len(),
         Thing::Project(project) => project.files.iter().map(|file| file.text.len()).sum(),
+        Thing::About(profile) => profile.photo.len(),
+        Thing::Person(_) | Thing::Paper(_) => 0,
     }
 }
 
-fn picture(id: &str, state: &SharedState) -> Option<String> {
-    let held = {
-        let state = state.read();
-        let all = state.sessions.iter().flat_map(crate::state::pictures);
-        all.into_iter().find(|picture| picture.id == id && !picture.bytes.is_empty()).map(|picture| picture.bytes.clone())
+fn bytes(id: &str, state: &SharedState, kinds: &BTreeSet<Kind>) -> Option<String> {
+    let state = state.read();
+    let found = if kinds.contains(&Kind::Paper) {
+        let copy = state.personal.papers.iter().flat_map(|paper| &paper.copies).find(|copy| copy.id == id);
+        copy.and_then(|copy| state.copy_of(copy).ok())
+    } else if kinds.contains(&Kind::Chat) {
+        let mut all = state.sessions.iter().flat_map(crate::state::pictures);
+        let held = all.find(|picture| picture.id == id && !picture.bytes.is_empty()).map(|picture| picture.bytes.clone());
+        held.or_else(|| crate::state::read_picture(id).map(Into::into))
+    } else {
+        None
     };
-    held.or_else(|| crate::state::read_picture(id)).map(|bytes| STANDARD.encode(bytes))
+    found.map(|bytes| STANDARD.encode(bytes))
 }
 
 fn fill<E>(thing: &mut Thing, state: &SharedState, mut ask: impl FnMut(&str) -> Result<Option<String>, E>) -> Result<(), E> {
-    for picture in thing.pictures() {
-        if state.read().has_picture(&picture.id) {
+    let paper = matches!(thing, Thing::Paper(_));
+    for (id, bytes) in thing.missing() {
+        let known = state.read();
+        if if paper { known.has_copy(id) } else { known.has_picture(id) } {
             continue;
         }
-        if let Some(bytes) = ask(&picture.id)?.and_then(|text| STANDARD.decode(text).ok()) {
-            picture.bytes = bytes.into();
+        drop(known);
+        if let Some(found) = ask(id)?.and_then(|text| STANDARD.decode(text).ok()) {
+            *bytes = found.into();
         }
     }
     Ok(())
 }
 
-pub(super) fn serve(line: &Line, device: &Device, state: &SharedState) {
-    let refusal = || {
+pub(super) fn serve(line: &Line, device: &Device, state: &SharedState, part: Part) {
+    let allowed = || {
         let state = state.read();
-        let on = state.settings.share && state.devices.iter().any(|known| known.key == device.key && known.sync);
-        match (on, state.sealed()) {
-            (true, false) => None,
-            (true, true) => Some(format!("{} cannot open its saved chats right now", name())),
-            _ => Some(format!("Turn on \"{SYNC}\" for this device in Orryn on {} too, under Your devices", name())),
+        let known = state.devices.iter().find(|known| known.key == device.key).filter(|_| state.settings.share);
+        let kinds = part.of(known.map(Device::shares).unwrap_or_default());
+        match (kinds.is_empty(), state.sealed()) {
+            (false, false) => Ok(kinds),
+            (false, true) => Err(format!("{} cannot open what it has saved right now", name())),
+            (true, _) => Err(unshared(&part.of(Kind::ALL.into()), &name())),
         }
     };
-    if let Some(why) = refusal() {
-        let _ = line.say(&Told::Refused(why));
-        return;
-    }
-    let mut said = line.say(&Told::Index(OrrynState::index(state)));
+    let kinds = match allowed() {
+        Ok(kinds) => kinds,
+        Err(why) => {
+            let _ = line.say(&Told::Refused(why));
+            return;
+        }
+    };
+    let mut said = line.say(&Told::Index(Index { kinds: kinds.clone(), ..OrrynState::index(state, &kinds) }));
     while said.is_ok() {
         let words = match line.hear::<Asked>(PATIENCE) {
             Ok(Some(words)) => words,
             _ => return,
         };
-        if let Some(why) = refusal() {
-            let _ = line.say(&Told::Refused(why));
-            return;
-        }
+        let kinds = match allowed() {
+            Ok(kinds) => kinds,
+            Err(why) => {
+                let _ = line.say(&Told::Refused(why));
+                return;
+            }
+        };
         said = match words {
-            Asked::Fetch(keys) => line.say(&Told::Things(find(&keys, state))),
-            Asked::Picture(id) => line.say(&Told::Picture(picture(&id, state))),
-            Asked::Keep(changes) => match keep(line, changes, state) {
+            Asked::Fetch(keys) => line.say(&Told::Things(find(&keys, state, &kinds))),
+            Asked::Picture(id) => line.say(&Told::Picture(bytes(&id, state, &kinds))),
+            Asked::Keep(changes) => match keep(line, changes, state, &kinds) {
                 Ok(kept) => line.say(&Told::Kept(kept)),
                 Err(trouble) => Err(trouble),
             },
@@ -147,22 +190,28 @@ pub(super) fn serve(line: &Line, device: &Device, state: &SharedState) {
     }
 }
 
-fn find(keys: &[Key], state: &SharedState) -> Vec<Option<Found>> {
+fn find(keys: &[Key], state: &SharedState, kinds: &BTreeSet<Kind>) -> Vec<Option<Found>> {
     let mut heavy = 0;
     let mut found = Vec::new();
     for key in keys {
         if heavy >= HEAVY {
             break;
         }
-        let thing = state.read().thing(key);
+        let thing = state.read().thing(key).filter(|_| kinds.contains(&key.kind));
         heavy += thing.as_ref().map_or(0, weight);
         found.push(thing.map(|thing| Found { print: thing.print(), thing }));
     }
     found
 }
 
-fn keep(line: &Line, mut changes: Vec<Change>, state: &SharedState) -> Result<Vec<Option<String>>, Trouble> {
-    for thing in changes.iter_mut().filter_map(|change| change.thing.as_mut()) {
+fn keep(
+    line: &Line,
+    mut changes: Vec<Change>,
+    state: &SharedState,
+    allowed: &BTreeSet<Kind>,
+) -> Result<Vec<Option<String>>, Trouble> {
+    let may = |key: &Key| allowed.contains(&key.kind);
+    for thing in changes.iter_mut().filter(|change| may(&change.key)).filter_map(|change| change.thing.as_mut()) {
         fill(thing, state, |id| {
             line.say(&Told::Want(id.to_string()))?;
             match line.hear::<Asked>(SILENCE)? {
@@ -176,7 +225,7 @@ fn keep(line: &Line, mut changes: Vec<Change>, state: &SharedState) -> Result<Ve
     let mut kept = Vec::new();
     for Change { key, over, thing } in changes {
         let now = state.entry(&key);
-        if now.as_ref().is_some_and(|now| now.busy) || now.map(|now| now.print) != over {
+        if !may(&key) || now.as_ref().is_some_and(|now| now.busy) || now.map(|now| now.print) != over {
             kept.push(None);
             continue;
         }
@@ -208,38 +257,65 @@ struct Round<'a> {
     line: Arc<Line>,
     account: &'a Account,
     state: &'a SharedState,
+    kinds: BTreeSet<Kind>,
 }
 
 pub(super) fn round(account: &Account, state: &SharedState) -> Result<(), String> {
     if state.read().sealed() {
-        return Err("The saved chats here cannot be opened right now. Restart Orryn to try again".into());
+        return Err("What is saved here cannot be opened right now. Restart Orryn to try again".into());
     }
-    let round = Round { line: reach(account, state)?, account, state };
-    let Told::Index(there) = round.ask(&Asked::Index)? else {
+    let shares = account.shares();
+    let (talks, own) = (Part::Talks.of(shares.clone()), Part::Own.of(shares));
+    let first = if talks.is_empty() { Ok(()) } else { exchange(account, state, talks, &Asked::Index) };
+    if own.is_empty() {
+        return first;
+    }
+    if !account.personal {
+        return first.and(Err(format!("Install the newest Orryn on {} to keep this in sync", account.name)));
+    }
+    first.and(exchange(account, state, own, &Asked::Own))
+}
+
+fn exchange(account: &Account, state: &SharedState, wanted: BTreeSet<Kind>, words: &Asked) -> Result<(), String> {
+    let mut round = Round { line: reach(account, state)?, account, state, kinds: wanted };
+    let Told::Index(there) = round.ask(words)? else {
         return Err(round.lost(&Trouble::Lost));
     };
-    let ties = state.read().ties_with(&account.id);
-    let plans = plan(&OrrynState::index(state), &there, &ties);
-    let (mut take, mut give) = (Vec::new(), Vec::new());
-    let (mut ties, mut lost) = (Vec::new(), Vec::new());
-    for plan in plans {
-        match plan.act {
-            Act::Take | Act::Blend => take.push(plan),
-            Act::Give => give.push(Gift { key: plan.key, over: plan.theirs, drop: false }),
-            Act::Drop => give.push(Gift { key: plan.key, over: plan.theirs, drop: true }),
-            Act::Lose => lost.push(plan),
-            Act::Tie => ties.push((plan.key, plan.mine.zip(plan.theirs))),
-            Act::Untie => ties.push((plan.key, None)),
-        }
+    let mut closed = BTreeSet::new();
+    if !there.kinds.is_empty() {
+        closed = round.kinds.difference(&there.kinds).copied().collect();
+        round.kinds.retain(|kind| there.kinds.contains(kind));
     }
-    round.settle(&lost, ties);
-    give.extend(round.fetch(take)?);
-    round.give(give, &there)?;
-    round.line.finish();
-    Ok(())
+    round.run(there.only(&round.kinds))?;
+    if closed.is_empty() { Ok(()) } else { Err(unshared(&closed, &account.name)) }
 }
 
 impl Round<'_> {
+    fn run(&self, there: Index) -> Result<(), String> {
+        let ties: Vec<Tie> = {
+            let ties = self.state.read().ties_with(&self.account.id);
+            ties.into_iter().filter(|tie| self.kinds.contains(&tie.key.kind)).collect()
+        };
+        let plans = plan(&OrrynState::index(self.state, &self.kinds), &there, &ties);
+        let (mut take, mut give) = (Vec::new(), Vec::new());
+        let (mut ties, mut lost) = (Vec::new(), Vec::new());
+        for plan in plans {
+            match plan.act {
+                Act::Take | Act::Blend => take.push(plan),
+                Act::Give => give.push(Gift { key: plan.key, over: plan.theirs, drop: false }),
+                Act::Drop => give.push(Gift { key: plan.key, over: plan.theirs, drop: true }),
+                Act::Lose => lost.push(plan),
+                Act::Tie => ties.push((plan.key, plan.mine.zip(plan.theirs))),
+                Act::Untie => ties.push((plan.key, None)),
+            }
+        }
+        self.settle(&lost, ties);
+        give.extend(self.fetch(take)?);
+        self.give(give, &there)?;
+        self.line.finish();
+        Ok(())
+    }
+
     fn lost(&self, trouble: &Trouble) -> String {
         explain(&self.account.name, trouble)
     }
@@ -375,7 +451,7 @@ impl Round<'_> {
         let keys: Vec<Key> = changes.iter().map(|change| change.key.clone()).collect();
         let mut words = self.ask(&Asked::Keep(changes))?;
         while let Told::Want(id) = words {
-            words = self.ask(&Asked::Given(picture(&id, self.state)))?;
+            words = self.ask(&Asked::Given(bytes(&id, self.state, &self.kinds)))?;
         }
         let Told::Kept(kept) = words else {
             return Err(self.lost(&Trouble::Lost));

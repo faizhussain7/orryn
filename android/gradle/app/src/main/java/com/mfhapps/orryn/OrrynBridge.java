@@ -203,6 +203,10 @@ public final class OrrynBridge {
             case "updateFree": return OrrynUpdateCheck.free(app);
             case "updateWatch":
                 return OrrynUpdateCheck.watch(app, args.getBoolean("on"), args.getBoolean("alone"));
+            case "datesWatch": return OrrynDocumentCheck.watch(app, args.getBoolean("on"));
+            case "scanPages":
+                return OrrynScans.pages(args.getString("pdf"), args.getInt("most"), args.getInt("longest"));
+            case "scanWords": return OrrynScans.words(args.getString("picture"));
             case "updateShow": return OrrynUpdateService.show(app, args);
             case "updateHide": return OrrynUpdateService.hide(app);
             case "textSize":

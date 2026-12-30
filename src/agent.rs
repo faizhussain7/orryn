@@ -619,7 +619,7 @@ impl Worker {
         if let Some(project) = &mut project {
             self.open_project(project, &mut material);
         }
-        if !self.may_send_memories(memory_count) {
+        if !self.may_send_memories(!memory_context.is_empty()) {
             memory_context.clear();
             memory_count = 0;
         }
@@ -635,6 +635,7 @@ impl Worker {
             crate::state::refresh_skills(&self.state);
             let all = Added::of(&self.state.read());
             let all = if lent { all.alone() } else { all };
+            let all = if self.sends_freely(Kind::Memories) { all } else { all.unnamed() };
             let codes = self.gate.outside() && (device_tools || web_tools);
             if codes { all.with_code(device_tools, web_tools) } else { all }
         } else {
@@ -1656,6 +1657,10 @@ impl Worker {
                     with_steps_guide(out.llm_context, &[&messages[..], &results].concat(), work.sees)
                 } else if on_web && out.ok {
                     with_guide(out.llm_context, &[&messages[..], &results].concat())
+                } else if shapes && out.ok {
+                    let before = [&messages[..], &results].concat();
+                    let guide = tools::file_guide(&call, &out.llm_context, |guide| explained(&before, guide));
+                    ending_with(told(&out), guide)
                 } else {
                     told(&out)
                 };
@@ -2637,24 +2642,26 @@ fn show_picture(messages: &mut Vec<ChatMsg>, picture: Arc<[u8]>, task: &str) {
     });
 }
 
+fn explained(messages: &[ChatMsg], guide: &str) -> bool {
+    messages.iter().any(|m| matches!(m, ChatMsg::Tool { content, .. } if content.contains(guide)))
+}
+
+fn ending_with(text: String, guide: Option<&str>) -> String {
+    match guide {
+        Some(guide) => format!("{text}\n\n{guide}"),
+        None => text,
+    }
+}
+
 fn with_steps_guide(page: String, messages: &[ChatMsg], sees: bool) -> String {
-    let told = |guide: &str| {
-        messages.iter().any(|m| matches!(m, ChatMsg::Tool { content, .. } if content.contains(guide)))
-    };
-    match tools::control_guide(sees, told) {
+    match tools::control_guide(sees, |guide| explained(messages, guide)) {
         Some(guide) => format!("{guide}\n\n{page}"),
         None => page,
     }
 }
 
 fn with_guide(page: String, messages: &[ChatMsg]) -> String {
-    let told = |guide: &str| {
-        messages.iter().any(|m| matches!(m, ChatMsg::Tool { content, .. } if content.contains(guide)))
-    };
-    match tools::page_guide(told) {
-        Some(guide) => format!("{page}\n\n{guide}"),
-        None => page,
-    }
+    ending_with(page, tools::page_guide(|guide| explained(messages, guide)))
 }
 
 fn add_to_result(messages: &mut [ChatMsg], note: &str) -> bool {

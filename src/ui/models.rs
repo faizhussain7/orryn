@@ -960,6 +960,7 @@ pub fn detail(app: &App, pal: &Pal, kit: &Kit, model: &ModelInfo) -> El {
             body = body.child(section_title(pal, "Model card")).child(
                 col().key("readme").w_full().child(
                     Markdown::new(shown)
+                        .wrap_anywhere(true)
                         .on_link_tx(|app: &mut App, url, tx| {
                             app.card_action(crate::genui::GenUiAction::OpenUrl(url.to_string()), tx)
                         })

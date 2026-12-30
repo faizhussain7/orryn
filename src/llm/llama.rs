@@ -421,6 +421,7 @@ fn open_eyes(rt: &mut CachedRuntime, path: &Path) -> Result<(), String> {
         rt.n_ctx = ctx.n_ctx();
         rt.ctx = Some(ctx);
         if !rt.wide {
+            crate::nudges::cue(crate::nudges::Nudge::Cloud);
             return Err("There isn't enough free memory to look at photos. Close other apps or choose a smaller model.".into());
         }
     }

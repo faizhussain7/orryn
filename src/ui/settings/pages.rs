@@ -6,7 +6,7 @@ use rune_kit::{Kit, Switch};
 use super::super::theme::{Kind, Pal, button, display, label, pill, strong};
 use super::super::{App, Disk, MOBILE, Sheet, icons, logo};
 use super::rows::{choice, fact, fold, group, leads, line, pressable, switch, system};
-use super::{Page, about, activity, backup, cloud, devices, mcp, mobile, routines, skills};
+use super::{Page, about, activity, backup, cloud, devices, mcp, mobile, personalize, routines, skills};
 use crate::access::Access;
 use crate::device::human_bytes;
 use crate::chat::short_model_name;
@@ -23,6 +23,7 @@ pub fn page(app: &App, pal: &Pal, kit: &Kit, page: Page, width: f32) -> El {
     let settings = app.state.read().settings.clone();
     let body = col().w_full().shrink().gap(24.0);
     let parts = match page {
+        Page::Personalize => personalize::page(app, pal, kit),
         Page::Assistant => assistant(app, pal, kit, &settings),
         Page::Voice => voice(app, pal, kit, &settings, width),
         Page::Routines => routines::page(app, pal, kit),
@@ -812,6 +813,22 @@ fn alerts(pal: &Pal, kit: &Kit, settings: &AppSettings) -> Vec<El> {
                 "When a download moves on or finishes",
                 settings.notify_on_model_ready,
                 |s| s.notify_on_model_ready = !s.notify_on_model_ready,
+            ),
+            switch(
+                pal,
+                kit,
+                "Before a document expires",
+                "60, 30 and 7 days before, for the dates in My documents",
+                settings.expiry_alerts,
+                |s| s.expiry_alerts = !s.expiry_alerts,
+            ),
+            switch(
+                pal,
+                kit,
+                "Tips to set things up",
+                "At most one a day in Orryn, and a dot on pages you have not opened",
+                settings.reminders,
+                |s| s.reminders = !s.reminders,
             ),
             line(
                 pal,

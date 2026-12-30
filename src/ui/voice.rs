@@ -144,6 +144,7 @@ impl App {
 
     pub fn voice_talk(&mut self, tx: &mut Tx) {
         self.sheet = None;
+        self.state.write().change_nudges(|nudges| nudges.spoke = true);
         tx.blur();
         self.at_desk(tx, |desk| desk.page());
         self.tap(tx);
@@ -156,11 +157,13 @@ impl App {
     }
 
     pub fn voice_hold(&mut self, down: bool, tx: &mut Tx) {
+        self.state.write().change_nudges(|nudges| nudges.spoke = true);
         self.at_desk(tx, |desk| desk.hold(down));
         tx.request_poll();
     }
 
     pub fn voice_dictate(&mut self, down: bool, tx: &mut Tx) {
+        self.state.write().change_nudges(|nudges| nudges.spoke = true);
         self.at_desk(tx, |desk| desk.dictate(down));
         tx.request_poll();
     }
@@ -294,7 +297,7 @@ pub(super) fn words(text: &str, size: f32, color: rune::Color, width: f32) -> El
         return row()
             .w(width)
             .justify_center()
-            .child(label(text, size, color).max_w(width).wrap());
+            .child(label(text, size, color).max_w(width).wrap_anywhere());
     }
     let mut line = row().w(width).flex_wrap().justify_center().gap(size * 0.27);
     for word in text.split_whitespace() {
@@ -302,7 +305,7 @@ pub(super) fn words(text: &str, size: f32, color: rune::Color, width: f32) -> El
             return row()
                 .w(width)
                 .justify_center()
-                .child(label(text, size, color).max_w(width).wrap());
+                .child(label(text, size, color).max_w(width).wrap_anywhere());
         }
         line = line.child(label(word, size, color));
     }
@@ -369,7 +372,7 @@ pub(super) fn offer(pal: &Pal, text: &str, get: Option<El>) -> El {
         .center_y()
         .fill(pal.raised)
         .transition(arrive())
-        .child(label(text.to_string(), 13.0, pal.secondary).grow(1.0).min_w(0.0).wrap())
+        .child(label(text.to_string(), 13.0, pal.secondary).grow(1.0).min_w(0.0).wrap_anywhere())
         .children(get.map(|get| get.shrink()))
 }
 
@@ -494,7 +497,7 @@ pub fn view(app: &App, pal: &Pal, kit: &Kit, window: [f32; 2], insets: [f32; 4])
                         .key("voice-answer")
                         .w(width.min(560.0))
                         .transition(arrive())
-                        .child(Markdown::new(look.answer.clone()).build(kit)),
+                        .child(Markdown::new(look.answer.clone()).wrap_anywhere(true).build(kit)),
                 );
             }
             let hint = match stage {

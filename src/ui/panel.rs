@@ -421,17 +421,17 @@ fn decide(pal: &Pal, ask: &Ask) -> El {
         .w_full()
         .gap(10.0)
         .transition(arrive())
-        .child(strong(ask.title.clone(), 14.0, pal.text).w_full().wrap())
+        .child(strong(ask.title.clone(), 14.0, pal.text).w_full().wrap_anywhere())
         .child(
             col()
                 .w_full()
                 .padding(12.0)
                 .radius(12.0)
                 .fill(pal.raised)
-                .child(label(ask.text.clone(), 13.0, pal.text).w_full().wrap()),
+                .child(label(ask.text.clone(), 13.0, pal.text).w_full().wrap_anywhere()),
         );
     if !ask.note.is_empty() {
-        body = body.child(label(ask.note.clone(), 12.0, pal.muted).w_full().wrap());
+        body = body.child(label(ask.note.clone(), 12.0, pal.muted).w_full().wrap_anywhere());
     }
     body.child(
         row()
@@ -530,7 +530,7 @@ fn head(panel: &Panel, pal: &Pal, still: bool) -> El {
         .center_y()
         .shrink()
         .child(ring(panel, pal, BADGE, still))
-        .child(label(words.clone(), 14.5, pal.secondary).grow(1.0).min_w(0.0).wrap().max_lines(2))
+        .child(label(words.clone(), 14.5, pal.secondary).grow(1.0).min_w(0.0).wrap_anywhere().max_lines(2))
 }
 
 fn body(panel: &Panel, docked: Option<f32>, pal: &Pal, kit: &Kit, still: bool) -> El {
@@ -550,11 +550,11 @@ fn body(panel: &Panel, docked: Option<f32>, pal: &Pal, kit: &Kit, still: bool) -
                 .max_h(320.0)
                 .scroll(ScrollSpec::default())
                 .transition(arrive())
-                .child(Markdown::new(look.answer.clone()).build(kit)),
+                .child(Markdown::new(look.answer.clone()).wrap_anywhere(true).build(kit)),
         );
         if look.silent {
             inside = inside.child(
-                label("This device has no voice for this language yet", 13.0, pal.muted).w_full().wrap(),
+                label("This device has no voice for this language yet", 13.0, pal.muted).w_full().wrap_anywhere(),
             );
         }
     } else if told && !look.steps.is_empty() {
