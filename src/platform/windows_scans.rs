@@ -4,15 +4,15 @@ use windows::Data::Pdf::{PdfDocument, PdfPage, PdfPageRenderOptions};
 use windows::Graphics::Imaging::{BitmapPixelFormat, SoftwareBitmap};
 use windows::Media::Ocr::OcrEngine;
 use windows::Storage::Streams::{DataReader, DataWriter, InMemoryRandomAccessStream};
+use windows::Win32::Foundation::ERROR_WRONG_PASSWORD;
 use windows::core::Result as Outcome;
 
 use super::scans::{Fault, LONGEST, Word};
 
 const LANGUAGES: usize = 3;
-const WRONG_PASSWORD: i32 = 0x8007_052B_u32 as i32;
 
 pub fn pages(pdf: &[u8], most: usize) -> Result<Vec<Arc<[u8]>>, String> {
-    let document = opened(pdf).map_err(|e| if e.code().0 == WRONG_PASSWORD { Fault::Locked } else { Fault::Broken })?;
+    let document = opened(pdf).map_err(|e| if e.code() == ERROR_WRONG_PASSWORD.to_hresult() { Fault::Locked } else { Fault::Broken })?;
     let count = document.PageCount().map_err(|_| Fault::Broken)?.min(most as u32);
     (0..count)
         .map(|at| {

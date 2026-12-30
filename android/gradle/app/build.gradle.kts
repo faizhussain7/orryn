@@ -56,6 +56,19 @@ dependencies {
     implementation("com.google.mlkit:text-recognition:16.0.1")
 }
 
+tasks.matching { it.name == "minifyReleaseWithR8" }.configureEach {
+    doLast {
+        val kept = layout.buildDirectory.file("outputs/mapping/release/seeds.txt").get().asFile.readLines().toSet()
+        listOf(
+            "com.google.mlkit.common.internal.CommonComponentRegistrar",
+            "com.google.mlkit.vision.common.internal.VisionCommonRegistrar",
+            "com.google.mlkit.vision.text.internal.TextRegistrar"
+        ).forEach {
+            check("$it: ${it.substringAfterLast('.')}()" in kept) { "$it cannot be started in this build, so scans could not be read" }
+        }
+    }
+}
+
 tasks.named("preBuild") {
     doFirst {
         check(file("src/main/java/dev/rune/RuneActivity.kt").exists()) {

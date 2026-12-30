@@ -58,6 +58,10 @@ for part in "$@"; do
       step "Android build of the Rust library"
       ANDROID_NDK_HOME="$HOME/Library/Android/sdk/ndk/28.2.13676358" GGML_CPU_ARM_ARCH="armv8.2-a+dotprod+fp16" \
         cargo ndk -t arm64-v8a -P 31 check --lib --no-default-features --features llm
+
+      step "The shrunk Android app keeps what it needs to read scans"
+      (cd android/gradle && ANDROID_HOME="$HOME/Library/Android/sdk" ./gradlew --no-daemon -q :app:minifyReleaseWithR8)
+      echo "ok"
       ;;
     --talk)
       step "Whole spoken talks with the real ears and voice (needs the voice files)"
