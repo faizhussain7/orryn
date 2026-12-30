@@ -141,7 +141,7 @@ A second video explains the features one by one: why answers start fast, the 23 
 | **Your documents** | Scans are read on your device. The model knows only which documents you have and whose they are. It gets a name, number or date when you ask for one, and Orryn asks before a cloud model does |
 | **Your voice** | Heard and spoken on your device. Recordings are not sent anywhere |
 | **Your apps** | Unless you choose otherwise, Orryn asks before it uses one. It never types passwords, and refuses terminals, password apps and the banking and payment apps it knows |
-| **What the model is told** | A short note about its tools, [public in the code](src/tools/registry.rs). No hidden prompt |
+| **What the model is told** | A short note about its tools, [public in the code](src/tools/registry.rs), and what you saved yourself: your memories, the details under Personalize and the kinds of documents you keep. You can switch each off. No hidden prompt |
 | **Going online** | Only for downloads, an update check you can turn off, and the web features, services and cloud models you turn on |
 
 Settings, downloaded models and browsing data are ordinary files. The details are in [SECURITY.md](SECURITY.md).
