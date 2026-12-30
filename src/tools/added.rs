@@ -9,11 +9,14 @@ use serde_json::{Map, Value, json};
 use super::calls::{LONGEST_JOB, fitted_to, loose_json};
 use super::registry::{ON_PHONE, TOOLS};
 use super::code::{self, CODE};
+use super::missing::{self, Missing, TOOL as MISSING};
+use super::papers::Kept;
 use super::{Always, Approval, Check, ToolCall, ToolOutput, plain_output};
 use crate::access::Access;
 use crate::genui::{Picture, UiBlock};
 use crate::mcp::view::{self, Shown};
 use crate::mcp::{self, Rule, Way};
+use crate::personal::papers::TOOL as PAPERS;
 use crate::sandbox::Tool;
 use crate::skills::{Origin, Skill};
 use crate::state::{OrrynState, SharedState};
@@ -78,6 +81,8 @@ pub struct Added {
     pub tools: Vec<Offered>,
     skills: Vec<(String, String)>,
     devices: Vec<Other>,
+    papers: Kept,
+    missing: Vec<Missing>,
     direct: bool,
     code: Option<Vec<Tool>>,
 }
@@ -108,6 +113,8 @@ pub(super) fn knows(name: &str) -> bool {
         FIND | USE => !here.tools.is_empty() && !here.direct,
         SKILL => !here.skills.is_empty(),
         DEVICE => !here.devices.is_empty(),
+        PAPERS => !here.papers.is_empty(),
+        MISSING => !here.missing.is_empty(),
         CODE => here.code.is_some(),
         name => here.tools.iter().any(|tool| tool.name == name),
     }
@@ -115,7 +122,7 @@ pub(super) fn knows(name: &str) -> bool {
 
 pub(super) fn names() -> Vec<String> {
     let here = here();
-    let mut names: Vec<String> = [FIND, USE, SKILL, DEVICE, CODE].into_iter().filter(|name| knows(name)).map(str::to_string).collect();
+    let mut names: Vec<String> = [FIND, USE, SKILL, DEVICE, PAPERS, MISSING, CODE].into_iter().filter(|name| knows(name)).map(str::to_string).collect();
     if here.direct {
         names.extend(here.tools.iter().map(|tool| tool.name.clone()));
     }
@@ -216,7 +223,7 @@ pub fn compact(schema: &Value, root: &Value, depth: usize) -> Value {
     Value::Object(out)
 }
 
-fn function(name: &str, about: &str, parameters: Value) -> Value {
+pub(super) fn function(name: &str, about: &str, parameters: Value) -> Value {
     json!({ "type": "function", "function": { "name": name, "description": about, "parameters": parameters } })
 }
 
@@ -289,7 +296,7 @@ fn best<T>(asked: &str, all: &[T], strong: impl Fn(&T) -> String, weak: impl Fn(
 impl Added {
     pub fn of(state: &OrrynState) -> Self {
         let mut taken: HashSet<String> = TOOLS.iter().map(|spec| spec.name.to_string()).collect();
-        taken.extend([FIND, USE, SKILL, DEVICE, CODE].map(str::to_string));
+        taken.extend([FIND, USE, SKILL, DEVICE, PAPERS, MISSING, CODE].map(str::to_string));
         let mut tools = Vec::new();
         for server in state.servers.iter().filter(|server| server.on && (mcp::LOCAL || matches!(server.way, Way::Link { .. }))) {
             let lead = Some(slug(&server.name)).filter(|lead| !lead.is_empty()).unwrap_or_else(|| "service".into());
@@ -327,11 +334,23 @@ impl Added {
             name: one.name.clone(),
             system: one.system.clone(),
         });
-        Self { tools, skills, devices: devices.collect(), direct: size <= TOOL_ROOM, code: None }
+        Self {
+            tools,
+            skills,
+            devices: devices.collect(),
+            papers: Kept::of(state),
+            missing: Missing::of(state),
+            direct: size <= TOOL_ROOM,
+            code: None,
+        }
     }
 
     pub fn alone(self) -> Self {
-        Self { devices: Vec::new(), ..self }
+        Self { devices: Vec::new(), papers: Kept::default(), missing: Vec::new(), ..self }
+    }
+
+    pub fn unnamed(self) -> Self {
+        Self { papers: self.papers.hidden(), ..self }
     }
 
     pub fn with_code(self, device: bool, web: bool) -> Self {
@@ -345,7 +364,7 @@ impl Added {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.tools.is_empty() && self.skills.is_empty() && self.devices.is_empty()
+        self.tools.is_empty() && self.skills.is_empty() && self.devices.is_empty() && self.papers.is_empty() && self.missing.is_empty()
     }
 
     fn listed_skills(&self) -> (String, usize) {
@@ -414,6 +433,12 @@ impl Added {
                 ),
                 json!({ "type": "object", "properties": fields, "required": needed }),
             ));
+        }
+        if !self.papers.is_empty() {
+            all.push(self.papers.schema());
+        }
+        if !self.missing.is_empty() {
+            all.push(missing::schema(&self.missing));
         }
         all.extend(self.code.iter().map(|own| code::schema(own, !self.tools.is_empty(), self.direct)));
         all
@@ -537,6 +562,16 @@ pub(super) fn read(name: &str, given: Option<&Value>, whole: &Value) -> Option<R
             let job = args.as_str().map_or_else(|| text("job"), str::to_string);
             here.handed(&text("device"), &job)
         }
+        PAPERS => {
+            let which = args.as_str().map_or_else(|| text("which"), str::to_string);
+            let read = typed(&json!({ "type": "boolean" }), args["read"].clone());
+            here.papers.asked(&which, read == Value::Bool(true))
+        }
+        MISSING => {
+            let what = args.as_str().map_or_else(|| text("what"), str::to_string);
+            let wrong = || format!("Nothing was done. {MISSING} needs what: another_device or online_account.");
+            missing::asked(&here.missing, &what).map(ToolCall::NotConnected).ok_or_else(wrong)
+        }
         USE => match here.named(&text("tool")) {
             Some(tool) => {
                 let inner = args.get("arguments").or_else(|| args.get("args")).cloned().unwrap_or_else(|| {
@@ -586,6 +621,10 @@ impl Added {
             format!("Nothing was done, because there is no tool \"{name}\". Close ones are:\n{}", close.join("\n"))
         }
     }
+}
+
+pub(super) fn saved(query: &str) -> Option<String> {
+    here().papers.fits(query)
 }
 
 pub(super) fn find(about: &str) -> ToolOutput {

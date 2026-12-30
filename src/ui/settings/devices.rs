@@ -12,7 +12,7 @@ use super::rows::{card, group, line, opener, pressable, tile, waits};
 use crate::cloud::{self as hub, Account, Model, Phase};
 use crate::link::find::{self, Found};
 use crate::link::meet::{self, Stage};
-use crate::link::share::{self, SYNC};
+use crate::link::share::{self, SYNC, SYNC_ABOUT, SYNC_PAPERS};
 use crate::link::{Device, Friend, PORT, SERVES, host, own_address};
 
 const CLOUDS: &str = "May use my cloud models";
@@ -406,27 +406,35 @@ fn may(pal: &Pal, kit: &Kit, device: &Device, title: &'static str, key: &str, hi
     pressable(pal, line(pal, title, hint, control), title).on_press(press)
 }
 
-fn in_step(pal: &Pal, kit: &Kit, account: &Account) -> El {
-    let name = &account.name;
+fn step(pal: &Pal, kit: &Kit, account: &Account, title: &'static str, key: &str, hint: String, on: bool, flip: fn(&mut Account)) -> El {
     let id = account.id.clone();
-    let flip = move |app: &mut App, tx: &mut Tx| {
-        app.state.write().change_cloud(&id, |account| account.sync = !account.sync);
+    let press = move |app: &mut App, tx: &mut Tx| {
+        app.state.write().change_cloud(&id, flip);
         share::start(&id, &app.state);
         app.tap(tx);
         tx.request_poll();
     };
-    let phase = share::phase(&account.id).filter(|_| account.sync);
-    let trouble = match &phase {
-        Some(share::Phase::Failed(words)) => Some(label(words, 12.5, pal.danger).w_full().wrap().px(16.0).pb(8.0).role("alert")),
-        _ => None,
-    };
-    let hint = match phase {
-        Some(share::Phase::Busy) => "Syncing now…".to_string(),
-        Some(share::Phase::Done(at)) => format!("The same on both, checked at {}", clock(at)),
-        _ => format!("Chats, memories and projects become the same here and on {name}. Turning it on deletes nothing"),
-    };
-    let control = Switch::new(account.sync).label(SYNC).hide_label().on_toggle_tx(flip.clone()).build(kit).key("device-sync");
-    col().w_full().child(pressable(pal, line(pal, SYNC, hint, control), SYNC).on_press(flip)).children(trouble)
+    let control = Switch::new(on).label(title).hide_label().on_toggle_tx(press.clone()).build(kit).key(format!("device-{key}"));
+    pressable(pal, line(pal, title, hint, control), title).on_press(press)
+}
+
+fn in_step(pal: &Pal, kit: &Kit, account: &Account) -> El {
+    let name = &account.name;
+    let talks = format!("Chats, memories and projects become the same here and on {name}. Turning it on deletes nothing");
+    let about = format!("Your name, your photo and the people in Personalize become the same here and on {name}");
+    let papers = format!("Your documents and their scans are copied between here and {name}, and stay encrypted on both");
+    let steps = col()
+        .w_full()
+        .child(step(pal, kit, account, SYNC, "sync", talks, account.sync, |account| account.sync = !account.sync))
+        .child(step(pal, kit, account, SYNC_ABOUT, "sync-about", about, account.own.about, |account| account.own.about = !account.own.about))
+        .child(step(pal, kit, account, SYNC_PAPERS, "sync-papers", papers, account.own.papers, |account| account.own.papers = !account.own.papers));
+    let on = account.sync || !account.own.none();
+    let word = share::phase(&account.id).filter(|_| on).map(|phase| match phase {
+        share::Phase::Busy => label("Syncing now…", 12.5, pal.muted),
+        share::Phase::Done(at) => label(format!("The same on both, checked at {}", clock(at)), 12.5, pal.success),
+        share::Phase::Failed(words) => label(words, 12.5, pal.danger).role("alert"),
+    });
+    steps.children(word.map(|word| word.w_full().wrap().px(16.0).pt(2.0).pb(8.0)))
 }
 
 fn tasks(friend: &Friend, account: &Account) -> String {
@@ -465,7 +473,12 @@ fn inside(app: &App, pal: &Pal, kit: &Kit, friend: &Friend) -> El {
         (Some(account), _) if !account.base.is_empty() => body = body.child(in_step(pal, kit, account)),
         (_, Some(device)) => {
             let hint = format!("Chats, memories and projects become the same on both. Turn it on in Orryn on {name} too");
-            body = body.child(may(pal, kit, device, SYNC, "sync", hint, device.sync, |device| device.sync = !device.sync));
+            let about = format!("Your name, your photo and the people in Personalize become the same on both. Turn it on in Orryn on {name} too");
+            let papers = format!("Your documents and their scans are copied to {name}, and stay encrypted on both. Turn it on there too");
+            body = body
+                .child(may(pal, kit, device, SYNC, "sync", hint, device.sync, |device| device.sync = !device.sync))
+                .child(may(pal, kit, device, SYNC_ABOUT, "sync-about", about, device.own.about, |device| device.own.about = !device.own.about))
+                .child(may(pal, kit, device, SYNC_PAPERS, "sync-papers", papers, device.own.papers, |device| device.own.papers = !device.own.papers));
         }
         _ => {}
     }

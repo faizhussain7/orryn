@@ -10,8 +10,8 @@ android {
         applicationId = "com.mfhapps.orryn"
         minSdk = 31
         targetSdk = 36
-        versionCode = 47
-        versionName = "7.3.5"
+        versionCode = 48
+        versionName = "7.4.0"
 
         ndk {
             abiFilters += listOf("arm64-v8a")
@@ -50,6 +50,10 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
+}
+
+dependencies {
+    implementation("com.google.mlkit:text-recognition:16.0.1")
 }
 
 tasks.named("preBuild") {

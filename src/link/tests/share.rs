@@ -41,7 +41,7 @@ impl Both {
 }
 
 fn all(state: &SharedState) -> BTreeSet<(Key, String)> {
-    let entries = OrrynState::index(state).entries.into_iter();
+    let entries = OrrynState::index(state, &Kind::ALL.into()).entries.into_iter();
     entries.map(|Entry { key, print, .. }| (key, print)).collect()
 }
 

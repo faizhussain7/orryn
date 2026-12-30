@@ -1,4 +1,5 @@
 mod loan;
+mod own;
 mod share;
 
 use std::net::{Ipv4Addr, SocketAddr, TcpListener};
@@ -165,6 +166,7 @@ fn computer(replies: &[&str], tasks: bool) -> Pair {
         tasks,
         sync: false,
         clouds: true,
+        own: Default::default(),
     };
     {
         let mut state = computer.state.write();
@@ -175,6 +177,7 @@ fn computer(replies: &[&str], tasks: bool) -> Pair {
     let mut account = Account::new(Service::Computer, &format!("127.0.0.1:{}", serving.port), &key);
     account.name = "Desk".into();
     account.tasks = true;
+    account.personal = true;
     account.models = vec![Model { id: "now".into(), name: "Big".into(), tools: true, ..Model::default() }];
     Pair { computer, account }
 }

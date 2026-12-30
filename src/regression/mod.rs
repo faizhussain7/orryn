@@ -2,6 +2,7 @@ mod cloud;
 mod helpers;
 mod live;
 mod pages;
+mod personal;
 mod phone;
 mod programs;
 mod projects;

@@ -16,16 +16,20 @@ use crate::link::Device;
 use crate::link::things::{Grave, Key, Kind, Tie};
 use crate::mcp::Server;
 use crate::paths;
+use crate::personal::Personal;
 use crate::notes::Meeting;
 use crate::projects::Project;
 use crate::screen::{learned::Task, steps::Step};
 use crate::skills::{Origin, Skill, served};
 use crate::storage;
 use crate::ahead::Ahead;
+use crate::nudges::Nudges;
 use crate::suggest::Starters;
 
+mod personal;
 mod together;
 
+pub use personal::Joined;
 pub use together::Brought;
 
 const TASKS: usize = 60;
@@ -119,6 +123,12 @@ pub struct AppSettings {
     pub graphics: bool,
     #[serde(default = "enabled")]
     pub look_ahead: bool,
+    #[serde(default = "enabled")]
+    pub use_personal: bool,
+    #[serde(default = "enabled")]
+    pub reminders: bool,
+    #[serde(default = "enabled")]
+    pub expiry_alerts: bool,
     #[serde(default)]
     pub pointer: crate::screen::show::Pace,
     #[serde(default)]
@@ -194,6 +204,9 @@ impl Default for AppSettings {
             go_easy: true,
             graphics: true,
             look_ahead: true,
+            use_personal: true,
+            reminders: true,
+            expiry_alerts: true,
             pointer: crate::screen::show::Pace::default(),
             share: false,
             own_id: String::new(),
@@ -339,9 +352,11 @@ impl ChatSession {
 pub struct OrrynState {
     pub settings: AppSettings,
     pub memories: Vec<MemoryItem>,
+    pub personal: Personal,
     pub sessions: Vec<ChatSession>,
     pub starters: Vec<Starters>,
     pub ahead: Ahead,
+    pub nudges: Nudges,
     pub tasks: Vec<Task>,
     pub servers: Vec<Server>,
     pub clouds: Vec<Account>,
@@ -415,6 +430,7 @@ impl OrrynState {
         );
 
         let ahead = storage::load_vault::<Ahead>(&dir, storage::AHEAD_ENC, storage::AHEAD_PLAIN, &key);
+        let nudges = storage::load_vault::<Nudges>(&dir, storage::NUDGES_ENC, storage::NUDGES_PLAIN, &key);
         let tasks = storage::load_vault::<Task>(&dir, storage::TASKS_ENC, storage::TASKS_PLAIN, &key);
         let servers = storage::load_vault::<Server>(&dir, storage::SERVERS_ENC, storage::SERVERS_PLAIN, &key);
         let clouds = storage::load_vault::<Account>(&dir, storage::CLOUDS_ENC, storage::CLOUDS_PLAIN, &key);
@@ -425,9 +441,13 @@ impl OrrynState {
         let ties = storage::load_vault::<Tie>(&dir, storage::TIES_ENC, storage::TIES_PLAIN, &key);
         let graves = storage::load_vault::<Grave>(&dir, storage::GRAVES_ENC, storage::GRAVES_PLAIN, &key);
 
+        let (personal, personal_warning) = Personal::load(&dir, &key);
+
         let mut state = Self {
+            personal,
             starters: starters.items,
             ahead: ahead.items.into_iter().next().unwrap_or_default(),
+            nudges: nudges.items.into_iter().next().unwrap_or_default(),
             tasks: tasks.items,
             servers_locked: servers.locked,
             servers: servers.items,
@@ -444,7 +464,7 @@ impl OrrynState {
             brought: Vec::new(),
             skills: crate::skills::all(),
             settings,
-            storage_warning: memories.warning.or(sessions.warning).or(projects.warning),
+            storage_warning: memories.warning.or(sessions.warning).or(projects.warning).or(personal_warning),
             graphics_failed,
             memories_locked: memories.locked,
             sessions_locked: sessions.locked,
@@ -475,9 +495,11 @@ impl OrrynState {
         Self {
             settings: AppSettings::default(),
             memories: Vec::new(),
+            personal: Personal::default(),
             sessions: Vec::new(),
             starters: Vec::new(),
             ahead: Ahead::default(),
+            nudges: Nudges::default(),
             tasks: Vec::new(),
             servers: Vec::new(),
             clouds: Vec::new(),
@@ -827,6 +849,8 @@ impl OrrynState {
                 any_rules: known.any_rules,
                 levels: std::mem::take(&mut known.levels),
                 sync: known.sync && !account.base.is_empty(),
+                own: if account.base.is_empty() { Default::default() } else { known.own },
+                personal: account.personal || known.personal,
                 ..account
             };
             *known = fresh;
@@ -847,7 +871,7 @@ impl OrrynState {
         let before = account.clone();
         change(account);
         let changed = *account != before;
-        let left = before.sync && !account.sync;
+        let left = !before.shares().is_subset(&account.shares());
         if changed {
             self.write_clouds();
         }
@@ -899,7 +923,7 @@ impl OrrynState {
         let before = device.clone();
         change(device);
         let changed = *device != before;
-        let left = before.sync && !device.sync;
+        let left = !before.shares().is_subset(&device.shares());
         if changed {
             self.write_devices();
         }
@@ -929,6 +953,15 @@ impl OrrynState {
     fn write_starters(&mut self) {
         if !self.ephemeral {
             let result = write_vault(false, storage::STARTERS_ENC, &self.starters);
+            self.note_save(&result);
+        }
+    }
+
+    pub fn change_nudges(&mut self, change: impl FnOnce(&mut Nudges)) {
+        let before = self.nudges.clone();
+        change(&mut self.nudges);
+        if self.nudges != before && !self.ephemeral {
+            let result = write_vault(false, storage::NUDGES_ENC, std::slice::from_ref(&self.nudges));
             self.note_save(&result);
         }
     }

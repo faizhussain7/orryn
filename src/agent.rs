@@ -619,7 +619,7 @@ impl Worker {
         if let Some(project) = &mut project {
             self.open_project(project, &mut material);
         }
-        if !self.may_send_memories(memory_count) {
+        if !self.may_send_memories(!memory_context.is_empty()) {
             memory_context.clear();
             memory_count = 0;
         }
@@ -635,6 +635,7 @@ impl Worker {
             crate::state::refresh_skills(&self.state);
             let all = Added::of(&self.state.read());
             let all = if lent { all.alone() } else { all };
+            let all = if self.sends_freely(Kind::Memories) { all } else { all.unnamed() };
             let codes = self.gate.outside() && (device_tools || web_tools);
             if codes { all.with_code(device_tools, web_tools) } else { all }
         } else {

@@ -10,6 +10,7 @@ use crate::link::Device;
 use crate::link::find::Found;
 use crate::link::meet::Stage as Meeting;
 use crate::models::{ModelStatus, RepoFacts};
+use crate::nudges::Nudge;
 use crate::screen::show;
 
 type Scene = (&'static str, fn(&mut App));
@@ -60,6 +61,12 @@ pub const SCENES: &[Scene] = &[
         shelf(app);
         bright(app);
     }),
+    ("nudge", |app| reminder(app, Nudge::Personalize)),
+    ("nudge-light", |app| {
+        reminder(app, Nudge::Backup);
+        bright(app);
+    }),
+    ("nudge-cloud", |app| reminder(app, Nudge::Cloud)),
     ("home-ahead", ahead),
     ("home-ahead-light", |app| {
         ahead(app);
@@ -190,6 +197,38 @@ pub const SCENES: &[Scene] = &[
         setting(app, Page::Cloud);
         app.clouds.open = Some("plan".into());
         app.clouds.welcome = true;
+    }),
+    ("set-personalize", |app| {
+        personal(app);
+        setting(app, Page::Personalize);
+    }),
+    ("set-personalize-light", |app| {
+        personal(app);
+        setting(app, Page::Personalize);
+        bright(app);
+    }),
+    ("set-personalize-none", |app| setting(app, Page::Personalize)),
+    ("set-paper-new", |app| {
+        personal(app);
+        setting(app, Page::Personalize);
+        let scan = crate::personal::scan::Scan {
+            sort: Some(crate::personal::Sort::Licence),
+            name: "SARA KHAN".into(),
+            number: "D 0000 111".into(),
+            expires: chrono::NaiveDate::from_ymd_opt(2031, 3, 14),
+            unsure: false,
+        };
+        let copy = crate::personal::Copy::new("licence-front.jpg", Default::default());
+        app.personal.paper.get_or_insert_default().take(crate::personal::intake::Taken { copy, scan }, None);
+    }),
+    ("set-paper-reading", |app| {
+        setting(app, Page::Personalize);
+        app.personal.reading = true;
+    }),
+    ("paper-open", |app| {
+        personal(app);
+        setting(app, Page::Personalize);
+        app.viewer = Some(super::viewer::Viewer::of_paper(vec![sunset("Passport")], "pass".into()));
     }),
     ("set-devices", |app| {
         devices(app);
@@ -506,13 +545,13 @@ pub const SCENES: &[Scene] = &[
     ("set-replies", |app| setting(app, Page::Replies)),
     ("set-web", |app| setting(app, Page::Web)),
     ("set-general", |app| setting(app, Page::General)),
-    ("set-alerts", |app| setting(app, Page::Alerts)),
     ("set-permissions", |app| setting(app, Page::Permissions)),
     ("set-storage", |app| {
         app.disk = super::Disk { models: 5_900_000_000, partial: 420_000_000, update: 96_000_000 };
         app.unfolded = Some("Speed limit");
         setting(app, Page::Storage);
     }),
+    ("set-alerts", |app| setting(app, Page::Alerts)),
     ("set-backup", |app| setting(app, Page::Backup)),
     ("set-backup-file", |app| {
         setting(app, Page::Backup);
@@ -997,6 +1036,7 @@ fn devices(app: &mut App) {
         tasks: true,
         sync: true,
         clouds: true,
+        own: Default::default(),
     };
     let desk = one(
         "desk",
@@ -1104,6 +1144,48 @@ fn done(app: &mut App) {
         messages: vec![message],
         ..Default::default()
     }];
+}
+
+fn personal(app: &mut App) {
+    use crate::personal::{Copy, Document, Owner, Person, Profile, Sort};
+    let photo = crate::photo::portrait(&sunset("me").bytes).unwrap_or_default();
+    let profile = Profile {
+        name: "Sara Khan".into(),
+        written: "سارة خان".into(),
+        city: "Rome".into(),
+        work: "Nurse at a children's hospital".into(),
+        answers: "Short, with metric units".into(),
+        photo,
+        changed_at: 1,
+    };
+    let person = |id: &str, name: &str, relation: &str| Person { id: id.into(), name: name.into(), relation: relation.into(), ..Person::default() };
+    let today = chrono::Local::now().date_naive();
+    let paper = |id: &str, sort: Sort, left: i64| Document {
+        id: id.into(),
+        sort,
+        name: "SARA KHAN".into(),
+        number: "X0000000".into(),
+        expires: Some(today + chrono::Duration::days(left)),
+        copies: vec![Copy::new("scan.jpg", sunset("scan").bytes)],
+        ..Document::default()
+    };
+    let omar = person("omar", "Omar Khan", "Brother");
+    let mut state = app.state.write();
+    state.personal.papers = vec![
+        paper("id", Sort::ResidentId, 24),
+        paper("pass", Sort::Passport, 1240),
+        Document { owner: Some(Owner::from(&omar)), ..paper("licence", Sort::Licence, -12) },
+    ];
+    state.personal.people = vec![omar, person("lina", "Lina Haddad", "Daughter")];
+    state.personal.profile = profile.clone();
+    drop(state);
+    app.personal = super::settings::Personalize::of(&profile);
+}
+
+fn reminder(app: &mut App, nudge: Nudge) {
+    home(app);
+    shelf(app);
+    app.sheet = Some(Sheet::Nudge(nudge));
 }
 
 fn setting(app: &mut App, page: Page) {

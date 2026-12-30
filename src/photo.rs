@@ -12,6 +12,7 @@ use crate::llm::Photo;
 pub const MOST: usize = 4;
 const LONGEST: u32 = 1280;
 const LARGE: u32 = 2400;
+const FACE: u32 = 384;
 const QUALITY: u8 = 88;
 const APPLE: &[&[u8]] = &[b"heic", b"heix", b"hevc", b"heim", b"heis", b"mif1", b"msf1", b"avif"];
 
@@ -39,15 +40,36 @@ pub fn large(bytes: &[u8]) -> Result<Arc<[u8]>, String> {
     sized(bytes, LARGE)
 }
 
-fn sized(bytes: &[u8], longest: u32) -> Result<Arc<[u8]>, String> {
+pub fn portrait(bytes: &[u8]) -> Result<Arc<[u8]>, String> {
+    let picture = opened(bytes)?;
+    let side = picture.width().min(picture.height());
+    let (left, top) = ((picture.width() - side) / 2, (picture.height() - side) / 4);
+    pressed(picture.crop_imm(left, top, side, side).resize_exact(FACE, FACE, FilterType::Triangle))
+}
+
+fn opened(bytes: &[u8]) -> Result<DynamicImage, String> {
     let converted = foreign(bytes).then(|| crate::platform::to_jpeg(bytes)).transpose()?;
-    let picture = decode(converted.as_deref().unwrap_or(bytes))
-        .map_err(|_| "This picture couldn't be opened. It may be damaged or of a kind Orryn can't read.")?;
+    decode(converted.as_deref().unwrap_or(bytes))
+        .map_err(|_| "This picture couldn't be opened. It may be damaged or of a kind Orryn can't read.".into())
+}
+
+fn sized(bytes: &[u8], longest: u32) -> Result<Arc<[u8]>, String> {
+    let picture = opened(bytes)?;
     let picture = if picture.width().max(picture.height()) > longest {
         picture.resize(longest, longest, FilterType::Triangle)
     } else {
         picture
     };
+    pressed(picture)
+}
+
+pub fn from_pixels(width: u32, height: u32, pixels: &[u8]) -> Result<Arc<[u8]>, String> {
+    let colours = pixels.as_chunks::<4>().0.iter().flat_map(|[r, g, b, _]| [*r, *g, *b]).collect();
+    let picture = RgbImage::from_raw(width, height, colours).ok_or("The page could not be drawn")?;
+    pressed(DynamicImage::ImageRgb8(picture))
+}
+
+fn pressed(picture: DynamicImage) -> Result<Arc<[u8]>, String> {
     let mut out = Vec::new();
     JpegEncoder::new_with_quality(&mut out, QUALITY)
         .encode_image(&on_white(picture))

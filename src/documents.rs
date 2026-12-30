@@ -324,6 +324,17 @@ fn pdf(path: &Path, limit: usize) -> Result<String, String> {
     let options = lopdf::LoadOptions::with_max_decompressed_size(PART_BYTES as usize);
     let document = lopdf::Document::load_with_options(path, options)
         .map_err(|e| format!("That PDF could not be opened: {e}"))?;
+    Ok(typed(&document, limit))
+}
+
+pub fn pdf_text(bytes: &[u8], limit: usize) -> Result<String, String> {
+    let options = lopdf::LoadOptions::with_max_decompressed_size(PART_BYTES as usize);
+    let document = lopdf::Document::load_mem_with_options(bytes, options)
+        .map_err(|e| format!("That PDF could not be opened: {e}"))?;
+    Ok(typed(&document, limit))
+}
+
+fn typed(document: &lopdf::Document, limit: usize) -> String {
     let mut text = String::new();
     for page in document.get_pages().into_keys() {
         if let Ok(found) = document.extract_text_with_limit(&[page], PART_BYTES as usize) {
@@ -334,7 +345,7 @@ fn pdf(path: &Path, limit: usize) -> Result<String, String> {
             break;
         }
     }
-    Ok(text)
+    text
 }
 
 type Archive = zip::ZipArchive<std::fs::File>;

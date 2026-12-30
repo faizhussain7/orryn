@@ -7,6 +7,9 @@ mod fetch;
 mod mcp;
 mod own;
 mod pages;
+mod papers;
+mod people;
+mod personalize;
 mod routines;
 pub(super) mod rows;
 mod skills;
@@ -19,6 +22,7 @@ use rune_kit::Kit;
 use super::theme::{self, Pal, display, icon_button, label, strong};
 use super::{App, COLUMN, Layout, MOBILE, Tab, icons, logo, motion};
 use crate::device::human_bytes;
+use crate::state::OrrynState;
 use crate::update::supported;
 use crate::voice::Setup;
 pub use backup::Safe;
@@ -26,6 +30,8 @@ pub use cloud::{Clouds, traits};
 pub use devices::Devices;
 pub use mcp::Services;
 pub use own::{Own, Sort};
+use personalize::me;
+pub use personalize::Personalize;
 pub use routines::Draft;
 use rows::card;
 pub use skills::Shelf;
@@ -35,6 +41,7 @@ const LIST_W: f32 = 236.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
+    Personalize,
     Assistant,
     Voice,
     Routines,
@@ -76,6 +83,7 @@ const GROUPS: [&[Page]; 3] = [
 impl Page {
     pub fn title(self) -> &'static str {
         match self {
+            Page::Personalize => "Personalize",
             Page::Assistant => "Assistant",
             Page::Voice => "Voice",
             Page::Routines => "Routines",
@@ -98,8 +106,9 @@ impl Page {
         }
     }
 
-    fn glyph(self) -> &'static rune::Icon {
+    pub fn glyph(self) -> &'static rune::Icon {
         match self {
+            Page::Personalize => &icons::PERSON,
             Page::Assistant => &icons::TOOL,
             Page::Voice => &icons::MIC,
             Page::Routines => &icons::ROUTINE,
@@ -124,6 +133,20 @@ impl Page {
 
     fn here(self) -> bool {
         self != Page::Updates || supported()
+    }
+
+    fn unseen(self, state: &OrrynState) -> bool {
+        let used = match self {
+            Page::Voice => state.nudges.spoke || state.settings.hey_orryn,
+            Page::Routines => !state.settings.routines.is_empty(),
+            Page::Cloud => state.accounts().next().is_some(),
+            Page::Devices => !state.friends().is_empty(),
+            Page::Mcp => !state.servers.is_empty(),
+            Page::Skills => !state.skills.is_empty(),
+            Page::Backup => state.nudges.backed_up_at > 0,
+            _ => return false,
+        };
+        state.settings.reminders && !used && !state.nudges.opened.contains(&format!("{self:?}"))
     }
 
     fn value(self, app: &App) -> String {
@@ -170,6 +193,10 @@ fn counted(some: usize) -> String {
 }
 
 const FIND: &[(&str, Page, &str)] = &[
+    ("Your name and photo", Page::Personalize, "me profile picture personalize personalise account city work about"),
+    ("How you like answers", Page::Personalize, "style tone short long personalize"),
+    ("Your people", Page::Personalize, "family wife husband son daughter mother father friend relation"),
+    ("My documents", Page::Personalize, "passport id card resident licence license visa insurance scan expiry expires number file"),
     ("Memory", Page::Assistant, "vault facts remember"),
     ("Search by meaning", Page::Assistant, "find chats files similar semantic history"),
     ("Device tools", Page::Assistant, "apps files phone computer"),
@@ -195,6 +222,8 @@ const FIND: &[(&str, Page, &str)] = &[
     ("Carry on with a model on this device", Page::Cloud, "limit offline fallback switch local"),
     ("Your devices", Page::Devices, "phone computer mac windows link connect pair share remote local network wifi lan"),
     ("Use the models of another device", Page::Devices, "bigger model from phone computer borrow remote"),
+    ("Sync chats and memories", Page::Devices, "same on both share copy other device"),
+    ("Sync me and my documents", Page::Devices, "personalize people papers passport id same on both phone computer"),
     ("Give another device tasks", Page::Devices, "remote control work from phone computer search errand"),
     ("MCP services", Page::Mcp, "connect server tools link notion github linear connector app sign in key"),
     ("Tool permissions of a service", Page::Mcp, "allow ask off approve"),
@@ -216,6 +245,8 @@ const FIND: &[(&str, Page, &str)] = &[
     ("Open at login", Page::General, "start startup"),
     ("Keyboard shortcuts", Page::General, "keys"),
     ("Model notifications", Page::Alerts, "alerts test sound"),
+    ("Before a document expires", Page::Alerts, "passport id licence expiry date reminder"),
+    ("Tips to set things up", Page::Alerts, "reminders suggestions dialog dots nudge"),
     ("Permissions", Page::Permissions, "allow access contacts calendar files location"),
     ("Save a backup", Page::Backup, "export password encrypted copy move new phone computer"),
     ("Bring back a backup", Page::Backup, "restore import transfer"),
@@ -247,8 +278,11 @@ impl App {
             self.go(Tab::Settings, tx);
         }
         self.turned = 1.0;
-        self.setting = Some(page);
         self.leave_pages();
+        self.setting = Some(page);
+        self.state.write().change_nudges(|nudges| {
+            nudges.opened.insert(format!("{page:?}"));
+        });
         self.draft = None;
         if page == Page::Devices {
             self.ask_devices();
@@ -266,6 +300,8 @@ impl App {
 
     fn leave_pages(&mut self) {
         self.unfolded = None;
+        self.keep_about(true);
+        self.personal.leave();
         self.services.leave();
         self.shelf.leave();
         self.clouds.leave();
@@ -299,6 +335,9 @@ fn entry(app: &App, pal: &Pal, page: Page, split: bool, on: bool) -> El {
         })
         .child(icon(page.glyph(), 18.0).color(if on { pal.accent } else { ink }).shrink())
         .child(label(title, 14.0, pal.text).grow(1.0).min_w(0.0).truncate());
+    if !on && page.unseen(&app.state.read()) {
+        line = line.child(el().size(7.0, 7.0).radius(3.5).fill(pal.accent).shrink());
+    }
     if split {
         line = line.h(38.0).px(12.0).radius(12.0).hover(pal.raised.alpha(0.5));
         return if on { line.fill(pal.raised) } else { line };
@@ -362,11 +401,11 @@ fn finder(app: &App, pal: &Pal, kit: &Kit) -> El {
 }
 
 fn list(app: &App, pal: &Pal, kit: &Kit, split: bool) -> El {
-    let shown = if split { app.setting.or(Some(Page::Assistant)) } else { None };
+    let shown = if split { app.setting.or(Some(Page::Personalize)) } else { None };
     let query = app.setting_search.text.trim();
     let mut all = col().w_full().gap(if split { 12.0 } else { 16.0 }).shrink();
     if query.is_empty() && !split {
-        all = all.child(identity(pal, split, false));
+        all = all.child(me(app, pal, split, false));
     }
     all = all.child(finder(app, pal, kit));
     if !query.is_empty() {
@@ -410,7 +449,7 @@ fn list(app: &App, pal: &Pal, kit: &Kit, split: bool) -> El {
         return all.child(card(pal, lines));
     }
     if split {
-        all = all.child(identity(pal, split, shown == Some(Page::About)));
+        all = all.child(me(app, pal, split, shown == Some(Page::Personalize)));
     }
     for group in GROUPS {
         let lines = group
@@ -423,7 +462,7 @@ fn list(app: &App, pal: &Pal, kit: &Kit, split: bool) -> El {
             card(pal, lines)
         });
     }
-    all
+    all.child(identity(pal, split, shown == Some(Page::About)))
 }
 
 pub fn bar(app: &App, pal: &Pal) -> Option<El> {
@@ -468,7 +507,7 @@ pub fn view(app: &App, pal: &Pal, kit: &Kit, layout: Layout) -> El {
     };
     let open = |page: Page, width: f32| pages::page(app, pal, kit, page, width);
     if split {
-        let page = app.setting.unwrap_or(Page::Assistant);
+        let page = app.setting.unwrap_or(Page::Personalize);
         let space = layout.content_w - LIST_W - 1.0;
         let width = (space - 48.0).min(COLUMN);
         return row()
@@ -548,7 +587,7 @@ mod tests {
 
     #[test]
     fn every_page_can_be_searched_and_reached() {
-        for page in GROUPS.iter().flat_map(|group| group.iter()).chain([&Page::About]) {
+        for page in GROUPS.iter().flat_map(|group| group.iter()).chain([&Page::Personalize, &Page::About]) {
             assert!(FIND.iter().any(|(_, at, _)| at == page), "{page:?} cannot be found");
         }
         assert!(found("dark").iter().any(|(_, page)| *page == Page::General));

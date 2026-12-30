@@ -1,5 +1,7 @@
 use std::path::Path;
 
+use crate::personal::papers::KEPT;
+
 const PHONE: &str = "Phone storage";
 const HOME: &str = "Home";
 const FOLDERS: usize = 4;
@@ -84,6 +86,9 @@ pub fn of(text: &str) -> Option<Place> {
 
 pub fn named(path: &str) -> Place {
     let path = path.trim();
+    if let Some((shelf, name)) = path.strip_prefix(KEPT).map(|name| (KEPT.trim_end_matches('/'), name)) {
+        return Place { name: name.into(), within: shelf.into(), folder: false };
+    }
     of(path).or_else(|| told("", path, &['/', '\\'], path.ends_with('/'))).unwrap_or_else(|| Place {
         name: path.into(),
         within: String::new(),

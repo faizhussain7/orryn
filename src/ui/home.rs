@@ -21,6 +21,7 @@ const ABOUT_PHOTO: [(Kind, &str); 4] = [
     (Kind::Plan, "Make a list of everything shown here"),
 ];
 const DESK: f32 = 720.0;
+const LONGEST_NAME: usize = 16;
 const TWO_LISTS: f32 = 560.0;
 const ORB_ROOM: f32 = 420.0;
 const CARDS_ROOM: f32 = 250.0;
@@ -32,6 +33,15 @@ fn greeting(hour: u32) -> &'static str {
         12..=16 => "Good afternoon",
         17..=21 => "Good evening",
         _ => "Still up?",
+    }
+}
+
+fn called(greeting: &str, state: &OrrynState) -> String {
+    let name = state.personal.profile.name.split_whitespace().next().filter(|name| name.chars().count() <= LONGEST_NAME);
+    match name.filter(|_| state.settings.use_personal) {
+        Some(name) if greeting.ends_with('?') => format!("{}, {name}?", greeting.trim_end_matches('?')),
+        Some(name) => format!("{greeting}, {name}"),
+        None => greeting.to_string(),
     }
 }
 
@@ -390,7 +400,7 @@ fn hello(app: &App, pal: &Pal, ready: bool, size: f32) -> El {
         .min_w(0.0)
         .transition(arrive())
         .enter_delay(0.04)
-        .child(display(greeting(app.hour()), size, pal.text))
+        .child(display(called(greeting(app.hour()), &app.state.read()), size, pal.text).wrap())
         .child(label(promise(&app.state.read(), ready), 13.5, pal.secondary).wrap())
         .children(super::projects::chip(app, pal).map(|chip| row().w_full().pt(6.0).child(chip)))
 }
@@ -615,7 +625,7 @@ pub(super) fn standing(app: &App) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::promise;
+    use super::{called, promise};
     use crate::cloud::{Account, Model, Service, model_id};
     use crate::state::OrrynState;
 
@@ -626,6 +636,19 @@ mod tests {
         state.use_model(model_id(&account.id, "large"));
         state.clouds.push(account);
         promise(&state, true)
+    }
+
+    #[test]
+    fn the_user_is_greeted_by_first_name() {
+        let mut state = OrrynState::ephemeral();
+        let greet = |state: &OrrynState| (called("Good morning", state), called("Still up?", state));
+        assert_eq!(greet(&state), ("Good morning".into(), "Still up?".into()));
+        for (name, first) in [("Sara Khan", "Sara"), ("سارة خان", "سارة")] {
+            state.personal.profile.name = name.into();
+            assert_eq!(greet(&state), (format!("Good morning, {first}"), format!("Still up, {first}?")));
+        }
+        state.settings.use_personal = false;
+        assert_eq!(greet(&state).0, "Good morning");
     }
 
     #[test]

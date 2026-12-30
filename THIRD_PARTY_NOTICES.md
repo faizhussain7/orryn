@@ -24,6 +24,7 @@ under its own license.
 | Vulkan and SPIR-V headers (graphics card support on Windows) | Apache-2.0 OR MIT | <https://github.com/KhronosGroup/Vulkan-Headers>, <https://github.com/KhronosGroup/SPIRV-Headers> |
 | argon2 and chacha20poly1305 (encryption and backups) | MIT OR Apache-2.0 | <https://github.com/RustCrypto> |
 | image (preparing photos) | MIT OR Apache-2.0 | <https://github.com/image-rs/image> |
+| ML Kit text recognition (reading scans on Android), with Google Play services base, AndroidX, Kotlin and Firebase support libraries | [ML Kit terms](https://developers.google.com/ml-kit/terms), Android SDK license and Apache-2.0 | <https://developers.google.com/ml-kit> |
 | Gradle Wrapper | Apache-2.0 | <https://gradle.org> |
 
 The Windows app comes with Microsoft's Visual C++ runtime files, which stay under

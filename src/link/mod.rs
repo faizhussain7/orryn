@@ -12,6 +12,7 @@ pub mod things;
 mod wire;
 
 use std::borrow::Cow;
+use std::collections::BTreeSet;
 use std::net::{IpAddr, Ipv4Addr, UdpSocket};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -26,6 +27,7 @@ use crate::cloud::{Account, Model, Service};
 use crate::llm::{ChatMsg, GenerationStats, Wish};
 use crate::models::ModelInfo;
 use crate::state::{OrrynState, SharedState};
+use things::{Kind, Own};
 
 pub const PORT: u16 = 47_632;
 pub const SERVES: bool = cfg!(not(any(target_os = "android", target_os = "ios")));
@@ -52,6 +54,8 @@ pub struct Device {
     pub sync: bool,
     #[serde(default = "yes")]
     pub clouds: bool,
+    #[serde(default, skip_serializing_if = "Own::none")]
+    pub own: Own,
 }
 
 impl Device {
@@ -66,7 +70,12 @@ impl Device {
             tasks: true,
             sync: false,
             clouds: true,
+            own: Own::default(),
         }
+    }
+
+    pub fn shares(&self) -> BTreeSet<Kind> {
+        things::shared(self.sync, self.own)
     }
 
     fn account(&self, base: &str) -> Account {
@@ -92,6 +101,8 @@ struct Here {
     models: Vec<Offer>,
     #[serde(default)]
     tasks: bool,
+    #[serde(default)]
+    personal: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -185,6 +196,7 @@ enum Asked<'a> {
     Answer { id: u64, yes: bool },
     Stop,
     Index,
+    Own,
     Fetch(Vec<things::Key>),
     Picture(String),
     Keep(Vec<things::Change>),
@@ -314,7 +326,7 @@ pub fn part(id: &str, state: &SharedState) {
 }
 
 fn learnt(id: &str, here: Here, state: &SharedState) {
-    let Here { name, system, model, models, tasks } = here;
+    let Here { name, system, model, models, tasks, personal } = here;
     let offers = if models.is_empty() { model.into_iter().collect() } else { models };
     let models: Vec<Model> = offers.into_iter().map(Model::from).collect();
     standby::note(id);
@@ -323,6 +335,7 @@ fn learnt(id: &str, here: Here, state: &SharedState) {
         account.name = tidy(&name);
         account.system = tidy(&system);
         account.tasks = tasks;
+        account.personal = personal;
         account.models = models;
     });
     state.follow_offer(id);
@@ -400,6 +413,7 @@ impl OrrynState {
                 tasks: true,
                 sync: false,
                 clouds: true,
+                own: Own::default(),
             })
             .collect();
         new.into_iter().for_each(|device| self.add_device(device));

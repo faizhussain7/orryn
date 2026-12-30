@@ -3456,6 +3456,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "objc2-vision"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bfc194758a2d5d7540b1ad283bfb9ca318ec608991892326e95b428230b2689b"
+dependencies = [
+ "objc2 0.6.5",
+ "objc2-core-foundation",
+ "objc2-foundation 0.3.2",
+]
+
+[[package]]
 name = "objc2-web-kit"
 version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3539,7 +3550,7 @@ dependencies = [
 
 [[package]]
 name = "orryn"
-version = "7.3.5"
+version = "7.4.0"
 dependencies = [
  "argon2",
  "base64 0.22.1",
@@ -3568,10 +3579,12 @@ dependencies = [
  "objc2-av-foundation",
  "objc2-contacts 0.3.2",
  "objc2-core-foundation",
+ "objc2-core-graphics",
  "objc2-core-location 0.3.2",
  "objc2-event-kit",
  "objc2-foundation 0.3.2",
  "objc2-photos",
+ "objc2-vision",
  "objc2-web-kit",
  "open",
  "parking_lot 0.13.0",

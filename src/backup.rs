@@ -11,9 +11,10 @@ use zip::write::SimpleFileOptions;
 use crate::crypto::VaultKey;
 use crate::mcp::Server;
 use crate::pagelib::{self, Saved};
+use crate::personal::{Document, Person, Personal, Profile};
 use crate::projects::Project;
 use crate::skills::{self, Draft, Origin};
-use crate::state::{AppSettings, ChatSession, MemoryItem, SharedState};
+use crate::state::{AppSettings, ChatSession, Joined, MemoryItem, SharedState};
 
 pub const EXTENSION: &str = "orryn";
 pub const SHORTEST: usize = 8;
@@ -28,6 +29,7 @@ const MOST_ROUNDS: u32 = 12;
 const LARGEST_PART: u64 = 256 * 1024 * 1024;
 const PICTURES: &str = "pictures/";
 const SKILLS: &str = "skills/";
+const COPIES: &str = "documents/";
 
 const CHATS_PART: &str = "chats.json";
 const MEMORIES_PART: &str = "memories.json";
@@ -36,6 +38,9 @@ const SETTINGS_PART: &str = "settings.json";
 const SERVICES_PART: &str = "services.json";
 const PROJECTS_PART: &str = "projects.json";
 const SKILLS_PART: &str = "skills.json";
+const PROFILE_PART: &str = "profile.json";
+const PEOPLE_PART: &str = "people.json";
+const PAPERS_PART: &str = "documents.json";
 
 #[derive(Default, Serialize, Deserialize)]
 pub struct Contents {
@@ -46,6 +51,8 @@ pub struct Contents {
     pub services: Vec<Server>,
     #[serde(default)]
     pub projects: Vec<Project>,
+    #[serde(skip)]
+    pub personal: Personal,
     #[serde(skip)]
     pub skills: Vec<Draft>,
     #[serde(skip)]
@@ -69,6 +76,7 @@ pub struct Added {
     pub pages: usize,
     pub services: usize,
     pub skills: usize,
+    pub personal: Joined,
 }
 
 impl Added {
@@ -82,6 +90,9 @@ impl Added {
             count(self.chats, "chat", "chats"),
             count(self.projects, "project", "projects"),
             count(self.memories, "memory", "memories"),
+            self.personal.about.then(|| "your details".to_string()),
+            count(self.personal.people, "person", "people"),
+            count(self.personal.papers, "document", "documents"),
             count(self.pages, "saved page", "saved pages"),
             count(self.services, "service", "services"),
             count(self.skills, "skill", "skills"),
@@ -151,6 +162,12 @@ fn pack(contents: &Contents) -> Result<Vec<u8>, String> {
     put(SETTINGS_PART, &json(serde_json::to_vec(&contents.settings))?)?;
     put(SERVICES_PART, &json(serde_json::to_vec(&contents.services))?)?;
     put(PROJECTS_PART, &json(serde_json::to_vec(&contents.projects))?)?;
+    put(PROFILE_PART, &json(serde_json::to_vec(&contents.personal.profile))?)?;
+    put(PEOPLE_PART, &json(serde_json::to_vec(&contents.personal.people))?)?;
+    put(PAPERS_PART, &json(serde_json::to_vec(&contents.personal.papers))?)?;
+    for copy in contents.personal.papers.iter().flat_map(|paper| &paper.copies).filter(|copy| !copy.bytes.is_empty()) {
+        put(&format!("{COPIES}{}", copy.id), &copy.bytes)?;
+    }
     let listed: Vec<Listed> = contents
         .skills
         .iter()
@@ -185,16 +202,28 @@ fn unpack(plain: &[u8]) -> Result<Contents, String> {
     fn part<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, String> {
         serde_json::from_slice(bytes).map_err(|e| format!("This backup needs a newer Orryn ({e})"))
     }
+    fn later<T: DeserializeOwned + Default>(bytes: Result<Vec<u8>, String>) -> Result<T, String> {
+        bytes.map_or_else(|_| Ok(T::default()), |bytes| part(&bytes))
+    }
     let mut contents = Contents {
         chats: part(&read(CHATS_PART)?)?,
         memories: part(&read(MEMORIES_PART)?)?,
         pages: part(&read(PAGES_PART)?)?,
         settings: part(&read(SETTINGS_PART)?)?,
-        services: read(SERVICES_PART).map_or_else(|_| Ok(Vec::new()), |bytes| part(&bytes))?,
-        projects: read(PROJECTS_PART).map_or_else(|_| Ok(Vec::new()), |bytes| part(&bytes))?,
+        services: later(read(SERVICES_PART))?,
+        projects: later(read(PROJECTS_PART))?,
+        personal: Personal {
+            profile: later::<Profile>(read(PROFILE_PART))?,
+            people: later::<Vec<Person>>(read(PEOPLE_PART))?,
+            papers: later::<Vec<Document>>(read(PAPERS_PART))?,
+            locked: false,
+        },
         ..Contents::default()
     };
-    let listed: Vec<Listed> = read(SKILLS_PART).map_or_else(|_| Ok(Vec::new()), |bytes| part(&bytes))?;
+    for copy in contents.personal.papers.iter_mut().flat_map(|paper| &mut paper.copies) {
+        copy.bytes = read(&format!("{COPIES}{}", copy.id)).unwrap_or_default().into();
+    }
+    let listed: Vec<Listed> = later(read(SKILLS_PART))?;
     for one in listed {
         let files = one.files.into_iter().map(|path| Ok((path.clone(), read(&format!("{SKILLS}{}/{path}", one.name))?)));
         contents.skills.push(Draft {
@@ -221,11 +250,15 @@ fn unpack(plain: &[u8]) -> Result<Contents, String> {
 }
 
 pub fn gather(state: &SharedState) -> Contents {
-    let (memories, chats, projects, settings, services, skills) = {
+    let (memories, chats, projects, settings, services, skills, mut personal) = {
         let state = state.read();
         let services = state.servers.iter().map(Server::without_secrets).collect();
-        (state.memories.clone(), state.sessions.clone(), state.projects.clone(), state.settings.clone(), services, state.skills.clone())
+        let (projects, personal) = (state.projects.clone(), state.personal.clone());
+        (state.memories.clone(), state.sessions.clone(), projects, state.settings.clone(), services, state.skills.clone(), personal)
     };
+    for copy in personal.papers.iter_mut().flat_map(|paper| &mut paper.copies) {
+        copy.bytes = state.read().copy_of(copy).unwrap_or_default();
+    }
     let skills =
         skills.iter().filter(|skill| skill.origin != Origin::Other).filter_map(|skill| skill.draft().ok()).collect();
     let ids: HashSet<String> =
@@ -234,7 +267,7 @@ pub fn gather(state: &SharedState) -> Contents {
         .into_iter()
         .filter_map(|id| crate::state::read_picture(&id).map(|bytes| (id, bytes.to_vec())))
         .collect();
-    Contents { memories, chats, pages: pagelib::list(), settings: Some(settings), services, projects, skills, pictures }
+    Contents { memories, chats, pages: pagelib::list(), settings: Some(settings), services, projects, personal, skills, pictures }
 }
 
 pub fn restore(contents: Contents, state: &SharedState) -> Result<Added, String> {
@@ -244,12 +277,13 @@ pub fn restore(contents: Contents, state: &SharedState) -> Result<Added, String>
 }
 
 fn restore_in(contents: Contents, state: &SharedState, home: &Path) -> Result<Added, String> {
-    let Contents { memories, chats, pages, settings, services, projects, skills, pictures } = contents;
+    let Contents { memories, chats, pages, settings, services, projects, personal, skills, pictures } = contents;
     let pages = pagelib::add(pages);
     let mut state = state.write();
     let memories = state.add_memories(memories)?;
     let chats = state.add_sessions(chats, &pictures)?;
     let projects = state.add_projects(projects);
+    let personal = state.add_personal(personal)?;
     let mut fresh = 0;
     for skill in skills.iter().filter(|skill| !skill.name.is_empty() && !home.join(&skill.name).exists()) {
         skill.install_in(home)?;
@@ -268,7 +302,7 @@ fn restore_in(contents: Contents, state: &SharedState, home: &Path) -> Result<Ad
         state.settings.take_from(settings);
         state.save_settings();
     }
-    Ok(Added { chats, projects, memories, pages, services: joined, skills: fresh })
+    Ok(Added { chats, projects, memories, pages, services: joined, skills: fresh, personal })
 }
 
 #[cfg(test)]
@@ -395,6 +429,32 @@ mod tests {
     }
 
     #[test]
+    fn personal_details_and_document_scans_come_back() {
+        use crate::personal::{Copy, Owner, Sort};
+        let from = state();
+        {
+            let mut from = from.write();
+            from.change_profile(|me| me.name = "Sara Khan".into()).unwrap();
+            from.keep_person(Person { id: "o".into(), name: "Omar Khan".into(), ..Person::default() }).unwrap();
+            let owner = Some(Owner { id: "o".into(), name: "Omar Khan".into() });
+            let copies = vec![Copy::new("front.jpg", b"a private scan".to_vec().into())];
+            from.keep_paper(Document { sort: Sort::Passport, number: "X1234567".into(), owner, copies, ..Document::default() }).unwrap();
+        }
+        let file = seal(&gather(&from), "correct horse").unwrap();
+        let to = state();
+        let added = restore(open(&file, "correct horse").unwrap(), &to).unwrap();
+        assert_eq!(added.words(), "Brought back your details, 1 person and 1 document");
+        {
+            let to = to.read();
+            assert_eq!(to.personal.titles()[0].1, "Passport (Omar Khan)");
+            let paper = &to.personal.papers[0];
+            assert_eq!((paper.number.as_str(), &to.copy_of(&paper.copies[0]).unwrap()[..]), ("X1234567", &b"a private scan"[..]));
+        }
+        let again = restore(open(&file, "correct horse").unwrap(), &to).unwrap();
+        assert_eq!(again.words(), "Everything in this backup was already here");
+    }
+
+    #[test]
     fn a_backup_from_an_older_orryn_still_opens() {
         let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
         for (name, text) in [(CHATS_PART, "[]"), (MEMORIES_PART, "[]"), (PAGES_PART, "[]"), (SETTINGS_PART, "null")] {
@@ -403,6 +463,7 @@ mod tests {
         }
         let contents = unpack(&zip.finish().unwrap().into_inner()).unwrap();
         assert!(contents.services.is_empty() && contents.skills.is_empty() && contents.projects.is_empty());
+        assert!(contents.personal.empty());
     }
 
     #[test]

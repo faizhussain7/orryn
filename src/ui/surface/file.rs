@@ -72,6 +72,7 @@ impl Scene<'_> {
         }
         let mut place = place::named(&path);
         let on = self.text(&node.on);
+        let on_this_device = on.is_empty();
         if !on.is_empty() {
             place.within = if place.within.is_empty() { on.clone() } else { format!("{on} · {}", place.within) };
         }
@@ -79,10 +80,20 @@ impl Scene<'_> {
             button(pal, format!("{key}-open"), "Open", Look::Secondary).label(format!("Open {}", place.name)),
             GenUiAction::OpenFile { path: path.clone(), on },
         );
-        let copy = act(
-            button(pal, format!("{key}-path"), "Copy path", Look::Ghost).label(format!("Copy the path of {}", place.name)),
-            GenUiAction::CopyText(path),
-        );
+        let mut actions = row().w_full().gap(super::GAP).flex_wrap().child(open);
+        if on_this_device && crate::personal::papers::scan(&path) {
+            actions = actions.child(act(
+                button(pal, format!("{key}-keep"), "Save to My documents", Look::Secondary)
+                    .label(format!("Save {} to My documents", place.name)),
+                GenUiAction::KeepFile { path: path.clone() },
+            ));
+        }
+        if !crate::personal::papers::kept(&path) {
+            actions = actions.child(act(
+                button(pal, format!("{key}-path"), "Copy path", Look::Ghost).label(format!("Copy the path of {}", place.name)),
+                GenUiAction::CopyText(path.clone()),
+            ));
+        }
         let body = col()
             .key(key)
             .w_full()
@@ -94,7 +105,7 @@ impl Scene<'_> {
                     .child(mark(pal, place.folder, 40.0))
                     .child(named(pal, &place, &self.text(node.arg(1)))),
             )
-            .child(row().w_full().gap(super::GAP).flex_wrap().child(open).child(copy));
+            .child(actions);
         self.framed(key, body)
     }
 }

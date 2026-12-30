@@ -144,6 +144,7 @@ impl App {
 
     pub fn voice_talk(&mut self, tx: &mut Tx) {
         self.sheet = None;
+        self.state.write().change_nudges(|nudges| nudges.spoke = true);
         tx.blur();
         self.at_desk(tx, |desk| desk.page());
         self.tap(tx);
@@ -156,11 +157,13 @@ impl App {
     }
 
     pub fn voice_hold(&mut self, down: bool, tx: &mut Tx) {
+        self.state.write().change_nudges(|nudges| nudges.spoke = true);
         self.at_desk(tx, |desk| desk.hold(down));
         tx.request_poll();
     }
 
     pub fn voice_dictate(&mut self, down: bool, tx: &mut Tx) {
+        self.state.write().change_nudges(|nudges| nudges.spoke = true);
         self.at_desk(tx, |desk| desk.dictate(down));
         tx.request_poll();
     }

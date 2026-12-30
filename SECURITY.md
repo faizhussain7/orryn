@@ -17,9 +17,10 @@ Only the latest release on `main` receives security fixes.
 
 ## How Orryn handles data
 
-- Chats and the photos in them, memories, saved pages, connected services, keys
-  and sign-ins, learned tasks, suggestions and the search index are encrypted at
-  rest with ChaCha20-Poly1305. Settings, skills, the model list, downloaded
+- Chats and the photos in them, memories, your details, people and documents
+  with their scans, saved pages, connected services, keys and sign-ins, learned
+  tasks, suggestions and the search index are encrypted at rest with
+  ChaCha20-Poly1305. Settings, skills, the model list, downloaded
   models, browsing data and your own files are not.
 - The vault key is protected by Android Keystore, macOS Keychain or Windows
   Credential Manager. A backup is encrypted with a key made from your password
@@ -65,6 +66,18 @@ Only the latest release on `main` receives security fixes.
 - Keeping chats in sync is off until you switch it on, on both devices. Then
   chats, memories and projects go over that same encrypted connection, and
   nothing goes to a server. Keys, sign-ins and settings are not included.
+- What you enter under Personalize goes with every chat as a few short lines, and
+  never includes a document. For My documents the model is told only the kind and
+  whose it is, such as "Passport (Sara)". It gets the name, number and expiry date
+  only when you ask what is written on one. With a cloud model your rules for
+  Memories and about you, and for My documents, apply, and both start on Ask. A
+  scan opens on your screen and is not given to the model.
+- Scans are read on the device: by Vision on a Mac, by Windows' own text
+  recognition, and on Android by Google's ML Kit, which is built into the app with
+  the part that reports usage to Google taken out. You check what was read before
+  it is saved.
+- Your details and people, and your documents, can be kept in sync between your
+  own devices. Each has its own switch, off until you turn it on on both.
 - Projects and their files are encrypted at rest like chats. In a chat of a
   project, its files follow your rule for files when you use a cloud model.
 - Meeting notes keep the microphone open until you stop them, also with the

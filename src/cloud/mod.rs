@@ -11,7 +11,7 @@ mod stream;
 mod tests;
 mod turns;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, OnceLock};
 
@@ -19,6 +19,7 @@ use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 
 use crate::agent::Wake;
+use crate::link::things::{self, Own};
 use crate::mcp::{Rule, plain};
 use crate::models::{ModelId, ModelInfo};
 use crate::reader::is_public;
@@ -288,6 +289,10 @@ pub struct Account {
     pub tasks: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub sync: bool,
+    #[serde(default, skip_serializing_if = "Own::none")]
+    pub own: Own,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub personal: bool,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub system: String,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -312,9 +317,15 @@ impl Account {
             any_rules: false,
             tasks: false,
             sync: false,
+            own: Own::default(),
+            personal: false,
             system: String::new(),
             levels: BTreeMap::new(),
         }
+    }
+
+    pub fn shares(&self) -> BTreeSet<things::Kind> {
+        things::shared(self.sync, self.own)
     }
 
     fn base(&self) -> &str {
@@ -392,28 +403,31 @@ pub enum Kind {
     Photos,
     Device,
     Chats,
+    Papers,
 }
 
 impl Kind {
-    pub const ALL: [Self; 5] = [Self::Memories, Self::Files, Self::Photos, Self::Device, Self::Chats];
+    pub const ALL: [Self; 6] = [Self::Memories, Self::Papers, Self::Files, Self::Photos, Self::Device, Self::Chats];
 
     pub fn title(self) -> &'static str {
         match self {
-            Self::Memories => "Memories",
+            Self::Memories => "Memories and about you",
             Self::Files => "Files and commands",
             Self::Photos => "Photos and screen pictures",
             Self::Device => "Apps and personal data",
             Self::Chats => "Earlier messages",
+            Self::Papers => "My documents",
         }
     }
 
     pub fn about(self) -> &'static str {
         match self {
-            Self::Memories => "What you saved in the memory vault",
+            Self::Memories => "What you saved in the memory vault and about yourself under Personalize",
             Self::Files => "Attached files, files it reads and what commands print",
             Self::Photos => "Pictures you attach and pictures of your screen",
             Self::Device => "Screen text, contacts, calendar, clipboard, location and MCP services",
             Self::Chats => "Parts of a chat that were answered by a model on this device",
+            Self::Papers => "The name, number and expiry date of a document you ask about",
         }
     }
 }

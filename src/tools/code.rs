@@ -94,6 +94,7 @@ impl ToolCall {
                 | Self::AskDevice { .. }
                 | Self::Skill { .. }
                 | Self::FindTools { .. }
+                | Self::NotConnected(_)
                 | Self::FindPictures { .. }
                 | Self::RequestPermission { .. }
                 | Self::OpenApp { .. }

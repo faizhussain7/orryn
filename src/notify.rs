@@ -334,6 +334,20 @@ pub fn alert(title: &str, body: &str) {
     post(&alert_id(), title, body);
 }
 
+#[cfg(target_os = "android")]
+pub fn allowed() -> bool {
+    crate::tools::check_permission(crate::tools::DevicePerm::Notifications)
+}
+
+#[cfg(not(target_os = "android"))]
+pub fn allowed() -> bool {
+    true
+}
+
+pub fn expiring(paper: &str, title: String, body: String) {
+    post(&format!("orryn-expiry-{paper}"), title, body);
+}
+
 pub fn test_ping() {
     post(
         &alert_id(),

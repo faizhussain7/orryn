@@ -9,6 +9,7 @@ use parking_lot::Mutex;
 use super::find::{self, Call, Reply};
 use super::wire::{Door, Line};
 use super::loan::{self, Loan};
+use super::share::Part;
 use super::{
     Asked, Device, Here, Loaned, Offer, PORT, Question, Thought, Told, WAKE, hex, key, learnt, meet, name, near, parked, system, told,
 };
@@ -211,7 +212,8 @@ pub(super) fn serve(line: &Arc<Line>, device: &Device, state: &SharedState, word
         }
         Asked::Think(thought) => think(line, device, state, &thought),
         Asked::Work { job, loaned } => work(line, device, state, &job, loaned),
-        Asked::Index => super::share::serve(line, device, state),
+        Asked::Index => super::share::serve(line, device, state, Part::Talks),
+        Asked::Own => super::share::serve(line, device, state, Part::Own),
         _ => {}
     }
 }
@@ -240,7 +242,7 @@ pub(super) fn here(device: &Device, state: &SharedState) -> Here {
     let models = offers(device, &state);
     let tasks = state.devices.iter().any(|known| known.key == device.key && known.tasks) && state.settings.use_tools;
     let model = state.local_model().and_then(|first| models.iter().find(|offer| offer.id == first.id).cloned());
-    Here { name: name(), system: system().into(), model, models, tasks }
+    Here { name: name(), system: system().into(), model, models, tasks, personal: true }
 }
 
 fn engine(device: &Device, state: &SharedState, thought: &Thought<'_>) -> Result<Box<dyn InferenceEngine>, String> {

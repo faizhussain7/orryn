@@ -95,6 +95,10 @@ fn allowed(root: &Path, path: &Path) -> bool {
     })
 }
 
+pub fn locate(asked: &str) -> Result<PathBuf, String> {
+    resolve(&root()?, asked, Some(false))
+}
+
 fn resolve(root: &Path, asked: &str, folder: Option<bool>) -> Result<PathBuf, String> {
     let asked = asked.trim().trim_matches('"');
     let asked = asked

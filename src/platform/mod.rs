@@ -7,17 +7,22 @@ mod macos;
 #[cfg(target_os = "macos")]
 mod macos_controls;
 #[cfg(target_os = "macos")]
+mod macos_scans;
+#[cfg(target_os = "macos")]
 mod macos_screen;
 #[cfg(target_os = "macos")]
 #[path = "macos_vault.rs"]
 pub mod vault;
 #[cfg(any(target_os = "android", target_os = "macos", target_os = "windows"))]
 pub mod shell;
+pub mod scans;
 pub mod voice;
 #[cfg(target_os = "windows")]
 mod windows;
 #[cfg(target_os = "windows")]
 mod windows_controls;
+#[cfg(target_os = "windows")]
+mod windows_scans;
 #[cfg(target_os = "windows")]
 mod windows_screen;
 
@@ -718,6 +723,15 @@ pub mod updates {
 
     pub fn hide() {
         let _ = call::<bool>("updateHide", json!({}));
+    }
+}
+
+#[cfg(target_os = "android")]
+pub mod dates {
+    use super::*;
+
+    pub fn watch(on: bool) {
+        let _ = call::<bool>("datesWatch", json!({ "on": on }));
     }
 }
 

@@ -109,6 +109,8 @@ fn settled(mut steps: Vec<AgentStep>) -> Vec<AgentStep> {
 pub const INTERRUPTED: &str =
     "The app closed before this reply finished. Tap retry to run it again.";
 const STOPPED: &str = "Generation stopped.";
+const LONG_ANSWER: usize = 120;
+const TOO_SLOW: f32 = 3.0;
 const MEMORY_ROOM: usize = 4_000;
 const RECALLED: usize = 6;
 const OLD_PHOTO: &str = "\n\n(A photo was attached here. It is no longer in view.)";
@@ -189,11 +191,12 @@ fn at_hand(state: &crate::state::OrrynState) -> usize {
 }
 
 pub fn remembered(state: &crate::state::OrrynState) -> (String, usize) {
-    if !state.settings.use_memory {
-        return (String::new(), 0);
-    }
-    let facts: Vec<&str> = state.memories[..at_hand(state)].iter().map(|m| m.text.as_str()).collect();
-    (facts.join("\n"), facts.len())
+    let settings = &state.settings;
+    let about = if settings.use_personal { crate::personal::about::lines(&state.personal) } else { String::new() };
+    let count = if settings.use_memory { at_hand(state) } else { 0 };
+    let facts = state.memories[..count].iter().map(|m| m.text.as_str());
+    let known: Vec<&str> = Some(about.as_str()).filter(|about| !about.is_empty()).into_iter().chain(facts).collect();
+    (known.join("\n"), count)
 }
 
 pub fn recalled(state: &SharedState, question: &str) -> Vec<String> {
@@ -1131,6 +1134,10 @@ fn apply(message: &mut Message, progress: Progress, stream: bool) {
             }
             if stats.tokens > 0 && stats.tok_per_sec > 0.1 {
                 message.speed_tag = Some(format!("{:.1} tok/s", stats.tok_per_sec));
+                let cloud = message.model_tag.as_deref().is_some_and(crate::cloud::was_cloud);
+                if !cloud && !progress.borrowed && stats.tokens >= LONG_ANSWER && stats.tok_per_sec < TOO_SLOW {
+                    crate::nudges::cue(crate::nudges::Nudge::Cloud);
+                }
             }
         }
         Some(Err(err)) => {

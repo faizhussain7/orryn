@@ -3,6 +3,7 @@ use std::collections::BTreeSet;
 
 use super::{KEPT_CHATS, OrrynState, pictures, storage, write_vault};
 use crate::link::things::{Entry, Grave, Index, Key, Kind, Thing, Tie, print};
+use crate::personal::{Profile, about::ME};
 
 const GRAVES: usize = 2_000;
 
@@ -15,11 +16,12 @@ pub enum Brought {
 
 impl OrrynState {
     pub fn in_step(&self) -> bool {
-        self.devices.iter().any(|device| device.sync) || self.clouds.iter().any(|account| account.sync)
+        self.devices.iter().any(|device| !device.shares().is_empty())
+            || self.clouds.iter().any(|account| !account.shares().is_empty())
     }
 
     pub fn sealed(&self) -> bool {
-        self.memories_locked || self.sessions_locked || self.projects_locked
+        self.memories_locked || self.sessions_locked || self.projects_locked || self.personal.locked
     }
 
     pub fn thing(&self, key: &Key) -> Option<Thing> {
@@ -27,6 +29,9 @@ impl OrrynState {
             Kind::Chat => self.sessions.iter().find(|one| one.id == key.id).cloned().map(Thing::Chat),
             Kind::Memory => self.memories.iter().find(|one| one.id == key.id).cloned().map(Thing::Memory),
             Kind::Project => self.projects.iter().find(|one| one.id == key.id).cloned().map(Thing::Project),
+            Kind::About => (key.id == ME && !self.personal.profile.empty()).then(|| Thing::About(self.personal.profile.clone())),
+            Kind::Person => self.personal.person(&key.id).cloned().map(Thing::Person),
+            Kind::Paper => self.personal.paper(&key.id).cloned().map(Thing::Paper),
         }
     }
 
@@ -43,6 +48,12 @@ impl OrrynState {
             Kind::Project => {
                 self.projects.iter().find(|one| one.id == key.id).map(|one| entry(print(one), one.updated_at, false, false))
             }
+            Kind::About => {
+                let profile = Some(&self.personal.profile).filter(|profile| key.id == ME && !profile.empty());
+                profile.map(|one| entry(print(one), one.changed_at, false, false))
+            }
+            Kind::Person => self.personal.person(&key.id).map(|one| entry(print(one), one.changed_at, false, false)),
+            Kind::Paper => self.personal.paper(&key.id).map(|one| entry(print(one), one.changed_at, false, false)),
         }
     }
 
@@ -50,16 +61,19 @@ impl OrrynState {
         let chats = self.sessions.iter().map(|one| Key::new(Kind::Chat, &one.id));
         let memories = self.memories.iter().map(|one| Key::new(Kind::Memory, &one.id));
         let projects = self.projects.iter().map(|one| Key::new(Kind::Project, &one.id));
-        chats.chain(memories).chain(projects).collect()
+        let about = (!self.personal.profile.empty()).then(|| Key::new(Kind::About, ME));
+        let people = self.personal.people.iter().map(|one| Key::new(Kind::Person, &one.id));
+        let papers = self.personal.papers.iter().map(|one| Key::new(Kind::Paper, &one.id));
+        chats.chain(memories).chain(projects).chain(about).chain(people).chain(papers).collect()
     }
 
-    pub fn index(state: &super::SharedState) -> Index {
-        let keys = state.read().keys();
+    pub fn index(state: &super::SharedState, kinds: &BTreeSet<Kind>) -> Index {
+        let keys: Vec<Key> = state.read().keys().into_iter().filter(|key| kinds.contains(&key.kind)).collect();
         let entries: Vec<Entry> = keys.iter().filter_map(|key| state.read().entry(key)).collect();
         let state = state.read();
         let here: BTreeSet<Key> = state.keys().into_iter().collect();
         let gone = state.graves.iter().map(|grave| &grave.key).filter(|key| !here.contains(key)).cloned().collect();
-        Index { entries, gone, room: state.room() }
+        Index { entries, gone, room: state.room(), kinds: BTreeSet::new() }.only(kinds)
     }
 
     pub fn room(&self) -> usize {
@@ -114,6 +128,37 @@ impl OrrynState {
                     return Brought::Mixed;
                 }
             }
+            Thing::About(one) => self.personal.profile = one,
+            Thing::Person(one) => {
+                let same = |known: &&crate::personal::Person| known.id != id && known.name.to_lowercase() == one.name.to_lowercase();
+                if let Some(twin) = self.personal.people.iter().find(same).map(|twin| twin.id.clone()) {
+                    self.lose(&Key::new(Kind::Person, &twin));
+                }
+                match self.personal.people.iter_mut().find(|known| known.id == id) {
+                    Some(known) => *known = one,
+                    None => self.personal.people.push(one),
+                }
+            }
+            Thing::Paper(mut one) => {
+                let same = |known: &&crate::personal::Document| {
+                    known.id != id && !one.number.is_empty() && known.sort == one.sort && known.number == one.number
+                };
+                let twin = self.personal.papers.iter().find(same).cloned();
+                let filled = twin.as_ref().is_some_and(|twin| one.copies.is_empty() && !twin.copies.is_empty());
+                if let Some(twin) = twin {
+                    self.lose(&Key::new(Kind::Paper, &twin.id));
+                    if filled {
+                        one.copies = twin.copies;
+                    }
+                }
+                match self.personal.papers.iter_mut().find(|known| known.id == id) {
+                    Some(known) => *known = one,
+                    None => self.personal.papers.push(one),
+                }
+                if filled {
+                    return Brought::Mixed;
+                }
+            }
         }
         Brought::Whole
     }
@@ -126,6 +171,9 @@ impl OrrynState {
             }
             Kind::Memory => self.memories.retain(|one| one.id != key.id),
             Kind::Project => self.projects.retain(|one| one.id != key.id),
+            Kind::About => self.personal.profile = Profile::default(),
+            Kind::Person => self.personal.people.retain(|one| one.id != key.id),
+            Kind::Paper => self.personal.papers.retain(|one| one.id != key.id),
         }
         self.bury(key.kind, &key.id);
     }
@@ -139,6 +187,15 @@ impl OrrynState {
         }
         if kinds.contains(&Kind::Chat) || kinds.contains(&Kind::Project) {
             self.save_sessions();
+        }
+        if kinds.contains(&Kind::About) {
+            let _ = self.write_profile();
+        }
+        if kinds.contains(&Kind::Person) {
+            let _ = self.write_people();
+        }
+        if kinds.contains(&Kind::Paper) {
+            let _ = self.write_papers();
         }
     }
 
@@ -168,8 +225,9 @@ impl OrrynState {
 
     pub(super) fn out_of_step(&mut self) {
         let before = (self.ties.len(), self.graves.len());
-        let with: Vec<String> = self.clouds.iter().filter(|account| account.sync).map(|account| account.id.clone()).collect();
-        self.ties.retain(|tie| with.contains(&tie.with));
+        let with: Vec<(String, BTreeSet<Kind>)> =
+            self.clouds.iter().map(|account| (account.id.clone(), account.shares())).collect();
+        self.ties.retain(|tie| with.iter().any(|(id, kinds)| *id == tie.with && kinds.contains(&tie.key.kind)));
         if !self.in_step() {
             self.graves.clear();
         }

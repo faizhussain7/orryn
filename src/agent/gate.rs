@@ -109,6 +109,7 @@ pub(super) fn holds(call: &ToolCall, on_web: bool) -> Option<Kind> {
         ToolCall::ListMemories => Some(Kind::Memories),
         ToolCall::SearchChats { .. } => Some(Kind::Chats),
         ToolCall::ListPhotos { .. } => Some(Kind::Photos),
+        ToolCall::SavedDocument { read, .. } => read.then_some(Kind::Papers),
         ToolCall::FindFiles { .. }
         | ToolCall::ListFolder { .. }
         | ToolCall::ReadFile { .. }
@@ -146,6 +147,7 @@ pub(super) fn holds(call: &ToolCall, on_web: bool) -> Option<Kind> {
         | ToolCall::ReadPage { .. }
         | ToolCall::FindPictures { .. }
         | ToolCall::FindTools { .. }
+        | ToolCall::NotConnected(_)
         | ToolCall::Code { .. }
         | ToolCall::Skill { .. } => None,
     }
@@ -217,11 +219,11 @@ impl Worker {
         kinds.iter().all(|kind| self.may_send(*kind, about))
     }
 
-    pub(super) fn may_send_memories(&self, count: usize) -> bool {
-        match (count, self.gate.lent()) {
-            (0, _) => true,
+    pub(super) fn may_send_memories(&self, any: bool) -> bool {
+        match (any, self.gate.lent()) {
+            (false, _) => true,
             (_, true) => self.sends_freely(Kind::Memories),
-            _ => self.may_still_send(Kind::Memories, "What you saved in the memory vault"),
+            _ => self.may_still_send(Kind::Memories, Kind::Memories.about()),
         }
     }
 

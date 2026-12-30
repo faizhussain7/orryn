@@ -1,9 +1,11 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
 use super::{hex, wire};
-use crate::genui::{Picture, UiBlock};
+use crate::genui::UiBlock;
+use crate::personal::{Document, Person, Profile, about::ME};
 use crate::projects::Project;
 use crate::state::{ChatSession, MemoryItem, SavedMessage};
 
@@ -12,6 +14,38 @@ pub enum Kind {
     Chat,
     Memory,
     Project,
+    About,
+    Person,
+    Paper,
+}
+
+impl Kind {
+    pub const ALL: [Self; 6] = [Self::Chat, Self::Memory, Self::Project, Self::About, Self::Person, Self::Paper];
+}
+
+pub const TALKS: [Kind; 3] = [Kind::Chat, Kind::Memory, Kind::Project];
+pub const ABOUT: [Kind; 2] = [Kind::About, Kind::Person];
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Own {
+    pub about: bool,
+    pub papers: bool,
+}
+
+impl Own {
+    pub fn none(&self) -> bool {
+        *self == Self::default()
+    }
+
+    fn kinds(self) -> BTreeSet<Kind> {
+        let about = ABOUT.into_iter().filter(|_| self.about);
+        about.chain(self.papers.then_some(Kind::Paper)).collect()
+    }
+}
+
+pub fn shared(talks: bool, own: Own) -> BTreeSet<Kind> {
+    TALKS.into_iter().filter(|_| talks).chain(own.kinds()).collect()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -31,6 +65,9 @@ pub enum Thing {
     Chat(ChatSession),
     Memory(MemoryItem),
     Project(Project),
+    About(Profile),
+    Person(Person),
+    Paper(Document),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -63,6 +100,16 @@ pub struct Index {
     pub entries: Vec<Entry>,
     pub gone: BTreeSet<Key>,
     pub room: usize,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub kinds: BTreeSet<Kind>,
+}
+
+impl Index {
+    pub fn only(mut self, kinds: &BTreeSet<Kind>) -> Self {
+        self.entries.retain(|entry| kinds.contains(&entry.key.kind));
+        self.gone.retain(|key| kinds.contains(&key.kind));
+        self
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -89,6 +136,9 @@ impl Thing {
             Self::Chat(one) => Key::new(Kind::Chat, &one.id),
             Self::Memory(one) => Key::new(Kind::Memory, &one.id),
             Self::Project(one) => Key::new(Kind::Project, &one.id),
+            Self::About(_) => Key::new(Kind::About, ME),
+            Self::Person(one) => Key::new(Kind::Person, &one.id),
+            Self::Paper(one) => Key::new(Kind::Paper, &one.id),
         }
     }
 
@@ -97,23 +147,27 @@ impl Thing {
             Self::Chat(one) => print(one),
             Self::Memory(one) => print(one),
             Self::Project(one) => print(one),
+            Self::About(one) => print(one),
+            Self::Person(one) => print(one),
+            Self::Paper(one) => print(one),
         }
     }
 
-    pub fn pictures(&mut self) -> Vec<&mut Picture> {
-        let Self::Chat(chat) = self else {
-            return Vec::new();
+    pub fn missing(&mut self) -> Vec<(&str, &mut Arc<[u8]>)> {
+        let all: Vec<(&str, &mut Arc<[u8]>)> = match self {
+            Self::Chat(chat) => {
+                let aside = chat.aside.iter_mut().map(|aside| &mut aside.message);
+                let blocks = chat.messages.iter_mut().chain(aside).flat_map(|message| &mut message.blocks);
+                let shown = blocks.filter_map(|block| match block {
+                    UiBlock::Gallery { items, .. } => Some(items),
+                    _ => None,
+                });
+                shown.flatten().map(|picture| (picture.id.as_str(), &mut picture.bytes)).collect()
+            }
+            Self::Paper(paper) => paper.copies.iter_mut().map(|copy| (copy.id.as_str(), &mut copy.bytes)).collect(),
+            _ => Vec::new(),
         };
-        let aside = chat.aside.iter_mut().map(|aside| &mut aside.message);
-        let blocks = chat.messages.iter_mut().chain(aside).flat_map(|message| &mut message.blocks);
-        blocks
-            .filter_map(|block| match block {
-                UiBlock::Gallery { items, .. } => Some(items),
-                _ => None,
-            })
-            .flatten()
-            .filter(|picture| picture.bytes.is_empty())
-            .collect()
+        all.into_iter().filter(|(_, bytes)| bytes.is_empty()).collect()
     }
 
     pub fn blend(self, other: Self) -> (Self, Option<Self>) {
@@ -127,6 +181,9 @@ impl Thing {
                 kept.absorb(other);
                 (Self::Project(kept), None)
             }
+            (Self::About(mine), Self::About(theirs)) => (Self::About(mine.blend(theirs)), None),
+            (Self::Person(mine), Self::Person(theirs)) if mine.changed_at > theirs.changed_at => (Self::Person(mine), None),
+            (Self::Paper(mine), Self::Paper(theirs)) if mine.changed_at > theirs.changed_at => (Self::Paper(mine), None),
             (_, theirs) => (theirs, None),
         }
     }

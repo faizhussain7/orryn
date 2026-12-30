@@ -30,6 +30,14 @@ pub const STARTERS_ENC: &str = "starters.enc";
 pub const STARTERS_PLAIN: &str = "starters.json";
 pub const AHEAD_ENC: &str = "ahead.enc";
 pub const AHEAD_PLAIN: &str = "ahead.json";
+pub const NUDGES_ENC: &str = "nudges.enc";
+pub const NUDGES_PLAIN: &str = "nudges.json";
+pub const PROFILE_ENC: &str = "profile.enc";
+pub const PROFILE_PLAIN: &str = "profile.json";
+pub const PEOPLE_ENC: &str = "people.enc";
+pub const PEOPLE_PLAIN: &str = "people.json";
+pub const PAPERS_ENC: &str = "papers.enc";
+pub const PAPERS_PLAIN: &str = "papers.json";
 pub const MEMORIES_PLAIN: &str = "memories.json";
 pub const SESSIONS_PLAIN: &str = "sessions.json";
 
