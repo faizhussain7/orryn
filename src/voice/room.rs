@@ -5,6 +5,7 @@ use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
 use parking_lot::{Mutex, RwLock};
+use sherpa_onnx::{GenerationConfig, OfflineTts};
 
 use super::audio::{Kind, Levels, Queue, RATE, play, resampled};
 use super::listen::Input;
@@ -16,26 +17,43 @@ use crate::state::{OrrynState, SharedState};
 
 pub const BEAT: usize = 320;
 
+pub struct Hum {
+    level: f32,
+    seed: u32,
+    low: f32,
+}
+
+impl Hum {
+    pub fn new(level: f32) -> Self {
+        Self { level, seed: 7, low: 0.0 }
+    }
+
+    pub fn next(&mut self) -> f32 {
+        const SOFTER: f32 = 0.9;
+        const EVEN: f32 = 0.0662;
+        self.seed = self.seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        self.low = self.low * SOFTER + (self.seed as f32 / u32::MAX as f32 - 0.5) * (1.0 - SOFTER);
+        self.low * self.level / EVEN
+    }
+}
+
 pub struct Air {
     pub leak: f32,
+    pub hum: Hum,
     late: VecDeque<f32>,
-    beats: usize,
 }
 
 impl Air {
     pub fn new(leak: f32, delay_ms: usize) -> Self {
-        Self { leak, late: vec![0.0; RATE as usize * delay_ms / 1000].into(), beats: 0 }
+        Self { leak, hum: Hum::new(0.0006), late: vec![0.0; RATE as usize * delay_ms / 1000].into() }
     }
 
     pub fn carry(&mut self, played: &[f32], person: &mut VecDeque<f32>) -> Vec<f32> {
         self.late.extend(played);
-        let start = self.beats * BEAT;
-        self.beats += 1;
-        (start..start + played.len())
-            .map(|at| {
-                let hum = 0.0006 * (at as f32 * 0.9).sin();
+        (0..played.len())
+            .map(|_| {
                 let echo = self.late.pop_front().unwrap_or(0.0) * self.leak;
-                person.pop_front().unwrap_or(0.0) + echo + hum
+                person.pop_front().unwrap_or(0.0) + echo + self.hum.next()
             })
             .collect()
     }
@@ -106,22 +124,16 @@ impl Sound {
     }
 }
 
-fn spoken(texts: &[&str]) -> Vec<Vec<f32>> {
-    let tts = speak::load().expect("the voice files");
-    let config = sherpa_onnx::GenerationConfig {
-        sid: 6,
+pub fn spoken(tts: &OfflineTts, text: &str, voice: i32) -> Vec<f32> {
+    let config = GenerationConfig {
+        sid: voice,
         speed: 1.0,
         num_steps: 5,
         extra: Some([("lang".to_string(), serde_json::json!("en"))].into()),
         ..Default::default()
     };
-    texts
-        .iter()
-        .map(|text| {
-            let made = tts.generate_with_config(text, &config, None::<fn(&[f32], f32) -> bool>).expect("speech");
-            resampled(made.samples(), made.sample_rate(), RATE)
-        })
-        .collect()
+    let made = tts.generate_with_config(text, &config, None::<fn(&[f32], f32) -> bool>).expect("speech");
+    resampled(made.samples(), made.sample_rate(), RATE)
 }
 
 struct Talk {
@@ -194,7 +206,8 @@ fn talk_through(leak: f32) {
     ];
     let turns: Vec<_> = turns.iter().enumerate().filter(|(at, _)| !(drowned && *at == 2)).map(|(_, turn)| *turn).collect();
     let (asks, replies): (Vec<&str>, Vec<&str>) = turns.iter().copied().unzip();
-    let sounds = spoken(&asks);
+    let tts = speak::load().expect("the voice files");
+    let sounds: Vec<Vec<f32>> = asks.iter().map(|text| spoken(&tts, text, 6)).collect();
     *ROOM.lock() = Some(Room { person: VecDeque::new(), air: Air::new(leak, 120) });
     let state: SharedState = Arc::new(RwLock::new(OrrynState::ephemeral()));
     let _model = scripted::install(&state, &replies);
@@ -231,4 +244,43 @@ fn a_talk_goes_on_when_the_speaker_is_heard_in_the_microphone() {
 #[ignore = "needs the voice files on this computer"]
 fn a_talk_goes_on_when_the_speaker_drowns_the_person() {
     talk_through(0.6);
+}
+
+#[test]
+#[ignore = "needs the voice files on this computer"]
+fn what_is_said_right_after_the_name_is_done() {
+    let tts = speak::load().expect("the voice files");
+    let turns = [
+        (vec!["Hey Orryn, tell me about the capital of France."], "capital of france"),
+        (vec!["Hi Orryn.", "How many people live in Tokyo?"], "live in tokyo"),
+        (vec!["Hey Orryn, write a short message to my brother."], "message to my brother"),
+    ];
+    for ((hum, voice), (texts, wanted)) in [(0.0006, 6), (0.002, 1), (0.006, 3)].into_iter().zip(turns) {
+        let mut air = Air::new(0.0, 40);
+        air.hum = Hum::new(hum);
+        *ROOM.lock() = Some(Room { person: VecDeque::new(), air });
+        let state: SharedState = Arc::new(RwLock::new(OrrynState::ephemeral()));
+        state.write().settings.hey_orryn = true;
+        let _model = scripted::install(&state, &["Fine."]);
+        let chat = Chat::restore(&state);
+        let mut talk = Talk { state, chat, voice: Voice::default() };
+        talk.until("listening for the name", 5, |talk, _| talk.voice.mode == Mode::Wake);
+        talk.wait(3000);
+        let sound: Vec<f32> = texts
+            .iter()
+            .flat_map(|text| spoken(&tts, text, voice).into_iter().chain(vec![0.0; RATE as usize]))
+            .collect();
+        for _ in 0..3 {
+            if talk.voice.mode == Mode::Wake {
+                talk.say(&sound);
+                talk.wait(sound.len() as u64 * 1000 / RATE as u64);
+            }
+        }
+        talk.until(wanted, 15, |talk, _| !talk.asked().is_empty());
+        let asked = talk.asked()[0].to_lowercase();
+        assert!(asked.contains(wanted) && !asked.contains("hey"), "in a room at {hum}: {asked}");
+        talk.voice.let_go();
+        *ROOM.lock() = None;
+        std::thread::sleep(Duration::from_millis(600));
+    }
 }

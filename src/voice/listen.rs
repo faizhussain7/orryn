@@ -5,12 +5,11 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
-use sherpa_onnx::{
-    KeywordSpotter, KeywordSpotterConfig, OnlineStream, VadModelConfig, VoiceActivityDetector,
-};
+use sherpa_onnx::{VadModelConfig, VoiceActivityDetector};
 
 use super::Sound;
-use super::audio::{Kind, Levels, RATE};
+use super::audio::{Kind, Levels, RATE, span};
+use super::call::Spotter;
 use super::echo::Echo;
 use super::ears::{Ears, Heard, Home};
 use super::orders;
@@ -33,12 +32,9 @@ pub enum Input {
     Speaker,
 }
 
-const fn span(ms: usize) -> usize {
-    RATE as usize * ms / 1000
-}
-
 const BEFORE: usize = span(400);
 const NEAR: usize = span(160);
+const NEXT: usize = span(32);
 const START: usize = span(90);
 const START_OVER: usize = span(260);
 const EARLY: usize = span(240);
@@ -53,31 +49,8 @@ const PART_MOST: usize = span(12_000);
 const MOST: usize = span(28_000);
 const UNLOAD: Duration = Duration::from_secs(180);
 const SILENCE: Duration = Duration::from_secs(90);
-
-const CALLS: [(&str, &[&str]); 4] = [
-    ("#0.08", &["HH EY1", "HH EY2", "HH EY0", "HH EH1", "HH AE1", "HH IY1", "HH EY1 Y"]),
-    ("#0.1", &["HH AY1", "HH AY2", "HH AY0"]),
-    ("#0.1", &["HH AH0 L OW1", "HH EH0 L OW1", "HH EH1 L OW0"]),
-    ("#0.25", &["OW2 K EY1", "OW1 K EY1", "OW0 K EY1"]),
-];
-const NAMES: [(&[&str], &[&str]); 2] = [
-    (&["AO1", "AO0", "OW1", "AA1", "AO2"], &["IH0", "AH0", "IH1", "IY0", "IH2"]),
-    (&["AO1", "OW1", "ER0", "AO0", "UH1"], &["AY1", "EH0", "EH1"]),
-];
-
-fn phrases() -> String {
-    let mut all = String::new();
-    for (least, calls) in CALLS {
-        for call in calls {
-            for (starts, ends) in NAMES {
-                for (start, end) in starts.iter().flat_map(|start| ends.iter().map(move |end| (start, end))) {
-                    all.push_str(&format!("{call} {start} R {end} N {least} @ORRYN\n"));
-                }
-            }
-        }
-    }
-    all
-}
+const UNANSWERED: Duration = Duration::from_secs(5);
+const LATE: Duration = Duration::from_secs(1);
 
 pub trait Hears {
     fn write(&mut self, samples: &[f32], home: &Home) -> Heard;
@@ -133,107 +106,6 @@ impl Hears for Hearing {
     }
 }
 
-struct Lift {
-    loud: f32,
-    gain: f32,
-    voiced: usize,
-    quiet: usize,
-}
-
-impl Default for Lift {
-    fn default() -> Self {
-        Self { loud: 0.0, gain: 1.0, voiced: 0, quiet: 0 }
-    }
-}
-
-impl Lift {
-    const BEAT: usize = span(20);
-
-    fn raise(&mut self, beat: &[f32]) -> Vec<f32> {
-        const FADES: f32 = 0.985;
-        const WANTED: f32 = 0.09;
-        const MOST: f32 = 24.0;
-        const SPEECH: f32 = 0.016;
-        const BREATH: usize = span(300);
-        let strength = (beat.iter().map(|one| one * one).sum::<f32>() / beat.len().max(1) as f32).sqrt();
-        self.loud = strength.max(self.loud * FADES);
-        let gain = (WANTED / self.loud.max(1e-6)).clamp(1.0, MOST);
-        if strength * gain <= SPEECH {
-            self.quiet += beat.len();
-        } else {
-            if self.quiet >= BREATH {
-                (self.voiced, self.quiet) = (0, 0);
-            }
-            self.voiced += self.quiet + beat.len();
-            self.quiet = 0;
-        }
-        let from = std::mem::replace(&mut self.gain, gain);
-        let step = (gain - from) / beat.len().max(1) as f32;
-        beat.iter().zip(0u16..).map(|(one, at)| (one * (from + step * f32::from(at))).clamp(-1.0, 1.0)).collect()
-    }
-
-    fn on_its_own(&self) -> bool {
-        (span(360)..=span(1300)).contains(&self.voiced)
-    }
-}
-
-struct Spotter {
-    spotter: KeywordSpotter,
-    stream: OnlineStream,
-    lift: Lift,
-    rest: Vec<f32>,
-}
-
-impl Spotter {
-    fn load() -> Option<Self> {
-        let folder = models::wake();
-        let file = |name: &str| {
-            Some(
-                folder
-                    .join(format!("{name}-epoch-13-avg-2-chunk-16-left-64{}.onnx", if name == "decoder" { "" } else { ".int8" }))
-                    .display()
-                    .to_string(),
-            )
-        };
-        let mut config = KeywordSpotterConfig::default();
-        config.model_config.transducer.encoder = file("encoder");
-        config.model_config.transducer.decoder = file("decoder");
-        config.model_config.transducer.joiner = file("joiner");
-        config.model_config.tokens = Some(folder.join("tokens.txt").display().to_string());
-        config.model_config.num_threads = 1;
-        config.max_active_paths = 8;
-        config.keywords_score = 2.0;
-        config.keywords_threshold = 0.1;
-        config.keywords_buf = Some(phrases());
-        let spotter = KeywordSpotter::create(&config)?;
-        let stream = spotter.create_stream();
-        Some(Self { spotter, stream, lift: Lift::default(), rest: Vec::new() })
-    }
-
-    fn heard(&mut self, samples: &[f32]) -> bool {
-        self.rest.extend(samples);
-        let whole = self.rest.len() / Lift::BEAT * Lift::BEAT;
-        let ready: Vec<f32> = self.rest.drain(..whole).collect();
-        ready.chunks(Lift::BEAT).any(|beat| {
-            let raised = self.lift.raise(beat);
-            self.stream.accept_waveform(RATE, &raised);
-            self.called()
-        })
-    }
-
-    fn called(&self) -> bool {
-        let mut called = false;
-        while self.spotter.is_ready(&self.stream) {
-            self.spotter.decode(&self.stream);
-            if self.spotter.get_result(&self.stream).is_some_and(|found| !found.keyword.is_empty()) {
-                self.spotter.reset(&self.stream);
-                called |= self.lift.on_its_own();
-            }
-        }
-        called
-    }
-}
-
 #[derive(Default)]
 struct Clip {
     before: VecDeque<f32>,
@@ -265,6 +137,12 @@ struct Floor {
     clip: Clip,
     echo: Echo,
     cost: Duration,
+    understood: bool,
+}
+
+struct Called {
+    since: Instant,
+    said: Vec<(Vec<f32>, Instant)>,
 }
 
 struct Early {
@@ -431,6 +309,7 @@ impl Listener {
         let mut used = Instant::now();
         let mut spoke: Option<Instant> = None;
         let mut checked = Instant::now();
+        let mut called: Option<Called> = None;
         loop {
             let input = match self.input.recv_timeout(Duration::from_millis(250)) {
                 Ok(input) => Some(input),
@@ -458,6 +337,7 @@ impl Listener {
             let heard = match input {
                 Some(Input::Mode(next)) => {
                     mode = next;
+                    called = called.filter(|_| mode == Mode::Talk);
                     floor.clip = Clip::default();
                     self.mouth.queue.lock().hold(false);
                     used = Instant::now();
@@ -482,9 +362,14 @@ impl Listener {
                 None => None,
             };
 
+            let answering = spoke.is_some_and(|at| at.elapsed() < LINGER);
+            if std::mem::take(&mut floor.understood) || answering {
+                called = None;
+            }
             let need = match mode {
+                _ if called.is_some() => Some(Kind::Microphone),
                 Mode::Hold | Mode::Talk => Some(Kind::Both),
-                _ if spoke.is_some_and(|at| at.elapsed() < LINGER) => Some(Kind::Speaker),
+                _ if answering => Some(Kind::Speaker),
                 Mode::Wake => Some(Kind::Microphone),
                 Mode::Off => None,
             };
@@ -504,11 +389,13 @@ impl Listener {
                     if sound.is_none() {
                         mode = Mode::Off;
                         spoke = None;
+                        called = None;
                     }
                 }
             }
             let loaded = match mode {
-                Mode::Hold | Mode::Talk => {
+                Mode::Off if called.is_none() => true,
+                Mode::Hold | Mode::Talk | Mode::Off => {
                     if ears.is_none() {
                         ears = (self.hearing)();
                     }
@@ -521,15 +408,22 @@ impl Listener {
                     }
                     spotter.is_some()
                 }
-                Mode::Off => true,
             };
             if !loaded {
                 mode = Mode::Off;
+                called = None;
                 self.say(Event::Failed(
                     "The voice files could not be opened. Remove them in Settings and download them again".into(),
                 ));
             }
 
+            if mode == Mode::Talk
+                && let (Some(called), Some(ears)) = (&mut called, ears.as_deref_mut())
+            {
+                for (samples, at) in called.said.drain(..) {
+                    self.hear(ears, &mut floor, &samples, at, false);
+                }
+            }
             let Some((samples, at)) = heard else {
                 if mode == Mode::Off && used.elapsed() > UNLOAD {
                     ears = None;
@@ -539,10 +433,21 @@ impl Listener {
             };
             match (mode, ears.as_deref_mut(), &mut spotter) {
                 (Mode::Wake, _, Some(spotter)) if !speaking => {
-                    if spotter.heard(&samples) {
+                    if let Some(after) = spotter.heard(&samples) {
                         mode = Mode::Off;
-                        spoke = Some(Instant::now());
+                        used = Instant::now();
+                        let said = after.chunks(NEXT).map(|part| (part.to_vec(), at)).collect();
+                        called = Some(Called { since: at, said });
                         self.say(Event::Woke);
+                    }
+                }
+                (Mode::Off, ..) => {
+                    if called.as_ref().is_some_and(|called| at > called.since + UNANSWERED) {
+                        called = None;
+                        mode = Mode::Wake;
+                    }
+                    if let Some(called) = &mut called {
+                        called.said.push((samples, at));
                     }
                 }
                 (Mode::Hold | Mode::Talk, Some(ears), _) => {
@@ -574,13 +479,13 @@ impl Listener {
         if !speaking {
             self.levels.show(samples, RATE as f32);
         }
-        let Floor { clip, echo, cost } = floor;
+        let Floor { clip, echo, cost, .. } = floor;
         let talking = ears.talking(samples);
         let person = if clip.speaking { talking } else { echo.person(samples, played, talking) };
         let over = played > 0.0;
         match clip.add(samples, at, person, over, hold) {
             Step::Wait => {
-                if clip.speaking && person && clip.due(*cost) {
+                if clip.speaking && person && clip.due(*cost) && at.elapsed() < LATE {
                     let began = Instant::now();
                     clip.read = clip.samples.len();
                     let part = self.write(ears, &clip.samples);
@@ -634,6 +539,7 @@ impl Listener {
         let worth = clip.worth(&heard, quick.is_some());
         if worth == Worth::Words {
             floor.echo.understood();
+            floor.understood = true;
             return self.say(Event::Heard(heard, quick));
         }
         if clip.over.is_some() {
@@ -669,77 +575,6 @@ mod tests {
             return ((at + 1) * 20, Some(name));
         }
         (ms, None)
-    }
-
-    fn tone(ms: usize, strength: f32) -> Vec<f32> {
-        (0..span(ms)).map(|at| strength * (at as f32 * 0.2).sin()).collect()
-    }
-
-    fn raised(lift: &mut Lift, sound: &[f32]) -> f32 {
-        let out: Vec<f32> = sound.chunks(Lift::BEAT).flat_map(|beat| lift.raise(beat)).collect();
-        out[out.len() / 2..].iter().fold(0.0, |most, one| one.abs().max(most))
-    }
-
-    #[test]
-    fn a_far_voice_reaches_the_name_listener_as_loud_as_a_near_one() {
-        let near = raised(&mut Lift::default(), &tone(600, 0.12));
-        for strength in [0.06, 0.02, 0.008] {
-            let far = raised(&mut Lift::default(), &tone(600, strength));
-            assert!((far - near).abs() < 0.03, "{strength}: {far} next to {near}");
-        }
-        assert!(raised(&mut Lift::default(), &tone(600, 0.9)) <= 0.9, "a loud voice is left alone");
-    }
-
-    #[test]
-    fn the_name_counts_only_when_it_is_said_on_its_own() {
-        let after = |sounds: &[(usize, f32)]| {
-            let mut lift = Lift::default();
-            for (ms, strength) in sounds {
-                raised(&mut lift, &tone(*ms, *strength));
-            }
-            lift.on_its_own()
-        };
-        assert!(after(&[(1000, 0.0), (700, 0.05), (200, 0.0)]));
-        assert!(after(&[(4000, 0.05), (500, 0.0), (700, 0.05)]), "a breath starts a new call");
-        assert!(!after(&[(1000, 0.0), (3000, 0.05)]), "inside a long sentence");
-        assert!(!after(&[(1000, 0.0), (120, 0.05)]), "a knock");
-    }
-
-    #[test]
-    #[ignore = "needs the voice files on this computer"]
-    fn the_name_is_heard_from_every_voice_near_and_far() {
-        let tts = super::super::speak::load().expect("the voice files");
-        let mut spotter = Spotter::load().expect("the voice files");
-        let mut woke = |text: &str, sid: i32, strength: f32| {
-            let config = sherpa_onnx::GenerationConfig {
-                sid,
-                speed: 1.0,
-                num_steps: 4,
-                extra: Some([("lang".to_string(), serde_json::json!("en"))].into()),
-                ..Default::default()
-            };
-            let made = tts.generate_with_config(text, &config, None::<fn(&[f32], f32) -> bool>).expect("speech");
-            let said = super::super::audio::resampled(made.samples(), made.sample_rate(), RATE);
-            let mut sound = vec![0.0; span(1000)];
-            sound.extend(said.iter().map(|one| one * strength));
-            sound.extend(vec![0.0; span(1000)]);
-            sound.chunks(100).filter(|part| spotter.heard(part)).count() > 0
-        };
-        for call in ["Hey Orryn", "Hi Orryn", "Hello Orryn"] {
-            for strength in [0.6, 0.03] {
-                let heard = (0..10).filter(|voice| woke(call, *voice, strength)).count();
-                assert!(heard >= 8, "{call} at {strength}: {heard} of 10 voices");
-            }
-        }
-        for talk in [
-            "Can you send me the report before lunch? I will read it on the train and call you back.",
-            "We walked along the river, had a coffee and went home before it started to rain.",
-            "Hey, are you coming to the party on Friday?",
-            "Hi there, how was your day?",
-        ] {
-            let woken = (0..10).filter(|voice| woke(talk, *voice, 0.6)).count();
-            assert!(woken <= 1, "{talk}: {woken} of 10 voices");
-        }
     }
 
     #[test]
