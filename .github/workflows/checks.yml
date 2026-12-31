@@ -36,6 +36,11 @@ jobs:
       - uses: actions/checkout@v7
       - uses: Swatinem/rust-cache@v2
       - run: cargo check --locked --lib --bins --no-default-features
+      - name: Fetch the voice library again, which the cache leaves out
+        shell: bash
+        run: |
+          rm -rf target/sherpa-onnx-prebuilt
+          cargo clean -p sherpa-onnx-sys
       - name: Try the command lock and the scheduled task on real Windows
         run: cargo test --locked --lib --no-default-features -- platform::lock routines::wake
       - run: cargo check --locked --manifest-path browser/Cargo.toml --target-dir target
