@@ -40,7 +40,7 @@ It thinks with an open model that you download once and that runs on your device
 
 ### How it works
 
-A second video explains the features one by one: why answers start fast, the 23 built-in tools, the browser, web answers, how it works in your apps, how to connect your phone and computer, local and cloud models, services, voice, answers you can use, and memory.
+A second video explains the features one by one: why answers start fast, the built-in tools, the browser, web answers, how it works in your apps, how to connect your phone and computer, local and cloud models, services, voice, answers you can use, and memory. It was made with version 7.3, so newer things such as the Workbench are not in it yet.
 
 <table>
   <tr>
@@ -106,6 +106,8 @@ A second video explains the features one by one: why answers start fast, the 23 
 <p align="center">
   <img src="docs/media/app.png" alt="Orryn on a computer. The home page offers to get ready for a design review, to go on with an unfinished task and to turn a habit into a routine" width="860">
 </p>
+
+**30 built-in tools, and a browser of its own.** Orryn finds and changes files, runs commands, reads your calendar and works in your apps. In its browser it does more than read: it fills in whole forms, keeps several tabs open, reads PDFs, saves downloads and answers what a page asks. It never types passwords, and unless you choose **Full auto**, it asks before it sends, buys, uploads or downloads something.
 
 **It looks ahead.** Get ready for a meeting, finish what you started, or turn a habit into a routine. These are only offers: nothing happens until you press one.
 
@@ -221,12 +223,17 @@ This downloads the newest Orryn from its GitHub release, compares it with the re
 **Talking**
 - Talk over it and it stops to listen. Ten voices, live translation between two languages, and "Hey Orryn" if you turn it on.
 - Meeting notes: Orryn listens, writes down what is said, and turns it into a summary, decisions and tasks. The sound is never saved.
-- Routines start with a short phrase or at a set time while Orryn is running.
+- Routines start with a short phrase, at a set time or when something changes. The last two go on while Orryn is closed, unless you switch that off.
 - "What is on this screen?" reads the app in front. **Insert** puts a reply into the box you were typing in.
 
 **The web**
 - Lookups, page and PDF reading, several links at once, and image search, off until you turn Web on.
+- When DuckDuckGo finds nothing, Orryn tries a second search, Marginalia. You can switch that off.
 - A built-in browser with tabs, a private window and tracker blocking, kept apart from your everyday browser.
+- Orryn can use that browser for you. It clicks, drags, picks from lists, ticks boxes and fills in a whole form in one go, also in parts of a page that come from another site.
+- It works with up to six tabs, and the ones it used last stay as they were, with what was typed in them.
+- When a page asks something in a small window, Orryn sees the question and can answer it.
+- It can attach your files to a page and save downloads to Downloads/Orryn.
 </details>
 
 <details>
