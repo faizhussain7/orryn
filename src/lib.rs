@@ -19,6 +19,7 @@ pub mod files;
 pub mod genui;
 #[cfg(target_os = "android")]
 pub mod helper;
+pub mod house;
 pub mod legacy;
 pub mod library;
 pub mod link;

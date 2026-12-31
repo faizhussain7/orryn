@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 
+use crate::files::Saved;
 use crate::tools::DevicePerm;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -35,11 +36,8 @@ pub enum GenUiAction {
     CopyText(String),
     SaveMemory(String),
     SendPrompt(String),
-    Undo {
-        path: String,
-        written: String,
-        before: Option<String>,
-    },
+    Undo(Vec<Saved>),
+    StopCommand(String),
     OpenUrl(String),
     OpenFile {
         path: String,
@@ -199,6 +197,16 @@ pub enum UiBlock {
         written: String,
         before: Option<String>,
     },
+    Changed {
+        command: String,
+        files: Vec<Saved>,
+        #[serde(default)]
+        left: usize,
+    },
+    Job {
+        key: String,
+        command: String,
+    },
     Suggestions {
         items: Vec<SuggestionChip>,
     },
@@ -218,6 +226,16 @@ pub enum UiBlock {
 }
 
 impl UiBlock {
+    pub fn undoes(&self) -> Vec<Saved> {
+        match self {
+            Self::Saved { path, written, before } => {
+                vec![Saved { path: path.clone(), written: written.clone(), before: before.clone() }]
+            }
+            Self::Changed { files, .. } => files.clone(),
+            _ => Vec::new(),
+        }
+    }
+
     pub fn is_evidence(&self) -> bool {
         matches!(
             self,

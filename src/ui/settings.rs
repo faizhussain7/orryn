@@ -10,6 +10,7 @@ mod mcp;
 mod own;
 mod pages;
 mod papers;
+mod house;
 mod people;
 mod personalize;
 mod routines;
@@ -34,6 +35,7 @@ pub use faces::Face;
 pub use links::Form as LinkForm;
 pub use mcp::Services;
 pub use own::{Own, Sort};
+pub use house::Form as RuleForm;
 pub use people::Form as PersonForm;
 use personalize::me;
 pub use personalize::Personalize;
@@ -207,6 +209,8 @@ const FIND: &[(&str, Page, &str)] = &[
     ("Search by meaning", Page::Assistant, "find chats files similar semantic history"),
     ("Device tools", Page::Assistant, "apps files phone computer"),
     ("When Orryn acts", Page::Assistant, "ask first auto run edits full approve"),
+    ("Plan first", Page::Assistant, "steps agree approve before changes show"),
+    ("Your rules", Page::Assistant, "always allow never open block folder site website app trust"),
     ("Offer help by itself", Page::Assistant, "suggest ideas proactive ahead calendar routine cards home"),
     ("Thinking", Page::Assistant, "reasoning time limit"),
     ("Helpers", Page::Assistant, "second model agent subagent delegate separate job"),
@@ -306,6 +310,7 @@ impl App {
 
     fn leave_pages(&mut self) {
         self.unfolded = None;
+        self.rule = None;
         self.keep_about(true);
         self.personal.leave();
         self.services.leave();

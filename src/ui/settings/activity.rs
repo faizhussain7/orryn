@@ -2,11 +2,13 @@ use chrono::{DateTime, Local};
 use rune::{El, Tx, col, icon, row};
 use rune_kit::Kit;
 
+use super::super::cards::changed::title;
 use super::super::theme::{Kind, Pal, button, icon_button, label, strong};
 use super::super::{App, icons};
 use super::rows::{card, fold, group, switch};
 use crate::agent::{StepKind, StepStatus};
-use crate::genui::{GenUiAction, UiBlock};
+use crate::files::What;
+use crate::genui::GenUiAction;
 use crate::state::{ChatSession, OrrynState};
 
 const MOST: usize = 25;
@@ -47,17 +49,15 @@ fn done(pal: &Pal, session: &ChatSession) -> Vec<El> {
     let mut lines = Vec::new();
     for message in session.messages.iter().filter(|message| !message.user).rev() {
         for (at, block) in message.blocks.iter().enumerate() {
-            let UiBlock::Saved { path, written, before } = block else {
+            let kept = block.undoes();
+            let Some(first) = kept.iter().find(|one| one.what() != What::Folder).or(kept.first()) else {
                 continue;
             };
-            let undone = crate::files::undone(path, written);
-            let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
-            let title = match (undone, before) {
-                (true, _) => format!("Undone: {name}"),
-                (false, Some(_)) => format!("Changed {name}"),
-                (false, None) => format!("Saved {name}"),
-            };
-            let action = GenUiAction::Undo { path: path.clone(), written: written.clone(), before: before.clone() };
+            let undone = crate::files::undone(&kept);
+            let folder = first.path.rsplit_once('/').map_or("", |(folder, _)| folder).to_string();
+            let title = title(&kept);
+            let title = if undone { format!("Undone: {title}") } else { title };
+            let action = GenUiAction::Undo(kept);
             let act = (!undone).then(|| {
                 button(pal, format!("activity-undo-{}-{}-{at}", session.id, message.id), "Undo", Kind::Secondary)
                     .on_press(move |app: &mut App, tx: &mut Tx| app.card_action(action.clone(), tx))

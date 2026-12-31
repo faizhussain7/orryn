@@ -40,8 +40,10 @@ struct Pick {
     act: Act,
 }
 
+pub const PLANS: &str = "Orryn looks around, shows you the steps, and changes nothing until you say yes";
 const COMMANDS: &[(&str, &str, bool)] = &[
     ("web", "Search the web for your words", true),
+    ("plan", "See the steps first, and say yes before anything changes", true),
     ("files", "Find files on this device", true),
     ("remember", "Save something to Memory", true),
     ("memories", "What Orryn remembers about you", false),
@@ -368,6 +370,13 @@ fn marks(app: &App, pal: &Pal, roomy: bool) -> Vec<El> {
                 .on_press(|app: &mut App, tx: &mut Tx| app.toggle_extras(tx)),
         );
     }
+    if settings.use_tools && settings.plan_first {
+        marks.push(
+            mark(pal, "mark-plan", &icons::NOTES, "Plan first", true, roomy)
+                .help(PLANS)
+                .on_press(|app: &mut App, tx: &mut Tx| app.toggle_extras(tx)),
+        );
+    }
     marks
 }
 
@@ -484,6 +493,17 @@ fn tray(app: &App, pal: &Pal, kit: &Kit, width: f32, room: f32) -> El {
             }),
         )
     });
+    let plans = settings.use_tools.then(|| {
+        option(
+            pal,
+            &icons::NOTES,
+            "Plan first",
+            PLANS,
+            segments(kit, "Plan first", &["Off", "On"], u64::from(settings.plan_first), |s, value| {
+                s.plan_first = value == 1;
+            }),
+        )
+    });
     col()
         .key("extras-tray")
         .w_full()
@@ -494,6 +514,7 @@ fn tray(app: &App, pal: &Pal, kit: &Kit, width: f32, room: f32) -> El {
         .child(tiles)
         .child(think)
         .children(acts)
+        .children(plans)
         .children(settings.use_tools.then(|| skills(app, pal)))
 }
 
@@ -753,7 +774,7 @@ mod tests {
 
     #[test]
     fn every_command_in_the_list_is_one_orryn_knows() {
-        for (name, _, words) in COMMANDS.iter().filter(|(name, ..)| *name != "web") {
+        for (name, _, words) in COMMANDS.iter().filter(|(name, ..)| !["web", "plan"].contains(name)) {
             let asked = format!("/{name}{}", if *words { " tea" } else { "" });
             assert!(crate::tools::parse_slash_tool(&asked).is_some(), "{asked}");
         }

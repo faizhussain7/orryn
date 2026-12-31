@@ -14,6 +14,8 @@ mod macos_screen;
 #[path = "macos_vault.rs"]
 pub mod vault;
 #[cfg(any(target_os = "android", target_os = "macos", target_os = "windows"))]
+pub mod jobs;
+#[cfg(any(target_os = "android", target_os = "macos", target_os = "windows"))]
 pub mod shell;
 pub mod scans;
 pub mod voice;
@@ -60,8 +62,7 @@ pub fn without_console(command: &mut std::process::Command) -> &mut std::process
 use android::call as raw_call;
 
 fn incoming() -> Result<std::path::PathBuf, String> {
-    let root = if cfg!(test) { std::env::temp_dir().join("orryn-tests") } else { crate::paths::data_dir() };
-    let folder = root.join("incoming-photos");
+    let folder = crate::paths::data_dir().join("incoming-photos");
     std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
     Ok(folder)
 }

@@ -8,7 +8,7 @@ use serde::Serialize;
 use crate::agent::{Answer, Spoken, StepKind, StepStatus, Wake};
 use crate::chat::{Chat, Message};
 use crate::reasoning;
-use crate::screen::show;
+use crate::screen::show::{self, Button};
 use crate::state::SharedState;
 use crate::tools::Approval;
 use crate::routines;
@@ -56,7 +56,7 @@ pub struct Ask {
     pub title: String,
     pub text: String,
     pub note: String,
-    pub accept: String,
+    pub buttons: Vec<Button>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
@@ -199,7 +199,7 @@ impl<'a> Sight<'a> {
                 title: ask.title.into(),
                 text: ask.text.clone(),
                 note: ask.note.clone().unwrap_or_default(),
-                accept: ask.accept.into(),
+                buttons: ask.buttons("Skip").into_iter().map(Button::from).collect(),
             }),
             pair: self.voice.pair.as_ref().map(|(a, b)| format!("{} and {}", named(a), named(b))).unwrap_or_default(),
             fills: self.voice.fills && finished,
@@ -780,15 +780,16 @@ impl Desk<'_> {
         let next = found.map(|message| {
             let answer = reasoning::answer(&message.body).to_string();
             let working = message.steps.iter().any(|step| step.status == StepStatus::Running && step.work());
-            (answer, !message.streaming, working, message.ask.as_ref().map(|ask| ask.id))
+            (answer, !message.streaming, working, message.ask.as_ref().map(|ask| (ask.id, ask.aloud())))
         });
-        let Some((answer, finished, working, asked)) = next else {
+        let Some((answer, finished, working, ask)) = next else {
             self.voice.hush();
             return;
         };
+        let (asked, question) = ask.map_or((None, None), |(id, question)| (Some(id), question));
         self.voice.read(&answer, finished, working && asked.is_none());
         if asked.is_some() && asked != self.voice.asked {
-            self.voice.ask_for_tap();
+            self.voice.ask_out_loud(question.as_deref());
             if self.voice.panel {
                 self.voice.floating |= !self.voice.open;
             } else {

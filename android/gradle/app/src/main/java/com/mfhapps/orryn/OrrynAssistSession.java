@@ -91,7 +91,8 @@ final class OrrynAssistSession extends VoiceInteractionSession {
     private TextView askTitle;
     private TextView askText;
     private TextView askNote;
-    private TextView accept;
+    private LinearLayout askRow;
+    private String askShown = "";
     private LinearLayout offer;
     private TextView offered;
     private TextView take;
@@ -437,19 +438,37 @@ final class OrrynAssistSession extends VoiceInteractionSession {
         ask.addView(askTitle);
         ask.addView(askText, under(4));
         ask.addView(askNote, under(4));
-        LinearLayout row = new LinearLayout(context);
-        accept = chip("Allow", accent, onAccent, () -> {
-            if (locked) {
-                OrrynAssist.nativeDo("app");
-            } else {
-                OrrynAssist.nativeAnswer(asking, true);
-            }
-        });
-        row.addView(accept);
-        row.addView(chip("Skip", 0, quiet, () -> OrrynAssist.nativeAnswer(asking, false)),
-                side(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, 8));
-        ask.addView(row, under(12));
+        askRow = new LinearLayout(context);
+        ask.addView(askRow, under(12));
         return ask;
+    }
+
+    private void answers(JSONArray buttons) {
+        String shown = asking + "|" + locked + "|" + buttons;
+        if (shown.equals(askShown)) {
+            return;
+        }
+        askShown = shown;
+        askRow.removeAllViews();
+        boolean few = buttons.length() < 3;
+        askRow.setOrientation(few ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
+        if (locked) {
+            askRow.addView(chip("Unlock to decide", accent, onAccent, () -> OrrynAssist.nativeDo("app")));
+        }
+        for (int at = 0; at < buttons.length(); at++) {
+            JSONObject button = buttons.optJSONObject(at);
+            long code = button.optLong("code");
+            if (locked && code != 0) {
+                continue;
+            }
+            boolean main = button.optBoolean("main");
+            TextView made = chip(button.optString("title"), main ? accent : few ? 0 : line, main ? onAccent : few ? quiet : text,
+                    () -> OrrynAssist.nativeAnswer(asking, code));
+            int gap = askRow.getChildCount() == 0 ? 0 : 8;
+            askRow.addView(made, few
+                    ? side(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, gap)
+                    : under(gap));
+        }
     }
 
     private TextView marked(TextView made, int start, int end, int color) {
@@ -694,7 +713,8 @@ final class OrrynAssistSession extends VoiceInteractionSession {
             put(askTitle, question.optString("title"));
             put(askText, question.optString("text"));
             put(askNote, question.optString("note"));
-            accept.setText(locked ? "Unlock to decide" : question.optString("accept", "Allow"));
+            JSONArray buttons = question.optJSONArray("buttons");
+            answers(buttons == null ? new JSONArray() : buttons);
         }
         insert.setVisibility(finished && now.optBoolean("fills") ? View.VISIBLE : View.GONE);
         copy.setVisibility(finished ? View.VISIBLE : View.GONE);

@@ -54,7 +54,7 @@ use rune_kit::{Sheet as BottomSheet, SheetDesktopPresentation, SheetState, Swipe
 use crate::agent::Wake;
 use crate::chat::Chat;
 use crate::documents::Attached;
-use crate::genui::GenUiAction;
+use crate::genui::{GenUiAction, UiBlock};
 use crate::library::Library;
 use crate::models::{ModelInfo, ModelStatus};
 use crate::state::{OrrynState, SharedState, shared_state};
@@ -91,7 +91,7 @@ const FONTS: &[&[u8]] = &[
     include_bytes!("../../assets/fonts/Inter-SemiBold.ttf"),
     include_bytes!("../../assets/fonts/Marcellus-Regular.ttf"),
 ];
-type Ran = Arc<Mutex<Option<(String, String)>>>;
+type Ran = Arc<Mutex<Option<(String, String, Vec<UiBlock>)>>>;
 struct Picked {
     project: Option<String>,
     name: String,
@@ -223,6 +223,7 @@ pub struct App {
     pub setting: Option<settings::Page>,
     pub setting_search: TextEdit,
     pub unfolded: Option<&'static str>,
+    pub rule: Option<settings::RuleForm>,
     pub turned: f32,
     pub split: AtomicBool,
     pub coffee: u32,
@@ -323,6 +324,7 @@ impl App {
             setting: None,
             setting_search: TextEdit::new(""),
             unfolded: None,
+            rule: None,
             turned: 0.0,
             split: AtomicBool::new(false),
             coffee: crate::support::AMOUNTS[1],
@@ -364,6 +366,7 @@ impl App {
             crate::mcp::listen(app.wake());
             crate::cloud::listen(app.wake());
             crate::link::listen(app.wake());
+            tools::redraw_with(app.wake());
             let _ = crate::link::sync(&app.state);
         }
         app
@@ -480,6 +483,7 @@ impl App {
         self.close_compare();
         self.setting_search.clear();
         self.unfolded = None;
+        self.rule = None;
         self.turned = 0.0;
         self.sheet = None;
         self.extras.open = false;
@@ -858,8 +862,8 @@ impl App {
         let (ran, running, wake) = (self.ran.clone(), self.running.clone(), self.wake());
         let session = self.chat.session_id.clone();
         std::thread::spawn(move || {
-            let message = tools::run_command(&command);
-            *ran.lock() = Some((session, message));
+            let (message, changed) = tools::run_command(&command);
+            *ran.lock() = Some((session, message, changed));
             running.store(false, Ordering::Release);
             wake();
         });
@@ -952,12 +956,13 @@ impl App {
             GenUiAction::GrantPermission(perm) => self.grant(perm, tx),
             GenUiAction::GrantAllPermissions => self.grant_all(tx),
             GenUiAction::RunCommand(command) => self.run_command(command, tx),
-            GenUiAction::Undo {
-                path,
-                written,
-                before,
-            } => {
-                report(self, crate::files::undo(&path, &written, before.as_deref()), tx);
+            GenUiAction::Undo(saved) => {
+                let (title, sub) = crate::files::told(&crate::files::undo(&saved));
+                self.say(if sub.is_empty() { title } else { format!("{title}. {sub}") }, tx);
+            }
+            GenUiAction::StopCommand(key) => {
+                tools::stop_command(&key);
+                self.say("Stopping the command…", tx);
             }
             GenUiAction::WriteFile { path, text } => {
                 report(self, crate::files::write(&path, &text), tx)
@@ -1199,13 +1204,14 @@ impl App {
         } else {
             self.ran
                 .lock()
-                .take_if(|(session, _)| *session == self.chat.session_id)
+                .take_if(|(session, ..)| *session == self.chat.session_id)
         };
-        if let Some((_, message)) = ran {
+        if let Some((_, message, changed_files)) = ran {
             self.suggest.stop();
             self.ahead.stop();
             self.follow.stop();
             let wake = self.wake();
+            self.chat.changed = changed_files;
             if self.chat.send(&message, &self.state, wake) {
                 tx.scroll_to_bottom("transcript");
             }

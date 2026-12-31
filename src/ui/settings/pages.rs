@@ -78,7 +78,15 @@ fn assistant(app: &App, pal: &Pal, kit: &Kit, settings: &AppSettings) -> Vec<El>
                 switch(pal, kit, "Device tools", tools_hint, settings.use_tools, |s| s.use_tools = !s.use_tools),
             ],
         ),
-        group(pal, "When Orryn acts", "", modes),
+        group(
+            pal,
+            "When Orryn acts",
+            "",
+            modes.into_iter().chain([switch(pal, kit, "Plan first", super::super::composer::PLANS, settings.plan_first, |s| {
+                s.plan_first = !s.plan_first;
+            })]),
+        ),
+        super::house::section(app, pal, kit),
         group(
             pal,
             "Working in other apps",
@@ -141,7 +149,7 @@ fn helpers(app: &App, pal: &Pal, kit: &Kit, settings: &AppSettings) -> El {
         pal,
         kit,
         "Use helpers",
-        "For a separate job, such as reading a whole long file, a helper works on its own and hands back a short result",
+        "For a separate job, such as reading a whole long file or changing a set of files, a helper works on its own and hands back a short result",
         settings.helpers,
         |s| s.helpers = !s.helpers,
     )];
@@ -154,7 +162,7 @@ fn helpers(app: &App, pal: &Pal, kit: &Kit, settings: &AppSettings) -> El {
     } else if others.is_empty() {
         "Helpers use the model you chat with. Download a second model to be able to choose that one."
     } else {
-        "Helpers look things up and never change anything. Another model is opened for the job and then closed again, so that takes longer."
+        "Helpers ask you the same questions as Orryn does before they change anything. Another model is opened for the job and then closed again, so that takes longer."
     };
     if settings.helpers && !others.is_empty() {
         rows.push(helper_model(app, pal, &others));
@@ -573,8 +581,13 @@ fn web(pal: &Pal, kit: &Kit, settings: &AppSettings) -> Vec<El> {
     let mut parts = vec![group(
         pal,
         "",
-        "The model searches only when it needs to. With this off, Orryn never searches in chat.",
-        [switch(pal, kit, "Web search", "", settings.web_search, |s| s.web_search = !s.web_search)],
+        "The model searches only when it needs to. With this off, Orryn never searches in chat. Search words go to DuckDuckGo, and to Google News and Wikipedia when they fit.",
+        [
+            switch(pal, kit, "Web search", "", settings.web_search, |s| s.web_search = !s.web_search),
+            switch(pal, kit, "Second search", "When DuckDuckGo gives nothing, the words go to Marginalia Search", settings.second_search, |s| {
+                s.second_search = !s.second_search
+            }),
+        ],
     )];
     parts.push(group(
         pal,

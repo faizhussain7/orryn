@@ -77,7 +77,7 @@ pub fn post(ask: &Ask<'_>) -> Post {
     if !offered.is_empty() {
         body["tools"] = offered.into();
         body["tool_choice"] =
-            if ask.calls { json!({ "type": "auto", "disable_parallel_tool_use": true }) } else { json!({ "type": "none" }) };
+            if ask.calls { json!({ "type": "auto" }) } else { json!({ "type": "none" }) };
     }
     if !ask.plain {
         body["cache_control"] = json!({ "type": "ephemeral" });

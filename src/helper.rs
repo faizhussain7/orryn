@@ -31,7 +31,7 @@ enum Order {
     Languages,
     Speaker,
     Insert,
-    Answer(u64, bool),
+    Answer(u64, i64),
     Interject(bool),
     Tell(String),
     App,
@@ -165,7 +165,7 @@ fn run(orders: &Receiver<Order>, again: &Sender<Order>) {
                     crate::platform::intents::insert(&text);
                 });
             }
-            Order::Answer(id, yes) => desk.answer(id, if yes { Answer::Yes } else { Answer::No }),
+            Order::Answer(id, code) => desk.answer(id, Answer::from_code(code)),
             Order::Interject(true) => desk.interject(),
             Order::Interject(false) => desk.leave_it(),
             Order::Tell(words) => desk.tell_work(&words),
@@ -258,9 +258,9 @@ pub extern "system" fn Java_com_mfhapps_orryn_OrrynAssist_nativeAnswer(
     _: JNIEnv,
     _: JClass,
     id: jlong,
-    yes: jboolean,
+    code: jlong,
 ) {
-    send(Order::Answer(id as u64, yes != 0));
+    send(Order::Answer(id as u64, code));
 }
 
 #[unsafe(no_mangle)]

@@ -312,8 +312,64 @@ pub const SCENES: &[Scene] = &[
                 accept: "Send",
                 always: Some(crate::tools::Always::Cloud(crate::cloud::Kind::Memories)),
                 rest: false,
+                choices: Vec::new(),
             });
         }
+    }),
+    ("chat-choices", |app| {
+        asks(app, crate::tools::Approval::question(1, "Which photos should I put in the album?", &["Only the ones from Rome", "The whole trip", "The best twenty"].map(String::from)));
+    }),
+    ("chat-plan-first", |app| {
+        asks(app, crate::tools::Approval {
+            id: 1,
+            title: crate::agent::first::TITLE,
+            text: "1. Make the folder Documents/Trips/Rome\n2. Move the 14 tickets and bookings from Downloads into it\n3. Write a list of them in Rome.md".into(),
+            note: Some("Nothing has changed yet. To change the plan, say or type what should be different.".into()),
+            accept: "Start",
+            always: None,
+            rest: false,
+            choices: Vec::new(),
+        });
+    }),
+    ("chat-changed", |app| {
+        conversation(app);
+        let saved = |path: &str, written: Option<&str>, before: Option<&str>| crate::files::Saved {
+            path: path.into(),
+            written: written.unwrap_or_default().into(),
+            before: before.map(String::from),
+        };
+        let message = &mut app.chat.messages[1];
+        message.body = "The tickets are in Documents/Trips/Rome, and Rome.md lists them.".into();
+        message.blocks = vec![
+            UiBlock::Changed {
+                command: "mv Downloads/*.pdf Documents/Trips/Rome/".into(),
+                files: vec![
+                    saved("Documents/Trips/Rome/train.pdf", Some("a"), None),
+                    saved("Documents/Trips/Rome/hotel.pdf", Some("b"), None),
+                    saved("Downloads/train.pdf", None, Some("c")),
+                    saved("Downloads/hotel.pdf", None, Some("d")),
+                    saved("Documents/Trips/list.txt", Some("e"), Some("f")),
+                ],
+                left: 0,
+            },
+            UiBlock::Changed { command: "write Rome.md".into(), files: vec![saved("Documents/Trips/Rome/Rome.md", Some("g"), None)], left: 0 },
+        ];
+    }),
+    ("set-rules", |app| {
+        use crate::house::{About, HouseRule};
+        {
+            let mut state = app.state.write();
+            for (about, name, allow) in [
+                (About::Folder, "Documents/Work", true),
+                (About::Site, "example.com", false),
+                (About::App, "Calendar", true),
+            ] {
+                state.settings.house.set(HouseRule { about, name: name.into(), allow });
+            }
+            state.settings.plan_first = true;
+        }
+        setting(app, Page::Assistant);
+        app.rule = Some(super::settings::RuleForm::typed(About::Site, true, "news.example.org"));
     }),
     ("set-mcp", |app| setting(app, Page::Mcp)),
     ("set-mcp-open", |app| {
@@ -657,6 +713,7 @@ pub const SCENES: &[Scene] = &[
             accept: "Send",
             always: None,
             rest: false,
+            choices: Vec::new(),
         };
         show::ask(&work.0, &ask, |_| {});
         std::mem::forget(work);
@@ -733,6 +790,7 @@ pub const SCENES: &[Scene] = &[
                 accept: "Send",
                 always: None,
                 rest: false,
+                choices: Vec::new(),
             });
         }
     }),
@@ -1401,6 +1459,16 @@ fn page(shown: Option<bool>) {
         view.title = "Tram 28: times and stops".into();
         view.doing = "Reading the page".into();
     });
+}
+
+fn asks(app: &mut App, ask: crate::tools::Approval) {
+    conversation(app);
+    if let Some(message) = app.chat.messages.last_mut() {
+        message.streaming = true;
+        message.body.clear();
+        message.blocks.clear();
+        message.ask = Some(ask);
+    }
 }
 
 fn steered(app: &mut App) {

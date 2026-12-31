@@ -274,9 +274,9 @@ pub extern "system" fn Java_com_mfhapps_orryn_OrrynOverlay_nativeAnswer(
     _env: JNIEnv,
     _class: JClass,
     id: jlong,
-    yes: jni::sys::jboolean,
+    code: jlong,
 ) {
-    show::answer(id as u64, yes != 0);
+    show::answer(id as u64, code);
 }
 
 #[unsafe(no_mangle)]

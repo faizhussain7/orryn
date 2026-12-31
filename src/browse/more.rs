@@ -6,12 +6,11 @@ use serde_json::{Value, json};
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 use std::path::PathBuf;
 
-use super::{PHONE, SCRIPT, SETTLE, VIEW, act, host, look, open, script, settle, state};
+use super::{PHONE, SCRIPT, SETTLE, VIEW, act, hand, host, look, marks, script, settle, state, tabs};
 use crate::screen::Screen;
 
 const MOST_WAIT: u64 = 20;
 const MOST_FILE: u64 = 1_000_000;
-const MOST_TABS: usize = 6;
 const MOST_TEXT: usize = if PHONE { 3_000 } else { 8_000 };
 
 pub const ACTIONS: &[&str] = &[
@@ -34,6 +33,7 @@ pub const ACTIONS: &[&str] = &[
     "storage",
     "screenshot",
     "download",
+    "answer",
 ];
 
 pub struct Request<'a> {
@@ -61,7 +61,7 @@ pub fn reads_only(action: &str) -> bool {
 }
 
 pub fn asks_first(action: &str) -> bool {
-    matches!(action, "run_script" | "upload" | "download")
+    matches!(action, "run_script" | "upload" | "download" | "answer")
 }
 
 struct Download {
@@ -85,10 +85,13 @@ fn folder() -> Option<PathBuf> {
 }
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
-pub fn downloading(_url: &str, path: &mut PathBuf) -> bool {
+pub fn downloading(url: &str, path: &mut PathBuf) -> bool {
     {
         let mut state = DOWNLOAD.lock();
         if state.until.is_none_or(|until| Instant::now() > until) {
+            if path.extension().is_some_and(|kind| kind.eq_ignore_ascii_case("pdf")) {
+                *host::PAPER.lock() = Some(url.to_string());
+            }
             return false;
         }
         state.until = None;
@@ -125,65 +128,6 @@ pub fn downloaded(path: Option<PathBuf>, ok: bool) {
         ok,
     ));
     super::wake();
-}
-
-struct Tab {
-    url: String,
-    title: String,
-}
-
-struct Tabs {
-    all: Vec<Tab>,
-    at: usize,
-}
-
-static TABS: Mutex<Tabs> = Mutex::new(Tabs {
-    all: Vec::new(),
-    at: 0,
-});
-
-fn short(text: &str, most: usize) -> String {
-    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    if line.chars().count() > most {
-        format!("{}…", line.chars().take(most).collect::<String>())
-    } else {
-        line
-    }
-}
-
-fn remember_current(tabs: &mut Tabs) {
-    let view = VIEW.lock().clone();
-    if !view.live {
-        return;
-    }
-    let here = Tab {
-        url: view.url,
-        title: view.title,
-    };
-    match tabs.all.get_mut(tabs.at) {
-        Some(tab) => *tab = here,
-        None => {
-            tabs.all.push(here);
-            tabs.at = tabs.all.len() - 1;
-        }
-    }
-}
-
-fn listing(tabs: &Tabs) -> String {
-    tabs.all
-        .iter()
-        .enumerate()
-        .map(|(at, tab)| {
-            format!(
-                "{}{} {} ({})",
-                at + 1,
-                if at == tabs.at { "*" } else { "" },
-                short(&tab.title, 60),
-                short(&tab.url, 100)
-            )
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
 }
 
 fn said(value: &Value) -> String {
@@ -258,77 +202,6 @@ fn wait(request: &Request) -> Result<(Screen, String), String> {
     }
 }
 
-fn tabs(request: &Request) -> Result<(Screen, String), String> {
-    let action = request.action;
-    let mut tabs = TABS.lock();
-    if !VIEW.lock().live && action != "tab_open" {
-        return Err("The browser is closed. Use browse to open a page".into());
-    }
-    remember_current(&mut tabs);
-    match action {
-        "tab_list" => {
-            let text = listing(&tabs);
-            drop(tabs);
-            Ok((look()?, format!("Tabs (* is open now):\n{text}")))
-        }
-        "tab_open" => {
-            let url = super::address(request.text).ok_or("Give a public web address to open")?;
-            if tabs.all.len() >= MOST_TABS {
-                return Err(format!(
-                    "There are already {MOST_TABS} tabs. Close one first"
-                ));
-            }
-            tabs.all.push(Tab {
-                url: url.clone(),
-                title: String::new(),
-            });
-            tabs.at = tabs.all.len() - 1;
-            let text = listing(&tabs);
-            drop(tabs);
-            let screen = open(&url, "")?;
-            Ok((screen, format!("Opened in a new tab.\n{text}")))
-        }
-        "tab_switch" | "tab_close" => {
-            let number = request.item;
-            if number == 0 || number > tabs.all.len() {
-                return Err("There is no tab with that number".into());
-            }
-            let closing = action == "tab_close";
-            let target = if closing {
-                tabs.all.remove(number - 1);
-                if tabs.all.is_empty() {
-                    drop(tabs);
-                    return Ok((look()?, "That was the only tab, so it stays open.".into()));
-                }
-                if number - 1 == tabs.at || tabs.at >= tabs.all.len() {
-                    number.saturating_sub(2).min(tabs.all.len() - 1)
-                } else {
-                    if number - 1 < tabs.at {
-                        tabs.at -= 1;
-                    }
-                    tabs.at
-                }
-            } else {
-                number - 1
-            };
-            let moved = target != tabs.at || !closing;
-            tabs.at = target;
-            let url = tabs.all[target].url.clone();
-            let text = listing(&tabs);
-            drop(tabs);
-            if !moved {
-                return Ok((look()?, format!("Tab closed.\n{text}")));
-            }
-            let screen = open(&url, "")?;
-            Ok((
-                screen,
-                format!("The page is loaded again when you switch tabs.\n{text}"),
-            ))
-        }
-        _ => Err("Unknown tab action".into()),
-    }
-}
-
 fn run_script(request: &Request) -> Result<(Screen, String), String> {
     if !VIEW.lock().live {
         return Err("The browser is closed. Use browse to open a page".into());
@@ -364,16 +237,15 @@ fn upload(request: &Request) -> Result<(Screen, String), String> {
         .and_then(|name| name.to_str())
         .unwrap_or("file")
         .to_string();
-    let screen = act(
-        &json!({
-            "op": "upload",
-            "item": request.item,
-            "name": name,
-            "mime": mime(&name),
-            "data": base64(&bytes),
-        }),
-        "Attaching a file",
-    )?;
+    let mark = marks::find(request.item)?;
+    let file = json!({
+        "op": "upload",
+        "item": mark.id,
+        "name": name,
+        "mime": mime(&name),
+        "data": base64(&bytes),
+    });
+    let screen = act("Attaching a file", SETTLE, || super::ask(mark.part, &file).map(|_| ()))?;
     Ok((
         screen,
         format!("Attached {name}. It is not sent until the form is."),
@@ -440,7 +312,7 @@ fn screenshot() -> Result<(Screen, String), String> {
     });
     Ok((
         look()?,
-        "A screenshot of the page is shown to the user in the chat. You cannot see it, so rely on the page text.".into(),
+        String::new(),
     ))
 }
 
@@ -455,7 +327,8 @@ fn download(request: &Request) -> Result<(Screen, String), String> {
         state.done.clear();
         state.until = Some(Instant::now() + Duration::from_secs(60));
     }
-    let screen = act(&json!({ "op": "tap", "item": request.item }), "Downloading")?;
+    let mark = marks::find(request.item)?;
+    let screen = act("Downloading", SETTLE, || hand::press(&mark))?;
     let started = Instant::now();
     let result = loop {
         if PHONE {
@@ -486,6 +359,20 @@ fn download(request: &Request) -> Result<(Screen, String), String> {
         screen,
         format!("Saved the file to {path}. It is not opened or run."),
     ))
+}
+
+fn used(request: &Request) -> Result<Screen, String> {
+    let mark = marks::find(request.item)?;
+    match request.action {
+        "select" => act("Choosing", SETTLE, || hand::write(&mark, request.text)),
+        "check" => {
+            let on = !request.text.eq_ignore_ascii_case("off");
+            let tick = json!({ "op": "check", "item": mark.id, "on": on });
+            act("Ticking", SETTLE, || super::ask(mark.part, &tick).map(|_| ()))
+        }
+        "hover" => act("Hovering", SETTLE, || hand::hover(&mark)),
+        _ => super::drag(request.item, request.to),
+    }
 }
 
 pub fn run(request: &Request) -> Result<(Screen, String), String> {
@@ -522,28 +409,9 @@ pub fn run(request: &Request) -> Result<(Screen, String), String> {
             };
             Ok((look()?, text))
         }
-        "select" => act(
-            &json!({ "op": "type", "item": request.item, "text": request.text }),
-            "Choosing",
-        )
-        .map(|screen| (screen, String::new())),
-        "check" => act(
-            &json!({
-                "op": "check",
-                "item": request.item,
-                "on": !request.text.eq_ignore_ascii_case("off"),
-            }),
-            "Ticking",
-        )
-        .map(|screen| (screen, String::new())),
-        "hover" => act(&json!({ "op": "hover", "item": request.item }), "Hovering")
-            .map(|screen| (screen, String::new())),
-        "drag" => act(
-            &json!({ "op": "drag", "item": request.item, "to": request.to }),
-            "Dragging",
-        )
-        .map(|screen| (screen, String::new())),
-        "tab_open" | "tab_switch" | "tab_close" | "tab_list" => tabs(request),
+        "select" | "check" | "hover" | "drag" => used(request).map(|screen| (screen, String::new())),
+        "answer" => act("Answering the page", SETTLE, || hand::answer(request.text)).map(|screen| (screen, String::new())),
+        "tab_open" | "tab_switch" | "tab_close" | "tab_list" => tabs::run(request),
         "run_script" => run_script(request),
         "upload" => upload(request),
         other => Err(format!("Unknown action {other}")),

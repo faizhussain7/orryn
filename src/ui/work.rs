@@ -567,14 +567,12 @@ fn beside(area: Area, room: f32) -> Side {
 
 fn question(card: &Card, pal: &Pal) -> El {
     let id = card.id;
-    let choice = |name: &str, title: &str, yes: bool| {
-        key(pal, name, title, yes)
-            .h(42.0)
-            .radius(12.0)
-            .grow(1.0)
-            .w(0.0)
-            .min_w(0.0)
-            .on_press(move |_: &mut Sky| show::answer(id, yes))
+    let few = card.buttons.len() < 3;
+    let choice = |one: &show::Button| {
+        let code = one.code;
+        let made = key(pal, &format!("answer{code}"), &one.title, one.main).h(42.0).radius(12.0);
+        let made = if few { made.grow(1.0).w(0.0).min_w(0.0) } else { made.w_full() };
+        made.on_press(move |_: &mut Sky| show::answer(id, code))
     };
     let mut body = col()
         .key(format!("work-ask{id}"))
@@ -596,14 +594,8 @@ fn question(card: &Card, pal: &Pal) -> El {
     if !card.note.is_empty() {
         body = body.child(label(card.note.clone(), 13.0, pal.muted).w_full().wrap().max_lines(3));
     }
-    body.child(
-        row()
-            .w_full()
-            .pt(10.0)
-            .gap(8.0)
-            .child(choice("yes", &card.accept, true))
-            .child(choice("no", "Not now", false)),
-    )
+    let line = if few { row() } else { col() };
+    body.child(line.w_full().pt(10.0).gap(8.0).children(card.buttons.iter().map(choice)))
 }
 
 fn said(note: &show::Note, pal: &Pal) -> El {

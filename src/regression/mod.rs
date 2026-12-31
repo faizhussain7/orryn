@@ -1,6 +1,10 @@
+mod choices;
 mod cloud;
 mod helpers;
+mod house;
 mod live;
+mod longwork;
+mod onweb;
 mod pages;
 mod personal;
 mod phone;

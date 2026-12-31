@@ -188,8 +188,11 @@ This downloads the newest Orryn from its GitHub release, compares it with the re
 
 **Getting things done**
 - Reads your calendar, contacts, battery, location and more, and changes settings such as volume, theme or Wi-Fi. Each private source needs your permission. Windows has no contacts or calendar access.
-- Finds, reads and saves files, with **Undo** for the files it saved. It can also use the terminal step by step.
-- Helpers take a separate job, such as reading a whole long file, and bring back a short result.
+- Finds, reads, searches and changes files, and uses the terminal step by step. Long commands go on in the background.
+- **Undo** puts back what a reply changed, one file or everything, and also the files its commands touched, as far as Orryn could keep a copy.
+- **Plan first** shows you the steps and changes nothing until you agree. When something is unclear, Orryn asks with buttons to choose from.
+- **Your rules**: always allow a folder, a site or an app, or close it to Orryn for good.
+- Helpers take a separate job, such as reading a whole long file or changing a set of files. They ask you the same questions, and with a cloud model several work side by side.
 - A cloud model can write a small program that uses many tools in one go. It runs in a closed space, follows the same permissions, and only what it prints goes to the model.
 - Takes a screenshot when you ask, plays, pauses and skips music, and sets alarms on Android.
 - You set the pace: **Ask first**, **Auto edits**, **Auto run** or **Full auto**. Full auto does almost everything without asking, so use it only for work you trust.
@@ -201,7 +204,7 @@ This downloads the newest Orryn from its GitHub release, compares it with the re
 - "What is on this screen?" reads the app in front. **Insert** puts a reply into the box you were typing in.
 
 **The web**
-- Lookups, page reading and image search, off until you turn Web on.
+- Lookups, page and PDF reading, several links at once, and image search, off until you turn Web on.
 - A built-in browser with tabs, a private window and tracker blocking, kept apart from your everyday browser.
 </details>
 

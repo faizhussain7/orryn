@@ -45,7 +45,7 @@ impl Worker {
         let label = if ok { "Ran a small program" } else { "A small program stopped early" };
         let end = [Some(ran.printed.clone()), ran.problem.clone()].into_iter().flatten().filter(|text| !text.is_empty());
         let end = end.collect::<Vec<_>>().join("\n");
-        self.end_part(label, &format!("```js\n{}\n```\n{end}", program.code.trim()), ok, start);
+        self.end_part(None, label, &format!("```js\n{}\n```\n{end}", program.code.trim()), ok, start);
         let quiet = end.is_empty() || self.turn.stop.now();
         let told = if !quiet && !self.may_send_all(&held, "What a small program found on this device") {
             self.no(NOT_SENT).to_string()
@@ -81,6 +81,9 @@ impl Worker {
         if bench.turned_down.contains(&key) {
             return Err(DECLINED.into());
         }
+        if self.barred(&call) {
+            return Err(crate::house::BARRED.into());
+        }
         bench.held.extend(holds(&call, on_web));
         if !self.agreed(&call, on_web, false, bench.read, bench.asked) {
             if !on_web && !call.looks_up() && !self.turn.stop.paused() {
@@ -90,13 +93,13 @@ impl Worker {
         }
         let found = match &call {
             _ if on_web => Ok(self.look_online(&call, errand, bench.cited).into()),
-            ToolCall::ReadFile { path } if let Some((_, text)) = paper(errand.attached, path) => Ok(text.to_string().into()),
-            ToolCall::RunCommand { .. } | ToolCall::WriteFile { .. } | ToolCall::Service(_) => {
+            ToolCall::ReadFile { path, .. } if let Some((_, text)) = paper(errand.attached, path) => Ok(text.to_string().into()),
+            _ if call.acts() => {
                 let out = self.act_on(&call, true, bench.read, bench.asked);
                 if out.summary_label == tools::SKIPPED {
                     bench.turned_down.insert(key);
                 }
-                bench.changed |= out.ok && !matches!(&call, ToolCall::Service(one) if one.reads);
+                bench.changed |= out.ok && !matches!(&call, ToolCall::CommandOutput(_)) && !matches!(&call, ToolCall::Service(one) if one.reads);
                 if out.ok { Ok(tools::code::answer(&call, &out)) } else { Err(told(&out)) }
             }
             _ => self.look(&call),
@@ -111,7 +114,7 @@ impl Worker {
             self.show_step(call.step_label(), String::new());
             tools::code::data(call)
         }) else {
-            let out = self.run_tool_step(call, None, false);
+            let out = self.run_tool_step(call, None, false, None);
             return if out.ok { Ok(tools::code::answer(call, &out)) } else { Err(told(&out)) };
         };
         match found {

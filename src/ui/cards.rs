@@ -7,6 +7,8 @@ use super::{App, icons};
 use crate::genui::{GenUiAction, MetricItem, NativeAction, Picture, SourceItem, UiBlock};
 use crate::surface::number;
 
+pub mod changed;
+
 fn act(element: El, action: GenUiAction) -> El {
     element.on_press(move |app: &mut App, tx: &mut Tx| app.card_action(action.clone(), tx))
 }
@@ -215,6 +217,58 @@ pub(super) fn plan(
         .child(list)
 }
 
+fn running(pal: &Pal, job: &str, command: &str, key: &str) -> El {
+    let (note, live) = job_state(job);
+    let tone = if live { pal.accent } else { pal.muted };
+    let mut line = row()
+        .w_full()
+        .gap(12.0)
+        .center_y()
+        .child(
+            row()
+                .size(34.0, 34.0)
+                .radius(11.0)
+                .center()
+                .shrink()
+                .fill(pal.raised)
+                .child(icon(&icons::CODE, 16.0).color(tone)),
+        )
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(2.0)
+                .child(strong(command, 13.0, pal.text).w_full().truncate())
+                .child(label(note, 11.5, pal.muted).w_full().truncate()),
+        );
+    if live {
+        let stop = button(pal, format!("{key}-stop"), "Stop", Kind::Secondary).shrink();
+        line = line.child(act(stop, GenUiAction::StopCommand(job.to_string())));
+    }
+    line
+}
+
+#[cfg(any(target_os = "android", target_os = "macos", target_os = "windows"))]
+fn job_state(job: &str) -> (String, bool) {
+    use crate::platform::jobs::{State, keyed};
+    let Some(job) = keyed(job) else {
+        return ("Ended".into(), false);
+    };
+    let (word, live) = match job.state() {
+        State::Running => ("Running", true),
+        State::Finished => ("Finished", false),
+        State::Failed(_) => ("Failed", false),
+        State::Stopped => ("Stopped", false),
+    };
+    let last = job.last_line();
+    (if last.is_empty() { word.into() } else { format!("{word} · {last}") }, live)
+}
+
+#[cfg(not(any(target_os = "android", target_os = "macos", target_os = "windows")))]
+fn job_state(_: &str) -> (String, bool) {
+    ("Ended".into(), false)
+}
+
 fn sources(pal: &Pal, items: &[SourceItem], key: &str) -> El {
     let mut line = row()
         .key(format!("{key}-sources"))
@@ -345,12 +399,14 @@ pub fn block(app: &App, pal: &Pal, kit: &Kit, block: &UiBlock, key: &str, width:
                 )),
             )),
         UiBlock::Plan { steps, done } => plan(pal, steps, *done, false, kit, key),
+        UiBlock::Changed { command, files, left } => card.child(changed::view(app, pal, (command, files, *left), key)),
         UiBlock::Saved {
             path,
-            written,
+            written: _,
             before,
         } => {
-            let undone = crate::files::undone(path, written);
+            let saved = block.undoes();
+            let undone = crate::files::undone(&saved);
             let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
             let note = match (undone, before) {
                 (true, _) => "Undone",
@@ -386,15 +442,12 @@ pub fn block(app: &App, pal: &Pal, kit: &Kit, block: &UiBlock, key: &str, width:
             if !undone {
                 line = line.child(act(
                     button(pal, format!("{key}-undo"), "Undo", Kind::Secondary).shrink(),
-                    GenUiAction::Undo {
-                        path: path.clone(),
-                        written: written.clone(),
-                        before: before.clone(),
-                    },
+                    GenUiAction::Undo(saved),
                 ));
             }
             card.child(line)
         }
+        UiBlock::Job { key: job, command } => card.child(running(pal, job, command, key)),
         UiBlock::Table {
             title,
             headers,

@@ -60,6 +60,10 @@ pub struct AppSettings {
     #[serde(default = "enabled")]
     pub helpers: bool,
     #[serde(default)]
+    pub plan_first: bool,
+    #[serde(default)]
+    pub house: crate::house::House,
+    #[serde(default)]
     pub helper_model: Option<ModelId>,
     #[serde(default)]
     pub local_model: Option<ModelId>,
@@ -93,6 +97,8 @@ pub struct AppSettings {
     pub slim_sidebar: bool,
     #[serde(default)]
     pub keep_logins: bool,
+    #[serde(default = "enabled")]
+    pub second_search: bool,
     #[serde(default)]
     pub tool_ratings: HashMap<ModelId, bool>,
     #[serde(default)]
@@ -172,6 +178,8 @@ impl Default for AppSettings {
             show_cards: true,
             learn_tasks: true,
             helpers: true,
+            plan_first: false,
+            house: Default::default(),
             helper_model: None,
             local_model: None,
             cloud: cloud::Rules::default(),
@@ -189,6 +197,7 @@ impl Default for AppSettings {
             download_resume: false,
             slim_sidebar: false,
             keep_logins: false,
+            second_search: true,
             tool_ratings: HashMap::new(),
             hey_orryn: false,
             voice_reminders: false,
@@ -297,6 +306,8 @@ pub struct SavedMessage {
     pub heard: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub learned: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recap: Option<crate::agent::Recap>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

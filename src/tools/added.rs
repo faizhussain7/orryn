@@ -735,6 +735,7 @@ pub fn check(one: &Use, rule: Rule, access: Access, mixed: bool) -> Check {
         accept: "Allow",
         always: (rule == Rule::Ask && !mixed).then(|| Always::Tool { server: one.server.clone(), tool: one.tool.clone() }),
         rest: true,
+        choices: Vec::new(),
     })
 }
 

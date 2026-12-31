@@ -41,7 +41,7 @@ final class OrrynAssist {
 
     static native void nativeType(String text);
 
-    static native void nativeAnswer(long id, boolean yes);
+    static native void nativeAnswer(long id, long code);
 
     static native void nativeListen(boolean on);
 

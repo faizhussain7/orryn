@@ -14,7 +14,7 @@ use crate::voice::Voice;
 const BATTERY: &str = "<tool_call>{\"name\":\"device_info\",\"arguments\":{\"about\":\"battery\"}}</tool_call>";
 
 impl Run {
-    fn until(&mut self, what: impl Fn(&Self) -> bool) {
+    pub(super) fn until(&mut self, what: impl Fn(&Self) -> bool) {
         let deadline = Instant::now() + Duration::from_secs(20);
         while !what(self) {
             assert!(Instant::now() < deadline, "it never came to that");
@@ -30,7 +30,7 @@ impl Run {
         self.chat.sync(&self.state);
     }
 
-    fn say(&mut self, words: &str) {
+    pub(super) fn say(&mut self, words: &str) {
         assert!(self.chat.send(words, &self.state, Arc::new(|| {})));
     }
 

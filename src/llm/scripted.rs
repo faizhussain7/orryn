@@ -45,6 +45,10 @@ impl Script {
         self.seen.lock().unwrap()[at].clone()
     }
 
+    pub fn say(&self, replies: &[&str]) {
+        self.replies.lock().unwrap().extend(replies.iter().map(|reply| reply.to_string()));
+    }
+
     pub fn judge(&self, verdicts: &[bool]) {
         self.verdicts.lock().unwrap().extend(verdicts);
     }
@@ -75,14 +79,14 @@ impl Script {
 }
 
 pub struct Install {
-    key: usize,
+    state: SharedState,
     pub script: Arc<Script>,
 }
 
 impl Drop for Install {
     fn drop(&mut self) {
         if let Some(all) = SCRIPTS.lock().unwrap().as_mut() {
-            all.remove(&self.key);
+            all.remove(&key(&self.state));
         }
     }
 }
@@ -96,13 +100,12 @@ pub fn install(state: &SharedState, replies: &[&str]) -> Install {
         replies: Mutex::new(replies.iter().map(|reply| reply.to_string()).collect()),
         ..Script::default()
     });
-    let key = key(state);
     SCRIPTS
         .lock()
         .unwrap()
         .get_or_insert_with(HashMap::new)
-        .insert(key, script.clone());
-    Install { key, script }
+        .insert(key(state), script.clone());
+    Install { state: state.clone(), script }
 }
 
 pub fn engine(state: &SharedState, shape: Shape, model: &str) -> Option<Box<dyn InferenceEngine>> {

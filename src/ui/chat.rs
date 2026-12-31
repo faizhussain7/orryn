@@ -10,12 +10,13 @@ use super::logo::mark;
 use super::motion::{arrive, chevron, step as step_in, swap, unfold};
 use super::settings::Page;
 use super::surface;
-use super::theme::{Kind, Pal, button, display, icon_button, label, panel, pill};
+use super::theme::{Kind, Pal, button, display, icon_button, label, marked, panel, pill};
 use super::{App, COLUMN, Layout, Sheet, Tab, cards, composer, downloaded, icons, marks};
 use crate::agent::{AgentStep, Answer, StepKind, StepStatus};
 use crate::chat::Message;
 use crate::cloud::{self, Service};
 use crate::device::human_bytes;
+use crate::files::{Saved, undone};
 use crate::genui::{GenUiAction, Picture, SuggestionChip, UiBlock};
 use crate::models::ModelInfo;
 use crate::reasoning;
@@ -263,6 +264,9 @@ fn bubble(app: &App, pal: &Pal, kit: &Kit, message: &Message, width: f32, last: 
             .transition(arrive())
             .children(super::photos::sent(app, pal, kit, &photos, &key, width))
             .child(line)
+            .children(message.blocks.iter().enumerate().filter(|(_, block)| matches!(block, UiBlock::Changed { .. })).map(
+                |(index, block)| cards::block(app, pal, kit, block, &format!("{key}-b{index}"), width),
+            ))
             .children(versions(app, pal, &key, id).map(|switch| row().w_full().justify_end().child(switch)));
     }
 
@@ -437,6 +441,7 @@ fn bubble(app: &App, pal: &Pal, kit: &Kit, message: &Message, width: f32, last: 
     }
 
     if !message.streaming {
+        reply = reply.children(undo_all(pal, message, &key));
         let body = answer.to_string();
         let copied = app.copied.as_ref().is_some_and(|(copied, _)| *copied == id);
         let mut actions = row()
@@ -554,6 +559,28 @@ fn lesson_offer(pal: &Pal, lesson: &Lesson, key: &str) -> El {
         )
 }
 
+fn undo_all(pal: &Pal, message: &Message, key: &str) -> Option<El> {
+    let kept: Vec<Vec<Saved>> = message.blocks.iter().map(UiBlock::undoes).filter(|kept| !kept.is_empty()).collect();
+    let left = kept.iter().filter(|kept| !undone(kept)).count();
+    let all: Vec<Saved> = kept.into_iter().flatten().collect();
+    (left > 1).then(|| {
+        let undo = marked(pal, format!("{key}-undo-all"), &icons::HISTORY, "Undo everything", Kind::Secondary)
+            .on_press(move |app: &mut App, tx: &mut Tx| app.card_action(GenUiAction::Undo(all.clone()), tx));
+        row().w_full().child(undo.shrink())
+    })
+}
+
+fn question(pal: &Pal, ask: &Approval, buttons: El, key: &str) -> El {
+    panel(pal)
+        .key(format!("{key}-ask{}", ask.id))
+        .transition(arrive())
+        .shrink()
+        .gap(12.0)
+        .child(label(ask.text.clone(), 15.0, pal.text).w_full().wrap_anywhere().selectable(true))
+        .child(buttons)
+        .children(ask.note.as_ref().map(|note| label(note.clone(), 12.0, pal.muted).w_full().wrap_anywhere()))
+}
+
 pub(super) fn approval(pal: &Pal, ask: &Approval, key: &str) -> El {
     let id = ask.id;
     let choice = |name: &str, title: String, look: Kind, answer: Answer, set: Option<Always>| {
@@ -567,13 +594,15 @@ pub(super) fn approval(pal: &Pal, ask: &Approval, key: &str) -> El {
             },
         )
     };
-    let mut buttons = row().w_full().gap(8.0).flex_wrap().child(choice(
-        "yes",
-        ask.accept.into(),
-        Kind::Primary,
-        Answer::Yes,
-        None,
-    ));
+    let mut buttons = row().w_full().gap(8.0).flex_wrap();
+    if !ask.choices.is_empty() {
+        let picks = ask.buttons("").into_iter().map(|one| {
+            let look = if one.answer == Answer::Yes { Kind::Ghost } else { Kind::Secondary };
+            choice(&format!("answer{}-", one.answer.code()), one.title, look, one.answer, None)
+        });
+        return question(pal, ask, buttons.children(picks), key);
+    }
+    buttons = buttons.child(choice("yes", ask.accept.into(), Kind::Primary, Answer::Yes, None));
     if let Some(always) = &ask.always {
         buttons = buttons.child(choice(
             "always",
@@ -647,6 +676,7 @@ fn step_icon(kind: StepKind) -> &'static rune::Icon {
         StepKind::Thought | StepKind::Note => &icons::SPARK,
         StepKind::Vault => &icons::MEMORY,
         StepKind::Tool => &icons::TOOL,
+        StepKind::Asked => &icons::CHAT,
         StepKind::Web => &icons::WEB,
         StepKind::File => &icons::FILE,
         StepKind::Model => &icons::MODELS,

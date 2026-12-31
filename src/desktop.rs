@@ -168,6 +168,7 @@ pub fn run() {
         })
         .on_quit(|app: &mut App, _| {
             app.leaving();
+            orryn::platform::jobs::stop_all();
             orryn::llm::graphics::settled();
         })
         .on_placement(|app, placement, tx| {

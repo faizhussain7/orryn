@@ -23,11 +23,12 @@ pub struct Past {
     pub message: ChatMsg,
     pub local: bool,
     pub screen: Option<(String, String)>,
+    pub id: u64,
 }
 
 impl From<ChatMsg> for Past {
     fn from(message: ChatMsg) -> Self {
-        Self { message, local: false, screen: None }
+        Self { message, local: false, screen: None, id: 0 }
     }
 }
 
@@ -67,6 +68,7 @@ pub(super) struct Gate {
     chat: String,
     refused: Mutex<HashSet<Kind>>,
     asks: AtomicU64,
+    sending: Mutex<()>,
 }
 
 impl Gate {
@@ -88,6 +90,7 @@ impl Gate {
             chat,
             refused: Mutex::default(),
             asks: AtomicU64::new(FIRST_ASK),
+            sending: Mutex::default(),
         }
     }
 }
@@ -113,6 +116,8 @@ pub(super) fn holds(call: &ToolCall, on_web: bool) -> Option<Kind> {
         ToolCall::FindFiles { .. }
         | ToolCall::ListFolder { .. }
         | ToolCall::ReadFile { .. }
+        | ToolCall::SearchText { .. }
+        | ToolCall::CommandOutput(_)
         | ToolCall::RunCommand { .. } => Some(Kind::Files),
         ToolCall::SearchContacts { .. }
         | ToolCall::ListCalendar { .. }
@@ -136,14 +141,16 @@ pub(super) fn holds(call: &ToolCall, on_web: bool) -> Option<Kind> {
         | ToolCall::OpenApp { .. }
         | ToolCall::ChangeSetting { .. }
         | ToolCall::WriteFile { .. }
+        | ToolCall::EditFile { .. }
         | ToolCall::Plan { .. }
+        | ToolCall::AskUser { .. }
         | ToolCall::AskHelper { .. }
         | ToolCall::SaveMemory { .. }
         | ToolCall::ListPermissions
         | ToolCall::RequestPermission { .. }
         | ToolCall::ListTools
         | ToolCall::Browse { .. }
-        | ToolCall::WebSearch { .. }
+        | ToolCall::WebSearch(_)
         | ToolCall::ReadPage { .. }
         | ToolCall::FindPictures { .. }
         | ToolCall::FindTools { .. }
@@ -171,6 +178,7 @@ impl Worker {
     }
 
     pub(super) fn may_send(&self, kind: Kind, about: &str) -> bool {
+        let _one = self.gate.sending.lock();
         let Some(to) = self.gate.to.as_ref().filter(|_| !self.sends_freely(kind)) else {
             return true;
         };
@@ -192,6 +200,7 @@ impl Worker {
             accept: "Send",
             always: Some(tools::Always::Cloud(kind)),
             rest: false,
+            choices: Vec::new(),
         });
         let talk = self.talk(to, kind);
         if sure {

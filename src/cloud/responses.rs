@@ -55,9 +55,6 @@ pub fn post(ask: &Ask<'_>) -> Post {
         body["tool_choice"] = if ask.calls { "auto" } else { "none" }.into();
     }
     if !ask.plain {
-        if !ask.tools.is_empty() {
-            body["parallel_tool_calls"] = false.into();
-        }
         if ask.model.thinks {
             body["reasoning"] = json!({ "effort": ask.effort, "summary": "auto" });
             body["include"] = json!(["reasoning.encrypted_content"]);

@@ -47,7 +47,10 @@ Only the latest release on `main` receives security fixes.
   models from Hugging Face, to show their details and maker logos (cached on the
   device), and for web lookups, Wikipedia pictures and live links that you
   switch on with Web search. A live link is loaded from its own site, which sees
-  the address, such as the place in a map link. Links in a reply that read
+  the address, such as the place in a map link. Search words go to DuckDuckGo,
+  to Google News for news and to Wikipedia for facts. When DuckDuckGo gives
+  nothing they also go to Marginalia Search, which you can switch off under
+  **Settings, Web**. Links in a reply that read
   private content load only when you press **Show here** or open them.
 - Your other devices can use this one, and it can use them, only after you add
   each one by checking that both show the same six digits. You can switch that
@@ -106,6 +109,18 @@ Only the latest release on `main` receives security fixes.
   a file, attachment or web page was read always ask. The list is a safeguard,
   not a sandbox: in Auto run, a script or an unusual command can still change or
   delete your files without asking.
+- A helper follows the same mode and asks the same questions as Orryn itself.
+- With Plan first on, everything that changes, sends or opens something is held
+  back until you agree to the plan. Commands that only look still run.
+- Your own rules come before the mode. An allowed folder lets Orryn save and
+  change files there without asking, an allowed app or site is opened without
+  asking, and steps such as sending or buying still ask. A closed site or app is
+  not opened in any mode. A closed folder stops file changes and commands that
+  name it. A command can still reach files in ways Orryn cannot see.
+- To make Undo possible, Orryn copies files before it changes them, and before a
+  command runs also the files that the command names or that are in its folder,
+  up to a limit. The copies stay in Orryn's own data folder as they were, not
+  encrypted, and the oldest go first when the space for them is full.
 - Full auto, which can be chosen only in Settings, does not ask, except before
   wiping a disk or a main folder. A web page or a file could then trick the
   model, so use it only for work you trust.
@@ -127,7 +142,9 @@ Only the latest release on `main` receives security fixes.
   banking and payment apps by name, and does not type into password fields. The
   list cannot name every such app. What it reads from a screen goes only to the
   model you chose, following the rule above when that is a cloud model, and the web is blocked for the rest of that reply.
-- The model can only read web pages that you linked or that a search returned.
+- After a reply has read a web page, a file or an attachment, the model opens by
+  itself only links that you gave or that a search returned. Any other link asks
+  first, except in Auto run (unless private content was read) and Full auto.
 - Downloaded model files are checked against their published SHA-256.
 
 Encryption at rest does not protect data from malware running as your user, or

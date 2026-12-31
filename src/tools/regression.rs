@@ -194,14 +194,14 @@ fn pages_can_reach_only_the_reading_tools() {
 #[test]
 fn commands_and_file_writes_ask_unless_the_user_allowed_them() {
     use crate::access::Access;
-    let wipe = ToolCall::RunCommand { command: "rm -rf /".into() };
+    let wipe = ToolCall::RunCommand { command: "rm -rf /".into(), folder: String::new(), background: false };
     for access in [Access::Ask, Access::Edits, Access::Run, Access::Full] {
         assert!(matches!(check_action(&wipe, access, false), Check::Ask(_) | Check::Refuse(_)), "{access:?}");
     }
-    let harmless = ToolCall::RunCommand { command: "echo hello".into() };
+    let harmless = ToolCall::RunCommand { command: "echo hello".into(), folder: String::new(), background: false };
     assert!(matches!(check_action(&harmless, Access::Ask, false), Check::Ask(_)));
     assert!(matches!(check_action(&harmless, Access::Run, false), Check::Go));
-    let hidden = ToolCall::RunCommand { command: "echo \u{202e}hello".into() };
+    let hidden = ToolCall::RunCommand { command: "echo \u{202e}hello".into(), folder: String::new(), background: false };
     assert!(matches!(check_action(&hidden, Access::Full, false), Check::Refuse(_)));
 }
 
@@ -213,7 +213,7 @@ fn the_opening_prompt_stays_small() {
         .map(|tool| (tool["function"]["name"].to_string(), tool["function"].to_string().len()))
         .collect();
     let tools: usize = each.iter().map(|(_, letters)| letters).sum();
-    assert!(guide.len() + tools < 9_480, "guide {} and tools {tools} letters: {each:?}", guide.len());
+    assert!(guide.len() + tools < 11_000, "guide {} and tools {tools} letters: {each:?}", guide.len());
 }
 
 #[test]

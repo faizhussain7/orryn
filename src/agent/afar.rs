@@ -20,7 +20,7 @@ impl Worker {
             Err(_) => (format!("{name} did not finish this"), false),
         };
         let (Ok(text) | Err(text)) = &found;
-        self.end_part(&label, text, ok, start);
+        self.end_part(None, &label, text, ok, start);
         ToolOutput {
             summary_label: label,
             detail,
@@ -72,6 +72,7 @@ impl Worker {
                             accept: "Allow",
                             always: None,
                             rest: false,
+                            choices: Vec::new(),
                         });
                     }
                 }

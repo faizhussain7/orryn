@@ -38,7 +38,7 @@ fn a_helper_starts_fresh_and_only_its_result_comes_back() {
     let (main, first, second, back) = (script.seen(1), script.seen(2), script.seen(3), script.seen(4));
     assert_eq!(first.users, ["The job: Find what was decided about the Rome hotel and return its name"]);
     assert!(main.tools.contains(&"ask_helper".to_string()));
-    for name in ["ask_helper", "run_command", "write_file", "control", "use_app", "change_setting", "save_memory", "plan"] {
+    for name in ["ask_helper", "control", "use_app", "change_setting", "save_memory", "plan"] {
         assert!(!first.tools.contains(&name.to_string()), "a helper was given {name}");
     }
     assert!(first.tools == second.tools && first.context == second.context, "the helper has to read everything again");
@@ -65,22 +65,87 @@ fn the_helpers_steps_are_shown_inside_its_own_step() {
     assert!(again[at + 1].inner && !again[at].inner);
 }
 
+fn call(name: &str, args: serde_json::Value) -> String {
+    format!("<tool_call>{}</tool_call>", serde_json::json!({ "name": name, "arguments": args }))
+}
+
 #[test]
-fn a_helper_can_change_nothing_and_start_no_other_helper() {
-    let command = "<tool_call>{\"name\":\"run_command\",\"arguments\":{\"command\":\"touch /tmp/orryn-helper\"}}</tool_call>";
-    let file = "<tool_call>{\"name\":\"write_file\",\"arguments\":{\"path\":\"Documents/a.txt\",\"text\":\"a\"}}</tool_call>";
-    let mut run = Run::with(&[ASK, command, "I could not do that.", ASK.replace("Rome", "Oslo").as_str(), file, "No.", "Nothing was changed."]);
-    run.answers = vec![Answer::Yes, Answer::Yes];
+fn a_helper_works_only_after_the_same_question_and_starts_no_other_helper() {
+    let command = call("run_command", serde_json::json!({ "command": "touch /no/such/place/orryn-helper" }));
+    let mut run = Run::with(&[ASK, &command, "I could not do that.", "Nothing was changed."]);
+    run.answers = vec![Answer::No];
     run.ask("Which hotel did we pick?");
-    assert!(run.asked.is_empty(), "{:?}", run.asked);
-    for at in [2, 5] {
+    assert_eq!(run.asked.len(), 1, "{:?}", run.asked);
+    assert_eq!(run.asked[0].title, "Run this command?");
+    let result = run.model.script.seen(2).results.last().unwrap().clone();
+    assert!(result.contains("NOT DONE"), "{result}");
+    let app = call("use_app", serde_json::json!({ "app": "Notes" }));
+    let mut run = Run::with(&[ASK, ASK, &app, "Done alone.", "Fine."]);
+    run.ask("Which hotel did we pick?");
+    for at in [2, 3] {
         let result = run.model.script.seen(at).results.last().unwrap().clone();
-        assert!(result.contains("only looks things up"), "{result}");
+        assert!(result.contains("and nothing else"), "{result}");
     }
-    let mut run = Run::with(&[ASK, ASK, "Done alone.", "Fine."]);
-    run.ask("Which hotel did we pick?");
-    assert!(run.model.script.seen(2).results[0].contains("only looks things up"));
     assert_eq!(steps(&run).iter().filter(|step| step.kind == StepKind::Helper).count(), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn what_a_helper_did_is_known_to_the_main_model_and_can_be_looked_at_again() {
+    let command = call("run_command", serde_json::json!({ "command": "echo made$((1+1))" }));
+    let mut run = Run::with(&[ASK, &command, "It printed made2.", "The helper ran it."]);
+    run.state.write().settings.access = crate::access::Access::Run;
+    run.ask("Run the thing");
+    let result = run.model.script.seen(2).results.last().unwrap().clone();
+    assert!(result.contains("made2"), "{result}");
+    let shown = steps(&run);
+    let at = shown.iter().position(|step| step.kind == StepKind::Helper).unwrap();
+    assert!(shown[at + 1].inner && shown[at + 1].output.as_deref().is_some_and(|out| out.contains("made2")), "{shown:?}");
+}
+
+fn jobs(count: usize) -> String {
+    (0..count).map(|at| ASK.replace("Rome", &format!("Rome{at}"))).collect()
+}
+
+#[test]
+fn several_helpers_work_side_by_side_with_a_cloud_model() {
+    let each = [TIME, TIME, TIME, "Hotel Artemide.", "Hotel Artemide.", "Hotel Artemide.", "Three hotels."];
+    let mut replies = vec![jobs(3)];
+    replies.extend(each.map(String::from));
+    let replies: Vec<&str> = replies.iter().map(String::as_str).collect();
+    let mut run = super::cloud::far(&replies);
+    assert_eq!(run.ask("Which hotels did we pick?"), "Three hotels.");
+    let shown = steps(&run);
+    let helpers: Vec<&AgentStep> = shown.iter().filter(|step| step.kind == StepKind::Helper).collect();
+    assert_eq!(helpers.len(), 3);
+    assert!(helpers.iter().all(|step| step.status == StepStatus::Done && step.call.is_some()), "{helpers:?}");
+    assert!(shown.iter().all(|step| step.status != StepStatus::Running));
+    let results = run.model.script.seen(7).results;
+    assert_eq!(results.len(), 3);
+    assert!(results.iter().all(|result| result.contains("Hotel Artemide")), "{results:?}");
+}
+
+#[test]
+fn several_helpers_take_turns_with_a_model_on_the_device() {
+    let jobs = jobs(2);
+    let mut run = Run::with(&[&jobs, "First hotel.", "Second hotel.", "Both."]);
+    assert_eq!(run.ask("Which hotels did we pick?"), "Both.");
+    let script = &run.model.script;
+    assert!(script.seen(1).last_user().contains("Rome0") && script.seen(2).last_user().contains("Rome1"));
+    let results = script.seen(3).results;
+    assert!(results[0].contains("First hotel") && results[1].contains("Second hotel"), "{results:?}");
+}
+
+#[test]
+fn look_ups_in_one_reply_run_together_and_keep_their_order() {
+    let missing = |name: &str| call("read_file", serde_json::json!({ "path": format!("no-such-{name}.txt") }));
+    let all = [TIME.to_string(), missing("one"), missing("two")].concat();
+    let mut run = Run::with(&[&all, "Read."]);
+    run.ask("Look at the time and both files");
+    let results = run.model.script.seen(1).results;
+    assert_eq!(results.len(), 3);
+    assert!(results[1].contains("no-such-one") && results[2].contains("no-such-two"), "{results:?}");
+    assert_eq!(steps(&run).iter().filter(|step| step.kind == StepKind::Tool).count(), 3);
 }
 
 #[test]

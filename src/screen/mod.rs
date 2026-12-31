@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::agent::Stop;
 use crate::browse;
+use crate::house::{BARRED, House};
 use crate::platform::screens::{self, Act};
 use crate::tools::{ToolCall, ToolOutput, plain_output};
 
@@ -29,6 +30,7 @@ const TYPED: usize = 4_000;
 const TRIES: usize = 2;
 const REMEMBERED: usize = 8;
 const UPDATES: usize = 4;
+const PAGE_UPDATES: usize = 8;
 const MOST_SCROLLS: usize = 5;
 const FINDS: usize = 8;
 const FIELDS: usize = 8;
@@ -45,7 +47,7 @@ pub struct App {
     pub name: String,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 pub struct Item {
     pub kind: String,
     pub label: String,
@@ -55,9 +57,13 @@ pub struct Item {
     pub tag: String,
     #[serde(default)]
     pub place: Option<[i32; 4]>,
+    #[serde(default)]
+    pub no: usize,
+    #[serde(skip)]
+    pub site: String,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 pub struct Screen {
     pub id: String,
     pub name: String,
@@ -86,6 +92,7 @@ impl Screen {
 pub struct Work {
     goal: String,
     stop: Stop,
+    pub house: House,
     pub apps: HashSet<String>,
     alone: bool,
     offered: Option<String>,
@@ -102,6 +109,7 @@ pub struct Work {
     sent: String,
     whole: String,
     pub sees: bool,
+    pub more: bool,
     picture: Option<Arc<[u8]>>,
     watch: Watch,
     pub trail: learned::Trail,
@@ -167,9 +175,28 @@ fn short(text: &str, most: usize) -> String {
     line
 }
 
+fn number(items: &[Item], at: usize) -> usize {
+    match items.get(at) {
+        Some(item) if item.no > 0 => item.no,
+        _ => at + 1,
+    }
+}
+
+fn numbered(items: &[Item]) -> bool {
+    items.iter().any(|item| item.no > 0)
+}
+
+fn position(items: &[Item], number: usize) -> Option<usize> {
+    if numbered(items) {
+        return items.iter().position(|item| number > 0 && item.no == number);
+    }
+    number.checked_sub(1).filter(|at| *at < items.len())
+}
+
 fn item(number: usize) -> Option<Item> {
     let now = NOW.lock();
-    now.as_ref()?.items.get(number.checked_sub(1)?).cloned()
+    let items = &now.as_ref()?.items;
+    position(items, number).map(|at| items[at].clone())
 }
 
 fn corner(place: [i32; 4]) -> String {
@@ -222,11 +249,12 @@ fn called(item: &Item) -> String {
 }
 
 fn fields(items: &[Item]) -> String {
-    let fields: Vec<String> = (1..)
-        .zip(items)
+    let fields: Vec<String> = items
+        .iter()
+        .enumerate()
         .filter(|(_, item)| item.edit && item.kind != "password")
         .take(FIELDS)
-        .map(|(number, item)| format!("{number} {}", called(item)))
+        .map(|(at, item)| format!("{} {}", number(items, at), called(item)))
         .collect();
     if fields.is_empty() {
         "Nothing on it can be typed in yet, so first tap what opens a field".into()
@@ -266,7 +294,7 @@ pub fn doing(call: &ToolCall) -> String {
         ToolCall::Screenshot { to } if to.is_empty() => "Taking a screenshot…".into(),
         ToolCall::Screenshot { to } => format!("Taking a screenshot for {to}…"),
         ToolCall::Browse { url, .. } => match browse::searched(url) {
-            Some(words) => format!("Searching the web for “{}”…", short(&words, 60)),
+            Some(search) => format!("Searching the web for “{}”…", short(&search.words, 60)),
             None => format!("Opening {}…", browse::host_of(url)),
         },
         ToolCall::Browser { action, .. } => {
@@ -409,7 +437,7 @@ fn listed(screen: &Screen) -> String {
         let label = short(&item.label, if web { 700 } else { LABEL });
         let mut line = if item.tap || item.edit {
             let label = if label.is_empty() { unnamed(item) } else { label };
-            format!("{} {}: {label}", at + 1, item.kind)
+            format!("{} {}: {label}", number(&screen.items, at), item.kind)
         } else if item.kind == "heading" {
             format!("# {label}")
         } else if !label.is_empty() {
@@ -482,7 +510,7 @@ fn same(one: &Item, two: &Item) -> bool {
         "on" | "off" => "switch".to_string(),
         kind => kind.to_string(),
     };
-    kind(one) == kind(two) && one.label == two.label && one.tag == two.tag
+    kind(one) == kind(two) && one.label == two.label && one.tag == two.tag && one.site == two.site
 }
 
 fn only(mut found: impl Iterator<Item = usize>) -> Option<usize> {
@@ -490,11 +518,11 @@ fn only(mut found: impl Iterator<Item = usize>) -> Option<usize> {
     found.next().is_none().then_some(first)
 }
 
-fn again(old: &Item, number: usize, now: &[Item]) -> Option<usize> {
-    if number.checked_sub(1).and_then(|at| now.get(at)).is_some_and(|new| same(old, new)) {
-        return Some(number);
+fn again(old: &Item, known: usize, now: &[Item]) -> Option<usize> {
+    if position(now, known).is_some_and(|at| same(old, &now[at])) {
+        return Some(known);
     }
-    only((0..now.len()).filter(|at| same(old, &now[*at]))).map(|at| at + 1)
+    only((0..now.len()).filter(|at| same(old, &now[*at]))).map(|at| number(now, at))
 }
 
 fn named(name: &str, now: &[Item]) -> Result<usize, String> {
@@ -510,10 +538,11 @@ fn named(name: &str, now: &[Item]) -> Result<usize, String> {
         for acts in [true, false] {
             let found: Vec<usize> = (0..now.len())
                 .filter(|at| (now[*at].tap || now[*at].edit) == acts && rank(&now[*at]))
-                .map(|at| at + 1)
+                .map(|at| if acts || !numbered(now) { number(now, at) } else { 0 })
                 .collect();
             match found[..] {
                 [] => {}
+                [0, ..] => return Err(format!("“{name}” is only text on this page. Use the number of a link, button or field")),
                 [one] => return Ok(one),
                 _ if !acts => return Ok(found[0]),
                 _ => {
@@ -529,7 +558,7 @@ fn named(name: &str, now: &[Item]) -> Result<usize, String> {
 pub fn stays(call: &ToolCall, seen: &[Item]) -> bool {
     match call {
         ToolCall::Browser { item: number, .. } if *number > 0 => {
-            number.checked_sub(1).and_then(|at| seen.get(at)).is_none_or(|old| again(old, *number, &items()) == Some(*number))
+            position(seen, *number).is_none_or(|at| again(&seen[at], *number, &items()) == Some(*number))
         }
         _ => true,
     }
@@ -542,8 +571,12 @@ pub fn fitted(step: &Step, seen: &[Item]) -> Result<Step, String> {
     for on in step.targets_mut() {
         match on {
             Target::Item(number) => {
-                let Some(old) = number.checked_sub(1).and_then(|at| seen.get(at)) else {
-                    let help = if types { fields(seen) } else { format!("Its numbers go from 1 to {}", seen.len()) };
+                let Some(old) = position(seen, *number).map(|at| &seen[at]) else {
+                    let help = match (types, numbered(seen)) {
+                        (true, _) => fields(seen),
+                        (_, true) => "Use a number from the list".into(),
+                        _ => format!("Its numbers go from 1 to {}", seen.len()),
+                    };
                     return Err(format!("There is no item {number} on that screen. {help}"));
                 };
                 *number = again(old, *number, &now)
@@ -616,6 +649,45 @@ pub fn unsent(work: &Work) -> Option<String> {
     })
 }
 
+fn changes_on_page(old: &str, new: &str) -> Option<String> {
+    if old == new {
+        return Some("[Everything is the same as on the page before, with the same numbers.]".into());
+    }
+    let before: HashSet<&str> = old.lines().collect();
+    let now: HashSet<&str> = new.lines().collect();
+    let mut text = String::from(
+        "[Only what changed on the page is listed. Every other line is still there with the same number.]",
+    );
+    let mut last = "";
+    let mut running = false;
+    for line in new.lines() {
+        let fresh = !before.contains(line);
+        if fresh && !running {
+            let after = if last.is_empty() { "New at the top:".into() } else { format!("New after “{}”:", short(last, 60)) };
+            text.push_str(&format!("\n{after}"));
+        }
+        if fresh {
+            text.push_str(&format!("\n{line}"));
+        }
+        running = fresh;
+        last = line;
+    }
+    let gone: Vec<&str> = old.lines().filter(|line| !now.contains(line)).collect();
+    if !gone.is_empty() {
+        let numbers: Vec<&str> = gone.iter().filter_map(|line| line.split(' ').next().filter(|part| part.parse::<usize>().is_ok())).collect();
+        let texts = gone.len() - numbers.len();
+        let mut parts = Vec::new();
+        if !numbers.is_empty() {
+            parts.push(format!("items {}", numbers.join(", ")));
+        }
+        if texts > 0 {
+            parts.push(format!("{texts} lines of text"));
+        }
+        text.push_str(&format!("\nGone: {}.", parts.join(" and ")));
+    }
+    (text.len() * 10 < new.len() * 7).then_some(text)
+}
+
 fn changes(old: &str, new: &str) -> Option<String> {
     const FEWEST: usize = 8;
     if old == new {
@@ -649,6 +721,10 @@ fn changes(old: &str, new: &str) -> Option<String> {
 }
 
 fn report(work: &mut Work, screen: Screen, label: String, note: &str, ok: bool) -> ToolOutput {
+    if screen.web() && work.house.bars_site(&screen.url) || work.house.app(&screen.id, &screen.name) == Some(false) {
+        *NOW.lock() = Some(screen);
+        return failed(BARRED);
+    }
     if work.alone && blocked(&screen.id, &screen.name).is_none() {
         work.apps.insert(screen.id.clone());
     }
@@ -688,6 +764,7 @@ fn report(work: &mut Work, screen: Screen, label: String, note: &str, ok: bool) 
                 "Page: {} ({}), {}% down.",
                 screen.title, screen.url, screen.at
             ));
+            head.extend(browse::asked::take());
             if screen.missing {
                 head.push("The words to find are not on this page.".into());
             }
@@ -709,8 +786,8 @@ fn report(work: &mut Work, screen: Screen, label: String, note: &str, ok: bool) 
             .to_string(),
         )
     };
-    let changed = (!next.is_empty() && work.told.app == screen.id && work.told.updates < UPDATES)
-        .then(|| changes(&work.told.listing, &listing))
+    let changed = (!next.is_empty() && work.told.app == screen.id && work.told.updates < if web { PAGE_UPDATES } else { UPDATES })
+        .then(|| if web { changes_on_page(&work.told.listing, &listing) } else { changes(&work.told.listing, &listing) })
         .flatten();
     if ok {
         work.done.push(label.clone());
@@ -757,7 +834,7 @@ impl Work {
 
     fn meet(&mut self, app: &App, screen: &Screen) {
         self.fronts.insert(app.id.clone(), screen.id.clone());
-        if blocked(&screen.id, &screen.name).is_none() {
+        if blocked(&screen.id, &screen.name).is_none() && self.house.app(&screen.id, &screen.name) != Some(false) {
             self.apps.extend([app.id.clone(), screen.id.clone()]);
         }
     }
@@ -933,6 +1010,10 @@ pub fn resume(work: &mut Work) -> Option<ToolOutput> {
     ))
 }
 
+pub fn bare() -> bool {
+    NOW.lock().as_ref().is_none_or(|screen| screen.challenge || !enough(screen))
+}
+
 fn enough(screen: &Screen) -> bool {
     screen.items.iter().filter(|item| item.tap || item.edit).count() >= FEW_ITEMS
 }
@@ -1001,6 +1082,7 @@ impl Hand<'_> {
     fn tap(&self, on: &Target, how: Press) -> Result<Screen, String> {
         match on {
             Target::Item(number) if self.web => browse::tap(*number),
+            Target::At(x, y) if self.web => browse::tap_at(*x, *y),
             Target::Item(number) => {
                 let label = item(*number).ok_or("There is no item with that number")?.label;
                 screens::tap(self.app, *number, &label, how.way(self.again))
@@ -1009,7 +1091,8 @@ impl Hand<'_> {
                 let small = |item: &Item| item.place.is_some_and(|place| place[2] * place[3] < 60_000);
                 let found = NOW.lock().as_ref().and_then(|now| {
                     let number = under(now, *x, *y)?;
-                    now.items.get(number - 1).filter(|item| item.tap && small(item)).map(|item| (number, item.label.clone()))
+                    let item = &now.items[position(&now.items, number)?];
+                    (item.tap && small(item)).then(|| (number, item.label.clone()))
                 });
                 match found.filter(|_| !self.again) {
                     Some((number, label)) => screens::tap(self.app, number, &label, how.way(false)),
@@ -1030,7 +1113,7 @@ impl Hand<'_> {
             _ => None,
         };
         let mut screen = match into {
-            Target::Item(number) if self.web => browse::type_text(*number, text),
+            Target::Item(number) if self.web => browse::type_text(*number, text, !enter && self.work.more),
             Target::Item(number) => screens::type_text(self.app, *number, text),
             _ => screens::act(self.app, &Act::Write { text }),
         }?;
@@ -1102,6 +1185,9 @@ impl Hand<'_> {
     }
 
     fn point(&self, on: &Target, say: &str) -> Result<(Screen, String), String> {
+        if self.web {
+            return Err("Pointing is for the user's own apps, not for a page in your browser".into());
+        }
         spot(on).ok_or("Say which item to point at, one that has a place on the screen")?;
         let before = NOW.lock().as_ref().map(listed).unwrap_or_default();
         show::point(say);
@@ -1125,13 +1211,10 @@ impl Hand<'_> {
 
     fn picture(&mut self) -> Result<(Screen, String), String> {
         let screen = self.look()?;
-        if self.web {
-            return Err("Use the browser tool with screenshot on a page".into());
-        }
         if !self.work.sees {
             return Ok((screen, "This model cannot see pictures, so use the list below.".into()));
         }
-        self.work.picture = Some(screens::picture(self.app)?);
+        self.work.picture = Some(if self.web { page_picture(&browse::host::shot()?)? } else { screens::picture(self.app)? });
         Ok((screen, "A picture of it follows. Places in it are counted 0 to 1000 across and down, for the step tap at. Only you see it. To give the user a screenshot, call screenshot.".into()))
     }
 
@@ -1189,6 +1272,9 @@ impl Hand<'_> {
                 let (x, y) = center(on)?;
                 plain(screens::act(self.app, &Act::Swipe { x, y, way: way.name() }))
             }
+            Step::Drag { from: Target::Item(from), to: Target::Item(to), app } if self.web && app.is_empty() => {
+                plain(browse::drag(*from, *to))
+            }
             Step::Drag { from, to, app } if app.is_empty() => {
                 let ((x, y), (to_x, to_y)) = (center(from)?, center(to)?);
                 plain(screens::act(self.app, &Act::Drag { x, y, to_x, to_y, into: None }))
@@ -1203,6 +1289,10 @@ impl Hand<'_> {
             Step::Point { on, say } => self.point(on, say),
         }
     }
+}
+
+fn page_picture(bytes: &[u8]) -> Result<Arc<[u8]>, String> {
+    crate::photo::large(bytes)
 }
 
 fn open_app(app: &str, link: &str, work: &mut Work) -> Result<(Screen, String), String> {
@@ -1335,6 +1425,13 @@ pub fn perform(call: &ToolCall, work: &mut Work) -> ToolOutput {
                 work.picture = screens::picture(&screen_id()).ok();
             }
             if let Some(picture) = browse::take_shot() {
+                let words = if work.sees {
+                    work.picture = page_picture(&picture.bytes).ok();
+                    "The user sees a screenshot of the page in the chat, and the same picture follows for you. Places in it are counted 0 to 1000 across and down, for the step tap at."
+                } else {
+                    "The user sees a screenshot of the page in the chat. This model cannot see pictures, so rely on the page text."
+                };
+                output.llm_context = format!("{words}\n{}", output.llm_context);
                 output.ui_blocks.push(crate::genui::UiBlock::Gallery { title: "Screenshot".into(), items: vec![picture] });
             }
             output
@@ -1384,7 +1481,7 @@ pub fn order(step: &Step) -> bool {
 #[cfg(test)]
 mod tests {
     use super::rules::{guarded, settings};
-    use super::{Item, Press, Screen, again, blocked, changes, keywords, named, under};
+    use super::{Item, Press, Screen, again, blocked, changes, changes_on_page, keywords, named, under};
 
     fn item(kind: &str, label: &str, tag: &str) -> Item {
         serde_json::from_value(serde_json::json!({
@@ -1485,6 +1582,34 @@ mod tests {
             "programming languages language zig"
         );
         assert_eq!(keywords("open it"), "");
+    }
+
+    #[test]
+    fn a_page_sends_only_what_changed_and_where() {
+        let old: Vec<String> = (1..=30).map(|at| format!("{at} link: A story about something {at}")).collect();
+        let mut new = old.clone();
+        new.insert(3, "31 button: Accept cookies".into());
+        new.remove(20);
+        let part = changes_on_page(&old.join("\n"), &new.join("\n")).unwrap();
+        assert!(part.contains("New after “3 link: A story about something 3”:\n31 button: Accept cookies"), "{part}");
+        assert!(part.contains("Gone: items 20.") && !part.contains("something 7"), "{part}");
+        let other: Vec<String> = (1..=30).map(|at| format!("{at} link: Another page {at}")).collect();
+        assert!(changes_on_page(&old.join("\n"), &other.join("\n")).is_none());
+        assert!(changes_on_page("a", "a").unwrap().contains("same"));
+    }
+
+    #[test]
+    fn numbers_of_a_page_are_its_own_and_not_the_place_in_the_list() {
+        let page: Vec<Item> = [("Home", 4), ("Buy", 9)]
+            .map(|(label, no)| Item { no, ..item("button", label, "") })
+            .into_iter()
+            .chain([Item { tap: false, ..item("text", "Buy it now", "") }])
+            .collect();
+        assert_eq!(named("buy", &page), Ok(9));
+        assert_eq!(super::position(&page, 9), Some(1));
+        assert_eq!(super::position(&page, 1), None);
+        assert_eq!(again(&page[1], 9, &page), Some(9));
+        assert!(named("Buy it now", &page).unwrap_err().contains("only text"));
     }
 
     #[test]
