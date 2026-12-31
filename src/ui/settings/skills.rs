@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use rune::{El, FileDialogOptions, TextEdit, Tx, col, row};
@@ -7,9 +8,12 @@ use super::super::motion::{LOOP, chevron, unfold};
 use super::super::theme::{Kind, Pal, button, entry, field, label, strong};
 use super::super::{App, MOBILE, Tab};
 use super::Page;
+use super::bundles::{Making, Part, found, share};
 use super::fetch::{Fetch, Got};
 use super::rows::{card, fold, group, line, named};
+use crate::bundle::Bundle;
 use crate::skills::lesson::{self, Lesson};
+use crate::skills::limits::{self, Limits, Power};
 use crate::skills::{Draft, Origin, Skill, get};
 use crate::state::refresh_skills;
 
@@ -17,11 +21,13 @@ const PREVIEW: usize = 6_000;
 
 #[derive(Default)]
 pub struct Shelf {
-    link: TextEdit,
+    pub(super) link: TextEdit,
     pub writing: Option<Writing>,
     pub open: Option<String>,
     pub reading: Option<String>,
-    pub found: Fetch<Vec<Draft>>,
+    pub limiting: bool,
+    pub found: Fetch<Bundle>,
+    pub making: Option<Making>,
     pub learning: Fetch<lesson::Page>,
     paper: Fetch<String>,
 }
@@ -58,7 +64,7 @@ impl Shelf {
         learned | self.found.changed() | self.paper.changed()
     }
 
-    pub fn sample(found: Vec<Draft>) -> Self {
+    pub fn sample(found: Bundle) -> Self {
         Self { found: Fetch::of(Got::Here(found)), ..Self::default() }
     }
 }
@@ -109,7 +115,7 @@ impl App {
         self.tap(tx);
     }
 
-    fn fetch_skills(&mut self, tx: &mut Tx, work: impl FnOnce() -> Result<Vec<Draft>, String> + Send + 'static) {
+    fn fetch_skills(&mut self, tx: &mut Tx, work: impl FnOnce() -> Result<Bundle, String> + Send + 'static) {
         let wake = self.wake();
         self.shelf.reading = None;
         self.shelf.found.start(wake, work);
@@ -150,7 +156,7 @@ impl App {
         self.fetch_skills(tx, move || get::from_folder(&folder));
     }
 
-    fn keep_skills(&mut self, drafts: Vec<Draft>, words: String, before: Option<Skill>) {
+    pub(super) fn keep_skills(&mut self, drafts: Vec<Draft>, limits: BTreeMap<String, Limits>, words: String, before: Option<Skill>) {
         let state = self.state.clone();
         self.background(move || {
             let kept = drafts.iter().try_for_each(Draft::install);
@@ -159,6 +165,9 @@ impl App {
             }
             {
                 let mut state = state.write();
+                for (name, power) in limits.iter().flat_map(|(name, limits)| limits.iter().map(move |power| (name, *power))) {
+                    state.limit_skill(name, power, false);
+                }
                 for draft in drafts.iter().filter(|_| kept.is_ok()) {
                     state.turn_skill(&draft.name, true);
                 }
@@ -166,43 +175,6 @@ impl App {
             refresh_skills(&state);
             (kept.map_or_else(|problem| problem, |()| words), None)
         });
-    }
-
-    fn take_skill(&mut self, at: Option<usize>, tx: &mut Tx) {
-        let taken = match &mut *self.shelf.found.now() {
-            Got::Here(all) => match at {
-                Some(at) if at < all.len() => vec![all.remove(at)],
-                Some(_) => Vec::new(),
-                None => std::mem::take(all),
-            },
-            _ => Vec::new(),
-        };
-        let words = match &taken[..] {
-            [] => return,
-            [one] => format!("{} added", one.name),
-            many => format!("{} skills added", many.len()),
-        };
-        self.shelf.link.clear();
-        self.close_empty();
-        self.keep_skills(taken, words, None);
-        self.tap(tx);
-    }
-
-    fn skip_skill(&mut self, at: usize, tx: &mut Tx) {
-        if let Got::Here(all) = &mut *self.shelf.found.now()
-            && at < all.len()
-        {
-            all.remove(at);
-        }
-        self.close_empty();
-        self.tap(tx);
-    }
-
-    fn close_empty(&mut self) {
-        let empty = matches!(&*self.shelf.found.now(), Got::Here(all) if all.is_empty());
-        if empty {
-            self.shelf.found.clear();
-        }
     }
 
     fn save_skill(&mut self, tx: &mut Tx) {
@@ -227,16 +199,22 @@ impl App {
             draft.files.extend(whole.files.into_iter().skip(1));
         }
         let gone = old.filter(|old| old.name != draft.name);
+        if let Some(gone) = &gone {
+            self.state.write().move_limits(&gone.name, Some(&draft.name));
+        }
         self.shelf.writing = None;
         self.shelf.open = None;
-        self.keep_skills(vec![draft], "Skill saved".into(), gone);
+        self.keep_skills(vec![draft], BTreeMap::new(), "Skill saved".into(), gone);
         tx.blur();
         self.tap(tx);
     }
 
     fn drop_skill(&mut self, skill: &Skill, tx: &mut Tx) {
         let words = match skill.remove() {
-            Ok(()) => "Removed".to_string(),
+            Ok(()) => {
+                self.state.write().move_limits(&skill.name, None);
+                "Removed".to_string()
+            }
             Err(problem) => problem,
         };
         self.shelf.open = None;
@@ -355,7 +333,7 @@ fn read_button(app: &App, pal: &Pal, key: String, skill: Option<&Skill>) -> El {
     )
 }
 
-fn preview(app: &App, pal: &Pal, draft: &Draft, at: usize) -> El {
+pub(super) fn preview(app: &App, pal: &Pal, draft: &Draft, at: usize, lead: bool) -> El {
     let known = app.state.read().skills.iter().any(|skill| skill.name == draft.name && skill.origin != Origin::Other);
     let more = draft.files.len().saturating_sub(1);
     let from = match more {
@@ -385,18 +363,18 @@ fn preview(app: &App, pal: &Pal, draft: &Draft, at: usize) -> El {
             .gap(8.0)
             .flex_wrap()
             .child(
-                button(pal, format!("skill-take-{at}"), if known { "Replace mine" } else { "Add" }, Kind::Primary)
-                    .on_press(move |app: &mut App, tx: &mut Tx| app.take_skill(Some(at), tx)),
+                button(pal, format!("skill-take-{at}"), if known { "Replace mine" } else { "Add" }, if lead { Kind::Primary } else { Kind::Secondary })
+                    .on_press(move |app: &mut App, tx: &mut Tx| app.take_part(Some(Part::Skill(at)), tx)),
             )
             .child(read_button(app, pal, key, None))
             .child(
                 button(pal, format!("skill-skip-{at}"), "Not now", Kind::Ghost)
-                    .on_press(move |app: &mut App, tx: &mut Tx| app.skip_skill(at, tx)),
+                    .on_press(move |app: &mut App, tx: &mut Tx| app.skip_part(Part::Skill(at), tx)),
             ),
     )
 }
 
-fn busy(pal: &Pal, kit: &Kit, words: &'static str) -> El {
+pub(super) fn busy(pal: &Pal, kit: &Kit, words: &'static str) -> El {
     card(
         pal,
         [row()
@@ -407,32 +385,6 @@ fn busy(pal: &Pal, kit: &Kit, words: &'static str) -> El {
             .child(Spinner::new().fps(LOOP).build(kit).size(14.0, 14.0).shrink())
             .child(label(words, 13.5, pal.secondary))],
     )
-}
-
-fn found(app: &App, pal: &Pal, kit: &Kit) -> Option<El> {
-    Some(match &*app.shelf.found.now() {
-        Got::Nothing => return None,
-        Got::Busy => busy(pal, kit, "Getting the skill…"),
-        Got::Problem(problem) => card(pal, [label(problem.clone(), 13.5, pal.danger).w_full().wrap().padding(16.0)]),
-        Got::Here(drafts) => {
-            let mut all = col().w_full().shrink().gap(8.0);
-            if drafts.len() > 1 {
-                all = all.child(
-                    row()
-                        .w_full()
-                        .px(4.0)
-                        .gap(12.0)
-                        .center_y()
-                        .child(strong(format!("{} skills found", drafts.len()), 13.0, pal.secondary).grow(1.0).min_w(0.0))
-                        .child(
-                            button(pal, "skill-take-all", "Add all", Kind::Secondary)
-                                .on_press(|app: &mut App, tx: &mut Tx| app.take_skill(None, tx)),
-                        ),
-                );
-            }
-            all.child(card(pal, drafts.iter().enumerate().map(|(at, draft)| preview(app, pal, draft, at))))
-        }
-    })
 }
 
 fn switch(kit: &Kit, skill: &Skill, on: bool) -> El {
@@ -446,6 +398,45 @@ fn switch(kit: &Kit, skill: &Skill, on: bool) -> El {
         })
         .build(kit)
         .key(format!("skill-on-{}", skill.name))
+}
+
+fn may(pal: &Pal, kit: &Kit, skill: &str, limits: &Limits, power: Power) -> El {
+    let off = power.off(limits);
+    let implied = off && !limits.contains(&power);
+    let hint = if implied { "Off, because it could do what you turned off above" } else { power.about() };
+    let name = skill.to_string();
+    let switch = Switch::new(!off)
+        .label(power.title())
+        .hide_label()
+        .on_toggle_tx(move |app: &mut App, tx: &mut Tx| {
+            if implied {
+                return app.say("Turn the others on first", tx);
+            }
+            app.state.write().limit_skill(&name, power, off);
+            app.tap(tx);
+        })
+        .build(kit)
+        .key(format!("skill-may-{power:?}"));
+    line(pal, power.title(), hint, switch)
+}
+
+fn allowed(pal: &Pal, kit: &Kit, skill: &str, limits: &Limits) -> El {
+    col()
+        .key(format!("skill-limits-{skill}"))
+        .w_full()
+        .py(4.0)
+        .radius(12.0)
+        .fill(pal.raised.alpha(0.6))
+        .transition(unfold())
+        .children(Power::ALL.map(|power| may(pal, kit, skill, limits, power)))
+        .child(
+            label("This holds from when the skill is opened until the answer is done. You are still asked as usual.", 12.5, pal.muted)
+                .w_full()
+                .wrap()
+                .px(16.0)
+                .pt(4.0)
+                .pb(10.0),
+        )
 }
 
 fn acts(app: &App, pal: &Pal, skill: &Skill, on: bool) -> El {
@@ -471,6 +462,13 @@ fn acts(app: &App, pal: &Pal, skill: &Skill, on: bool) -> El {
         }));
     }
     acts = acts.child(read_button(app, pal, skill.name.clone(), Some(skill)));
+    if on {
+        let words = if app.shelf.limiting { "Hide limits" } else { "What it may use" };
+        acts = acts.child(button(pal, "skill-limits", words, Kind::Ghost).on_press(|app: &mut App, tx: &mut Tx| {
+            app.shelf.limiting = !app.shelf.limiting;
+            app.tap(tx);
+        }));
+    }
     if matches!(skill.origin, Origin::Own | Origin::Added) {
         let gone = skill.clone();
         acts = acts.child(
@@ -506,6 +504,7 @@ fn one(app: &App, pal: &Pal, kit: &Kit, skill: &Skill, side: f32) -> El {
                     let open = app.shelf.open.as_ref() == Some(&name);
                     app.shelf.open = (!open).then(|| name.clone());
                     app.shelf.reading = None;
+                    app.shelf.limiting = false;
                     app.tap(tx);
                 })
                 .child(
@@ -534,6 +533,13 @@ fn one(app: &App, pal: &Pal, kit: &Kit, skill: &Skill, side: f32) -> El {
             .gap(10.0)
             .transition(unfold())
             .child(label(from_words(skill), 12.5, pal.muted).w_full().wrap());
+        let limits = app.state.read().settings.skill_limits.get(&skill.name).cloned().unwrap_or_default();
+        if !limits.is_empty() {
+            body = body.child(label(limits::told(&limits), 12.5, pal.accent).w_full().wrap());
+        }
+        if on && app.shelf.limiting {
+            body = body.child(allowed(pal, kit, &skill.name, &limits));
+        }
         if app.shelf.reading.as_ref() == Some(&skill.name) {
             body = body.child(match &*app.shelf.paper.now() {
                 _ if skill.from.is_none() => text_of(pal, &skill.name, &skill.body(&app.state).unwrap_or_else(|problem| problem)),
@@ -609,7 +615,7 @@ pub fn page(app: &App, pal: &Pal, kit: &Kit) -> Vec<El> {
     let (others, mine): (Vec<Skill>, Vec<Skill>) = skills.into_iter().partition(|skill| skill.origin == Origin::Other);
     let mut parts = vec![
         label(
-            "A skill teaches Orryn how to do one kind of work your way. Orryn picks the right one by itself, or you start it with a slash, like /weekly-report.",
+            "A skill teaches Orryn how to do one kind of work your way. Orryn picks the right one by itself, or you start it with a slash, like /weekly-report. A bundle brings skills, services and routines together.",
             14.0,
             pal.secondary,
         )
@@ -624,6 +630,9 @@ pub fn page(app: &App, pal: &Pal, kit: &Kit) -> Vec<El> {
         None => {
             parts.push(intake(app, pal, kit));
             parts.extend(found(app, pal, kit));
+            if !app.services.waiting.is_empty() {
+                parts.push(super::mcp::wait_for_yes(app, pal));
+            }
         }
     }
     if !mine.is_empty() {
@@ -650,6 +659,7 @@ pub fn page(app: &App, pal: &Pal, kit: &Kit) -> Vec<El> {
             })],
         ));
     }
+    parts.extend(share(app, pal, kit));
     parts.extend(terminal(pal));
     if !app.state.read().settings.use_tools {
         parts.push(super::without_tools(pal));

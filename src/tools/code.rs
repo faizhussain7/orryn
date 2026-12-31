@@ -2,7 +2,7 @@ use chrono::{DateTime, Duration, Local, TimeZone};
 use serde_json::{Value, json};
 
 use super::registry::{ONLINE, TOOLS, offered_here, tool_parameters_schema};
-use super::{DevicePerm, ToolCall, ToolOutput, check_permission, permission_needed_output, plain_output, whole_file, with_files};
+use super::{DevicePerm, ToolCall, ToolOutput, check_permission, permission_needed_output, at_files, plain_output, whole_file};
 use crate::files::{Entry, Hit};
 use crate::sandbox::Tool;
 
@@ -19,6 +19,7 @@ const INSIDE: &[&str] = &[
     "read_file",
     "write_file",
     "edit_file",
+    "workbench",
     "run_command",
     "command_output",
     "search_chats",
@@ -97,6 +98,7 @@ impl ToolCall {
                 | Self::AskUser { .. }
                 | Self::AskHelper { .. }
                 | Self::AskDevice { .. }
+                | Self::Routine(_)
                 | Self::Skill { .. }
                 | Self::FindTools { .. }
                 | Self::NotConnected(_)
@@ -126,9 +128,9 @@ fn lines(hit: &Hit) -> Value {
     json!({ "path": hit.entry.path, "lines": lines })
 }
 
-fn files(look: impl FnOnce() -> Result<(String, Value), String>) -> Found {
+fn files(place: &str, look: impl FnOnce() -> Result<(String, Value), String>) -> Found {
     let mut found = None;
-    let out = with_files(|| {
+    let out = at_files(place, || {
         found = Some(look()?);
         Ok(plain_output("Read", true, String::new()))
     });
@@ -173,20 +175,20 @@ fn events(days: i64) -> Found {
 
 pub fn data(call: &ToolCall) -> Option<Found> {
     Some(match call {
-        ToolCall::FindFiles { query } => files(|| {
+        ToolCall::FindFiles { query } => files("", || {
             let found = crate::files::find(query, LISTED)?;
             Ok((format!("Found {} files", found.len()), listed(&found)))
         }),
-        ToolCall::ListFolder { path } => files(|| {
+        ToolCall::ListFolder { path } => files(path, || {
             let (folder, found, _) = crate::files::list(path, LISTED)?;
             Ok((format!("Listed {}", if folder.is_empty() { "your files" } else { &folder }), listed(&found)))
         }),
         ToolCall::ReadFile { path, part: 0 } => whole_file(path).map(|(path, text)| (format!("Read {path}"), text.into())),
-        ToolCall::ReadFile { path, part } => files(|| {
+        ToolCall::ReadFile { path, part } => files(path, || {
             let page = crate::files::read(path, *part)?;
             Ok((format!("Read {}", page.path), page.body.into()))
         }),
-        ToolCall::SearchText { text, place } => files(|| {
+        ToolCall::SearchText { text, place } => files(place, || {
             let looked = crate::files::search(text, place)?;
             Ok((format!("Looked inside files for \"{text}\""), looked.hits.iter().map(lines).collect()))
         }),
@@ -202,7 +204,7 @@ pub fn answer(call: &ToolCall, out: &ToolOutput) -> Value {
             let text = out.fallback_reply.trim();
             serde_json::from_str(text).ok().filter(|value: &Value| value.is_object() || value.is_array()).unwrap_or_else(|| text.into())
         }
-        ToolCall::RunCommand { .. } | ToolCall::CommandOutput(_) => {
+        ToolCall::RunCommand(_) | ToolCall::CommandOutput(_) => {
             let inside = out.llm_context.split_once("```\n").and_then(|(_, rest)| rest.rsplit_once("\n```"));
             inside.map_or("", |(text, _)| text).into()
         }

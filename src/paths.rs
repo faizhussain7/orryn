@@ -41,9 +41,18 @@ pub fn models_dir() -> PathBuf {
     dir
 }
 
+fn kept_root() -> PathBuf {
+    if cfg!(test) { std::env::temp_dir().join("orryn-tests") } else { app_root() }
+}
+
 pub fn data_dir() -> PathBuf {
-    let root = if cfg!(test) { std::env::temp_dir().join("orryn-tests") } else { app_root() };
-    let dir = root.join("data");
+    let dir = kept_root().join("data");
+    let _ = std::fs::create_dir_all(&dir);
+    dir
+}
+
+pub fn bench_dir() -> PathBuf {
+    let dir = kept_root().join("bench");
     let _ = std::fs::create_dir_all(&dir);
     dir
 }

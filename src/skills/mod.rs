@@ -2,6 +2,7 @@
 pub mod command;
 pub mod get;
 pub mod lesson;
+pub mod limits;
 mod page;
 pub mod served;
 #[cfg(test)]

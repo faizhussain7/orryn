@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use url::Url;
 
-use super::wire::{self, Era, MODERN, OLDER};
+use super::wire::{self, Can, Era, MODERN, OLDER};
 use super::{Fault, Link};
 use crate::net::Failure;
 
@@ -25,7 +25,7 @@ pub struct Http {
     pass: Option<String>,
     version: &'static str,
     session: Option<String>,
-    skills: bool,
+    can: Can,
     next: AtomicU64,
 }
 
@@ -47,13 +47,13 @@ impl Http {
             pass,
             version: MODERN,
             session: None,
-            skills: false,
+            can: Can::default(),
             next: AtomicU64::new(1),
         };
         let discovered = link.ask("server/discover", json!({}), &[], stop);
-        let skills = discovered.as_ref().is_ok_and(wire::has_skills);
+        let can = discovered.as_ref().map(Can::new).unwrap_or_default();
         if let Era::Modern = wire::era(discovered)? {
-            link.skills = skills;
+            link.can = can;
             return Ok(link);
         }
         link.version = OLDER[0];
@@ -64,7 +64,9 @@ impl Http {
             ),
             fault => fault,
         })?;
-        link.version = wire::agreed(&wire::result(&reply.message)?)?;
+        let welcome = wire::result(&reply.message)?;
+        link.version = wire::agreed(&welcome)?;
+        link.can = Can::older(&welcome);
         link.session = reply.session;
         link.post(&wire::notice("notifications/initialized", json!({})), None, &[], stop)?;
         Ok(link)
@@ -218,7 +220,7 @@ impl Link for Http {
         self.version == MODERN
     }
 
-    fn skills(&self) -> bool {
-        self.skills
+    fn can(&self) -> Can {
+        self.can
     }
 }

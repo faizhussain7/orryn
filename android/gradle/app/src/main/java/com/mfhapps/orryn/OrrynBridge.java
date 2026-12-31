@@ -212,6 +212,7 @@ public final class OrrynBridge {
             case "updateWatch":
                 return OrrynUpdateCheck.watch(app, args.getBoolean("on"), args.getBoolean("alone"));
             case "datesWatch": return OrrynDocumentCheck.watch(app, args.getBoolean("on"));
+            case "routinesWake": return OrrynRoutines.wake(app, args.getLong("at"));
             case "scanPages":
                 return OrrynScans.pages(args.getString("pdf"), args.getInt("most"), args.getInt("longest"));
             case "scanWords": return OrrynScans.words(args.getString("picture"));

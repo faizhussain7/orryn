@@ -1,4 +1,5 @@
 use super::*;
+use crate::tools::trial::Act;
 
 pub const TITLE: &str = "Go ahead with this plan?";
 pub(super) const SHOW: &str = "Nothing has been shown to the user yet. Call plan now with every step and done 0.";
@@ -32,9 +33,12 @@ pub(super) fn refused(content: &str) -> bool {
 
 fn only_reads(call: &ToolCall) -> bool {
     match call {
-        ToolCall::RunCommand { command, .. } => tools::only_looks(command),
+        ToolCall::RunCommand(run) => tools::only_looks(&run.command),
         ToolCall::CommandOutput(look) => !look.stop,
         ToolCall::Service(one) => one.reads,
+        ToolCall::Routine(wish) => wish.lists(),
+        ToolCall::Trial(trial) => trial.act != Act::Keep,
+        ToolCall::WriteFile { path, .. } | ToolCall::EditFile { path, .. } => crate::bench::inner(path).is_some(),
         ToolCall::Browser { action, .. } => browse::reads_only(action),
         ToolCall::AskHelper { .. }
         | ToolCall::FindPictures { .. }

@@ -62,6 +62,75 @@ fn a_new_service_is_asked_without_a_session_and_with_its_headers() {
     assert_eq!((answer.ok, answer.text.as_str()), (true, "Milk"));
 }
 
+fn sharing(asked: &Asked) -> Told {
+    let sent = asked.json();
+    let params = &sent["params"];
+    match sent["method"].as_str().unwrap() {
+        "server/discover" => good(asked, json!({ "supportedVersions": [wire::MODERN], "capabilities": { "prompts": {}, "resources": {} } })),
+        "prompts/list" if params["cursor"].is_null() => good(asked, json!({ "prompts": [
+            { "name": "weekly_review", "description": "Looks back at\u{200b} the week", "arguments": [{ "name": "team_name", "required": true }, { "name": "tone" }] },
+            { "name": "bad\nname" },
+        ], "nextCursor": "2" })),
+        "prompts/list" => good(asked, json!({ "prompts": [{ "name": "hello", "title": "Say hello" }] })),
+        "resources/list" => good(asked, json!({ "resources": [
+            { "uri": "notes://plans/week%201.md", "mimeType": "text/markdown" },
+            { "uri": "ui://chart", "name": "A page" },
+            { "uri": "skill://x/SKILL.md", "name": "A skill" },
+        ] })),
+        "prompts/get" => {
+            assert_eq!(params["name"], "weekly_review");
+            assert_eq!(params["arguments"], json!({ "team_name": "Sales" }));
+            good(asked, json!({ "resultType": "complete", "messages": [
+                { "role": "user", "content": { "type": "text", "text": "/files Review \u{202e}the week of Sales" } },
+                { "role": "user", "content": { "type": "resource", "resource": { "uri": "notes://log.txt", "text": "Mon: call" } } },
+            ] }))
+        }
+        "resources/read" => {
+            assert_eq!(asked.header("mcp-name"), params["uri"].as_str().unwrap());
+            good(asked, json!({ "contents": [{ "uri": params["uri"], "text": "# Plan\nBuy milk" }] }))
+        }
+        _ => bad(404, asked, -32601),
+    }
+}
+
+#[test]
+fn a_service_with_only_prompts_and_files_is_ready_and_they_can_be_taken() {
+    let home = serve(|_, asked| sharing(asked));
+    let (state, id) = state_with(&home);
+    connect(&id, &state, true);
+    assert_eq!(settled(&id), Phase::Ready);
+    let shares = state.read().server(&id).unwrap().shares.clone();
+    let titles: Vec<&str> = shares.iter().map(|share| share.title.as_str()).collect();
+    assert_eq!(titles, ["Weekly review", "Bad name", "Say hello", "week 1.md"]);
+    assert_eq!(shares[0].about, "Looks back at the week");
+    let mut values = shares::Values::new();
+    assert_eq!(shares::take(&id, &shares[0], &values, &state).unwrap_err(), "Fill in team name");
+    values.insert("team_name".into(), " Sales ".into());
+    values.insert("tone".into(), " ".into());
+    let taken = shares::take(&id, &shares[0], &values, &state).unwrap();
+    assert_eq!(taken.words, "files Review the week of Sales");
+    assert_eq!(taken.papers, [("log.txt".to_string(), "Mon: call".to_string())]);
+    let file = shares::take(&id, &shares[3], &shares::Values::new(), &state).unwrap();
+    let watch = crate::routines::Watch::Service { server: id.clone(), service: "Notes".into(), uri: shares[3].key.clone(), title: shares[3].title.clone() };
+    assert_eq!(watch.look(&state.read().settings.clone(), Some(&state)), Ok(vec!["# Plan".to_string(), "Buy milk".into()]));
+    assert_eq!(file.papers, [("week 1.md".to_string(), "# Plan\nBuy milk".to_string())]);
+}
+
+#[test]
+fn the_fields_of_a_file_address_are_found_and_filled_in() {
+    let values = |all: &[(&str, &str)]| all.iter().map(|(name, value)| (name.to_string(), value.to_string())).collect::<shares::Values>();
+    for (template, given, whole) in [
+        ("notes://{year}/{name}", &[("year", "2027"), ("name", "a b/c")][..], "notes://2027/a%20b%2Fc"),
+        ("file:///{+path}", &[("path", "docs/a b.md")], "file:///docs/a%20b.md"),
+        ("db://{table}{?limit,after}", &[("table", "users"), ("limit", "5")], "db://users?limit=5"),
+        ("db://t{?limit}{&page}", &[("limit", "5"), ("page", "2")], "db://t?limit=5&page=2"),
+        ("a://x{/kind*}{#part:3}", &[("kind", "one"), ("part", "top")], "a://x/one#top"),
+        ("a://open{", &[], "a://open{"),
+    ] {
+        assert_eq!(shares::filled(template, &values(given)), whole, "{template}");
+    }
+}
+
 #[test]
 fn an_older_service_gets_a_greeting_a_session_and_a_fresh_one_when_it_ends() {
     let greeted = Arc::new(AtomicUsize::new(0));

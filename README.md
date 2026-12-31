@@ -111,6 +111,27 @@ A second video explains the features one by one: why answers start fast, the 23 
 
 **It knows you, if you want it to.** Under **Personalize**, tell it your name, your people, your links and how you like answers. Add photos and say "show a photo of my brother" to see one. Keep your ID, passport or licence in **My documents** and say "show my passport" to open it. Orryn reads the name, number and expiry date from the scan, you check them, and it reminds you before the document runs out.
 
+<table>
+  <tr>
+    <td width="33%" valign="top"><img src="docs/media/workbench.png" alt="Orryn tried changes in a copy of a website folder. Four files differ, and you pick which to keep"></td>
+    <td valign="top">
+      <b>A Workbench in every chat.</b> For bigger work Orryn has a place of its own, away from your files. It keeps short notes there on what it found, what it decided and what did not work, so it can go on days later without starting again. Drafts, downloads and long results stay there too, and its helpers share it.<br><br>
+      <b>Tried in a copy first.</b> Ask Orryn to try something on a folder without touching it. It works in a copy, shows which files differ, and you pick the ones to keep. If you changed a file yourself in the meantime, it says so.<br><br>
+      <b>Commands stay in their folder.</b> On a computer, a command can change files only in the folder it works in, and it may not use up your memory. If it needs more, Orryn asks.<br><br>
+      <b>At home in code too.</b> It follows the notes in a project, such as AGENTS.md or CLAUDE.md, works with notebooks, sees when you changed a file yourself, and looks for mistakes after each change.
+    </td>
+  </tr>
+  <tr>
+    <td valign="top"><img src="docs/media/routines.png" alt="Routines in Orryn: a good morning on weekdays, a reminder every two hours, and a page with jobs that Orryn watches"></td>
+    <td valign="top">
+      <b>Work that starts by itself.</b> A routine runs at a time, again and again, when you say its name, or when something changes: a page, a file, a folder, a command's result or a file of a connected service. It can also run each time Orryn has changed files. Routines go on while Orryn is closed, unless you switch that off.<br><br>
+      <b>Go another way.</b> Start a new chat from any message. The first chat stays as it was.<br><br>
+      <b>Everything in the chat box.</b> Type <code>/</code> for your skills and the prompts of your services, and <code>@</code> for files from your device, a service or the Workbench.<br><br>
+      <b>Share what you set up.</b> A bundle holds skills, services and routines in one file, without your keys. Add one from a link, a file or a folder, see what is inside first, and choose what each skill may use.
+    </td>
+  </tr>
+</table>
+
 ## Your device or the cloud
 
 <table>
@@ -268,6 +289,9 @@ cargo build --release --manifest-path browser/Cargo.toml --target-dir target
 - Orryn reads the text on Arabic scans on a Mac, but not on Android, where you type it in. Reading scans is new, so check what it filled in.
 - Voice was tested on recordings, not with many real people and rooms. It needs about 407 MB of downloads.
 - Some services accept only apps they already know, so they cannot be connected yet.
+- When Orryn is closed, it looks at pages, files and commands about every 15 minutes, and Android may start a routine a little late.
+- Checking code uses the tools your computer already has. A phone has none.
+- A bundle can bring skills, services and routines. Programs that are packed inside one do not run in Orryn.
 - The Windows build is opened on a build server before each release, not on an everyday PC yet.
 
 ## Help and support

@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use parking_lot::Mutex;
 use serde_json::{Value, json};
 
-use super::wire::{self, Era, MODERN, OLDER};
+use super::wire::{self, Can, Era, MODERN, OLDER};
 use super::{Fault, Link};
 
 const QUIET: Duration = Duration::from_secs(8);
@@ -30,7 +30,7 @@ pub struct Local {
     dead: Arc<AtomicBool>,
     last: Arc<Mutex<String>>,
     modern: bool,
-    skills: bool,
+    can: Can,
     next: AtomicU64,
 }
 
@@ -112,6 +112,10 @@ pub fn find(command: &str) -> Option<PathBuf> {
     FOLDERS.iter().find_map(|folder| named(&folder.join(&written)))
 }
 
+pub fn folders() -> &'static [PathBuf] {
+    &FOLDERS
+}
+
 fn missing(command: &str) -> String {
     let needs = match command {
         "npx" | "node" | "npm" => "Install Node.js from nodejs.org",
@@ -154,12 +158,12 @@ impl Local {
             dead: Arc::default(),
             last: Arc::default(),
             modern: true,
-            skills: false,
+            can: Can::default(),
             next: AtomicU64::new(1),
         };
         link.listen(output);
         link.overhear(errors);
-        (link.modern, link.skills) = link.greet(stop)?;
+        (link.modern, link.can) = link.greet(stop)?;
         Ok(link)
     }
 
@@ -229,7 +233,7 @@ impl Local {
         Ok(read)
     }
 
-    fn greet(&self, stop: &AtomicBool) -> Result<(bool, bool), Fault> {
+    fn greet(&self, stop: &AtomicBool) -> Result<(bool, Can), Fault> {
         let id = self.id();
         let asked = self.start(&wire::request(id, "server/discover", json!({}), MODERN), id).map_err(|_| self.died())?;
         let begun = Instant::now();
@@ -243,9 +247,9 @@ impl Local {
                 match asked.recv_timeout(BEAT) {
                     Ok(message) => {
                         let discovered = wire::result(&message);
-                        let skills = discovered.as_ref().is_ok_and(wire::has_skills);
+                        let can = discovered.as_ref().map(Can::new).unwrap_or_default();
                         match wire::era(discovered)? {
-                            Era::Modern => return Ok((true, skills)),
+                            Era::Modern => return Ok((true, can)),
                             Era::Older => silent = true,
                         }
                     }
@@ -262,7 +266,7 @@ impl Local {
                     Ok(welcome) => {
                         wire::agreed(&welcome)?;
                         write(&self.input, &wire::notice("notifications/initialized", json!({}))).map_err(|_| self.died())?;
-                        return Ok((false, false));
+                        return Ok((false, Can::older(&welcome)));
                     }
                     Err(fault) if silent => return Err(fault),
                     Err(_) => {}
@@ -315,8 +319,8 @@ impl Link for Local {
         }
     }
 
-    fn skills(&self) -> bool {
-        self.skills
+    fn can(&self) -> Can {
+        self.can
     }
 
     fn mirrors(&self) -> bool {

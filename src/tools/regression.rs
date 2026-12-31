@@ -1,7 +1,8 @@
 use serde_json::{Value, json};
 
+use crate::state::AppSettings;
 use super::registry::{TOOLS, offered_here};
-use super::{Check, ToolCall, check_action, extract_llm_tool_calls, openai_tool_schemas};
+use super::{Check, Run, ToolCall, check_action, extract_llm_tool_calls, openai_tool_schemas};
 
 fn sample(schema: &Value) -> Value {
     let mut args = serde_json::Map::new();
@@ -194,15 +195,24 @@ fn pages_can_reach_only_the_reading_tools() {
 #[test]
 fn commands_and_file_writes_ask_unless_the_user_allowed_them() {
     use crate::access::Access;
-    let wipe = ToolCall::RunCommand { command: "rm -rf /".into(), folder: String::new(), background: false };
+    let wipe = ToolCall::RunCommand(Run::plain("rm -rf /"));
     for access in [Access::Ask, Access::Edits, Access::Run, Access::Full] {
-        assert!(matches!(check_action(&wipe, access, false), Check::Ask(_) | Check::Refuse(_)), "{access:?}");
+        assert!(matches!(check_action(&wipe, access, false, &AppSettings::default()), Check::Ask(_) | Check::Refuse(_)), "{access:?}");
     }
-    let harmless = ToolCall::RunCommand { command: "echo hello".into(), folder: String::new(), background: false };
-    assert!(matches!(check_action(&harmless, Access::Ask, false), Check::Ask(_)));
-    assert!(matches!(check_action(&harmless, Access::Run, false), Check::Go));
-    let hidden = ToolCall::RunCommand { command: "echo \u{202e}hello".into(), folder: String::new(), background: false };
-    assert!(matches!(check_action(&hidden, Access::Full, false), Check::Refuse(_)));
+    let harmless = ToolCall::RunCommand(Run::plain("echo hello"));
+    assert!(matches!(check_action(&harmless, Access::Ask, false, &AppSettings::default()), Check::Ask(_)));
+    assert!(matches!(check_action(&harmless, Access::Run, false, &AppSettings::default()), Check::Go));
+    let settings = AppSettings::default();
+    let beyond = ToolCall::RunCommand(Run { unlocked: true, ..Run::plain("echo hello") });
+    let Check::Ask(asked) = check_action(&beyond, Access::Run, false, &settings) else {
+        panic!("a command that leaves its folder has to ask");
+    };
+    assert!(asked.title.contains("outside") && asked.always.is_none());
+    assert!(matches!(check_action(&beyond, Access::Full, false, &settings), Check::Go));
+    let open = AppSettings { lock_commands: false, ..AppSettings::default() };
+    assert!(matches!(check_action(&beyond, Access::Run, false, &open), Check::Go));
+    let hidden = ToolCall::RunCommand(Run::plain("echo \u{202e}hello"));
+    assert!(matches!(check_action(&hidden, Access::Full, false, &AppSettings::default()), Check::Refuse(_)));
 }
 
 #[test]
@@ -213,7 +223,7 @@ fn the_opening_prompt_stays_small() {
         .map(|tool| (tool["function"]["name"].to_string(), tool["function"].to_string().len()))
         .collect();
     let tools: usize = each.iter().map(|(_, letters)| letters).sum();
-    assert!(guide.len() + tools < 11_000, "guide {} and tools {tools} letters: {each:?}", guide.len());
+    assert!(guide.len() + tools < 12_400, "guide {} and tools {tools} letters: {each:?}", guide.len());
 }
 
 #[test]
@@ -295,6 +305,6 @@ fn the_clock_and_the_list_of_running_apps_need_no_permission() {
     assert!(matches!(about("time"), ToolCall::DeviceStatus));
     for fact in super::registry::COMPUTER_FACTS {
         let call = about(fact);
-        assert!(matches!(check_action(&call, Access::Ask, false), Check::Go), "{call:?}");
+        assert!(matches!(check_action(&call, Access::Ask, false, &AppSettings::default()), Check::Go), "{call:?}");
     }
 }

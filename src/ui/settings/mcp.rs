@@ -3,10 +3,10 @@ use rune_kit::{Kit, SegmentedControl, Spinner, Switch};
 
 use super::super::motion::{LOOP, chevron, unfold};
 use super::super::theme::{Kind, Pal, button, entry, field, label, pill, strong};
-use super::super::App;
+use super::super::{App, shares};
 use super::fetch::{Fetch, Got};
 use super::own::{self, Own};
-use super::rows::{card, group, waits};
+use super::rows::{card, group, line, waits};
 use crate::access::Access;
 use crate::mcp::add::{self, Found, Given};
 use crate::mcp::signin::Client;
@@ -87,7 +87,7 @@ impl App {
         tx.request_poll();
     }
 
-    fn join_services(&mut self, servers: Vec<Server>, tx: &mut Tx) {
+    pub(super) fn join_services(&mut self, servers: Vec<Server>, tx: &mut Tx) {
         let asked = servers.len() == 1;
         for server in servers {
             let id = self.state.write().add_server(server);
@@ -183,6 +183,7 @@ fn status(pal: &Pal, server: &Server, phase: &Phase) -> (String, rune::Color) {
         Phase::Idle | Phase::Ready => {
             let used = server.tools.iter().filter(|tool| server.rule(&tool.name) != Rule::Off).count();
             let words = match (used, server.tools.len()) {
+                (_, 0) if !server.shares.is_empty() => shares::counted(&server.shares).unwrap_or_default(),
                 (_, 0) if *phase == Phase::Ready => "Connected. It offers no tools".into(),
                 (_, 0) => "Not connected yet".into(),
                 (1, 1) => "1 tool".into(),
@@ -307,6 +308,12 @@ fn tools(app: &App, pal: &Pal, kit: &Kit, server: &Server, reads: bool) -> Optio
         );
     }
     Some(all)
+}
+
+fn shared(pal: &Pal, server: &Server) -> Option<El> {
+    let count = shares::counted(&server.shares)?;
+    let see = button(pal, "mcp-shares", "See them", Kind::Secondary).shrink().on_press(|app: &mut App, tx: &mut Tx| app.open_shares(tx));
+    Some(line(pal, count, "In the chat, write / for prompts and @ for files", see))
 }
 
 fn secret(pal: &Pal, kit: &Kit, key: &'static str, edit: &TextEdit, hint: &str, at: fn(&mut App) -> &mut TextEdit, id: &str) -> El {
@@ -458,7 +465,7 @@ fn inside(app: &App, pal: &Pal, kit: &Kit, server: &Server, phase: &Phase) -> El
                 }
                 top = top.child(label(words.clone(), 13.0, pal.danger).w_full().wrap()).child(acts);
             }
-            Phase::Idle | Phase::Ready if server.tools.is_empty() && server.on => {
+            Phase::Idle | Phase::Ready if server.tools.is_empty() && server.shares.is_empty() && server.on => {
                 top = top.child(row().child(connect(pal, id, "Connect", Kind::Primary)));
             }
             Phase::Idle | Phase::Ready => {}
@@ -466,12 +473,12 @@ fn inside(app: &App, pal: &Pal, kit: &Kit, server: &Server, phase: &Phase) -> El
     }
     let mut body = col().key(format!("mcp-inside-{id}")).w_full().transition(unfold()).child(top);
     if server.on {
-        body = body.children(tools(app, pal, kit, server, true)).children(tools(app, pal, kit, server, false));
+        body = body.children(tools(app, pal, kit, server, true)).children(tools(app, pal, kit, server, false)).children(shared(pal, server));
     }
     let (out, gone) = (id.clone(), id.clone());
     let mut acts = row().w_full().px(16.0).pt(4.0).pb(16.0).gap(8.0).flex_wrap();
-    if server.on && !server.tools.is_empty() && matches!(phase, Phase::Idle | Phase::Ready) {
-        acts = acts.child(connect(pal, id, "Check for new tools", Kind::Secondary));
+    if server.on && !(server.tools.is_empty() && server.shares.is_empty()) && matches!(phase, Phase::Idle | Phase::Ready) {
+        acts = acts.child(connect(pal, id, "Check for changes", Kind::Secondary));
     }
     acts = acts.child(own::change(pal, id));
     if server.pass.is_some() {
@@ -681,6 +688,10 @@ fn box_of(app: &App, pal: &Pal, kit: &Kit) -> El {
         )
 }
 
+pub(super) fn wait_for_yes(app: &App, pal: &Pal) -> El {
+    card(pal, app.services.waiting.iter().enumerate().map(|(at, server)| asks(pal, server, at)))
+}
+
 pub fn page(app: &App, pal: &Pal, kit: &Kit) -> Vec<El> {
     let servers = app.state.read().servers.clone();
     let services = &app.services;
@@ -711,7 +722,7 @@ pub fn page(app: &App, pal: &Pal, kit: &Kit) -> Vec<El> {
     }
     let mut parts = vec![top];
     if !services.waiting.is_empty() {
-        parts.push(card(pal, services.waiting.iter().enumerate().map(|(at, server)| asks(pal, server, at))));
+        parts.push(wait_for_yes(app, pal));
     }
     if let Some(results) = results {
         parts.push(col().w_full().shrink().gap(4.0).child(results).child(row().w_full().justify_end().child(

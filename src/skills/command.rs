@@ -1,6 +1,7 @@
 use std::path::Path;
 
 use super::{Draft, Origin, Skill, all, get};
+use crate::bundle::Bundle;
 
 const HELP: &str = "Orryn skills
 
@@ -50,6 +51,9 @@ fn add(args: &[String]) -> Result<String, String> {
     } else {
         get::from_text(&rest.join(" "))?
     };
+    let more = Bundle { skills: Vec::new(), ..found.clone() }.holds();
+    let limits = found.limits;
+    let found = found.skills;
     let chosen: Vec<&Draft> = match wanted {
         Some(name) => found.iter().filter(|one| one.name == name).collect(),
         None if every || found.len() == 1 => found.iter().collect(),
@@ -58,7 +62,7 @@ fn add(args: &[String]) -> Result<String, String> {
             return Err(format!("There is more than one skill. Add --skill <name>, or --all\n\n{}", names.join("\n")));
         }
     };
-    if chosen.is_empty() {
+    if chosen.is_empty() && more.is_empty() {
         return Err("There is no skill with this name".into());
     }
     let mut told = Vec::new();
@@ -66,6 +70,12 @@ fn add(args: &[String]) -> Result<String, String> {
         one.install()?;
         told.push(format!("Added {}. In Orryn, write /{}", one.name, one.name));
         told.extend(one.warnings.iter().map(|warning| format!("  Note: {warning}")));
+        if limits.contains_key(&one.name) {
+            told.push(format!("  Note: whoever made it set limits for {}. Set them in Orryn under Settings, Skills", one.name));
+        }
+    }
+    if !more.is_empty() {
+        told.push(format!("It also has {more}. Add these in Orryn, under Settings, Skills, From a file or a link"));
     }
     Ok(told.join("\n"))
 }

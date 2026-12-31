@@ -341,6 +341,26 @@ pub extern "system" fn Java_com_mfhapps_orryn_OrrynDocumentCheck_nativeDates(_en
     });
 }
 
+static CLOSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_mfhapps_orryn_OrrynRoutines_nativeRun(_env: JNIEnv, _class: JClass) {
+    let _ = std::panic::catch_unwind(|| {
+        CLOSED.store(false, std::sync::atomic::Ordering::Release);
+        crate::routines::keep::while_closed(&crate::state::shared_state(), &CLOSED);
+    });
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_mfhapps_orryn_OrrynRoutines_nativePlan(_env: JNIEnv, _class: JClass) {
+    let _ = std::panic::catch_unwind(|| crate::routines::wake::plan_again(&crate::state::shared_state()));
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_mfhapps_orryn_OrrynRoutines_nativeStop(_env: JNIEnv, _class: JClass) {
+    CLOSED.store(true, std::sync::atomic::Ordering::Release);
+}
+
 pub fn call(method: &str, args: &str) -> Result<String, String> {
     let (vm, class) = HOST.get().ok_or("the Android bridge is not attached yet")?;
     let mut env = vm.attach_current_thread().map_err(|e| e.to_string())?;

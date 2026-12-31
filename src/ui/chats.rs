@@ -29,6 +29,7 @@ struct Line {
     title: String,
     detail: String,
     pinned: bool,
+    parted: bool,
 }
 
 fn age(session: &ChatSession, today: chrono::NaiveDate) -> (i64, String) {
@@ -71,6 +72,7 @@ fn sections(app: &App, needle: &str) -> Vec<(Head, Vec<Line>)> {
             title: session.title.clone(),
             detail: near.map_or_else(|| detail.join(", "), |one| meaning::line(&one.text)),
             pinned: session.pinned,
+            parted: session.parted.is_some(),
         };
         if let Some((_, lines)) = all.iter_mut().find(|(known, _)| *known == head) {
             lines.push(line);
@@ -193,8 +195,10 @@ fn slim(app: &App, pal: &Pal, chat: &Line, inside: bool) -> El {
                 .min_w(0.0)
                 .h_full()
                 .pl(if inside { 30.0 } else { 14.0 })
+                .gap(6.0)
                 .center_y()
                 .on_press(move |app: &mut App, tx: &mut Tx| app.open_session(&open, tx))
+                .children(chat.parted.then(|| icon(&icons::BRANCH, 13.0).color(pal.muted).shrink()))
                 .child(
                     label(chat.title.clone(), 12.5, if on { pal.text } else { pal.muted })
                         .truncate()
@@ -235,9 +239,12 @@ fn tile(app: &App, pal: &Pal, kit: &Kit, chat: &Line) -> El {
                 .gap(3.0)
                 .on_press(move |app: &mut App, tx: &mut Tx| app.open_session(&open, tx))
                 .child(
-                    label(chat.title.clone(), 14.0, if current { pal.accent } else { pal.text })
+                    row()
                         .w_full()
-                        .truncate(),
+                        .gap(6.0)
+                        .center_y()
+                        .children(chat.parted.then(|| icon(&icons::BRANCH, 14.0).color(pal.muted).shrink()))
+                        .child(label(chat.title.clone(), 14.0, if current { pal.accent } else { pal.text }).truncate().min_w(0.0)),
                 )
                 .child(label(chat.detail.clone(), 11.5, pal.muted).w_full().truncate()),
         )

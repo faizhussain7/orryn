@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::files::Saved;
+use crate::files::{Differs, Saved};
 use crate::tools::DevicePerm;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -38,6 +38,14 @@ pub enum GenUiAction {
     SendPrompt(String),
     Undo(Vec<Saved>),
     StopCommand(String),
+    KeepTrial {
+        name: String,
+        picked: Vec<String>,
+    },
+    ClearTrial {
+        name: String,
+        from: String,
+    },
     OpenUrl(String),
     OpenFile {
         path: String,
@@ -206,6 +214,13 @@ pub enum UiBlock {
     Job {
         key: String,
         command: String,
+    },
+    Trial {
+        name: String,
+        from: String,
+        files: Vec<Differs>,
+        #[serde(default)]
+        over: bool,
     },
     Suggestions {
         items: Vec<SuggestionChip>,

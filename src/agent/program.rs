@@ -1,5 +1,3 @@
-use std::collections::BTreeSet;
-
 use serde_json::Value;
 
 use super::errand::{Errand, paper};
@@ -81,8 +79,8 @@ impl Worker {
         if bench.turned_down.contains(&key) {
             return Err(DECLINED.into());
         }
-        if self.barred(&call) {
-            return Err(crate::house::BARRED.into());
+        if let Some(reason) = self.forbids(&call, on_web) {
+            return Err(reason);
         }
         bench.held.extend(holds(&call, on_web));
         if !self.agreed(&call, on_web, false, bench.read, bench.asked) {

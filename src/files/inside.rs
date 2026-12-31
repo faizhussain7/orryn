@@ -2,7 +2,10 @@ use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use super::{Entry, resolve, root, shown};
+use super::ignored::Ignored;
+use super::pattern::{self, Line as Shape, Pattern};
+use super::{Entry, Root, at};
+use crate::bench;
 
 pub const FILES: usize = 20;
 const LINES: usize = 3;
@@ -36,13 +39,16 @@ pub struct Looked {
 struct Wanted {
     whole: String,
     words: Vec<String>,
+    shape: Option<Shape>,
 }
 
 impl Wanted {
     fn new(text: &str) -> Option<Self> {
         let whole = text.trim().to_lowercase();
-        let words: Vec<String> = whole.split_whitespace().map(str::to_string).collect();
-        (!words.is_empty()).then_some(Self { whole, words })
+        let shape = whole.trim_matches('*').contains('*').then(|| Shape::new(&whole));
+        let cut = |c: char| if shape.is_some() { c == '*' } else { c.is_whitespace() };
+        let words: Vec<String> = whole.split(cut).map(str::trim).filter(|word| !word.is_empty()).map(str::to_string).collect();
+        (!words.is_empty()).then_some(Self { whole, words, shape })
     }
 
     fn lines(&self, text: &str, most: usize) -> Option<(Vec<Line>, usize, bool)> {
@@ -50,13 +56,16 @@ impl Wanted {
         if !self.words.iter().all(|word| lower.contains(word)) {
             return None;
         }
-        let exact = lower.contains(&self.whole);
+        let exact = self.shape.is_some() || lower.contains(&self.whole);
         let longest = self.words.iter().max_by_key(|word| word.len())?;
         let tiers: [&dyn Fn(&str) -> bool; 3] = [
             &|line| line.contains(&self.whole),
             &|line| self.words.iter().all(|word| line.contains(word)),
             &|line| line.contains(longest),
         ];
+        let shaped = |line: &str| self.shape.as_ref().is_some_and(|shape| shape.fits(line));
+        let one: [&dyn Fn(&str) -> bool; 1] = [&shaped];
+        let tiers = if self.shape.is_some() { &one[..] } else { &tiers[..] };
         let found = tiers.iter().find_map(|fits| {
             let mut total = 0;
             let mut lines = Vec::new();
@@ -126,53 +135,70 @@ fn paper(path: &Path) -> Option<String> {
     crate::documents::text(path, PAPER_CHARS)?.ok().map(|(text, _)| text)
 }
 
-fn entry(root: &Path, path: &Path, meta: &std::fs::Metadata) -> Entry {
-    Entry { path: shown(root, path), folder: false, size: meta.len(), changed: meta.modified().ok() }
+fn entry(root: &Root, path: &Path, meta: &std::fs::Metadata) -> Entry {
+    Entry { path: root.shown(path), folder: false, size: meta.len(), changed: meta.modified().ok() }
+}
+
+fn in_one(wanted: &Wanted, text: &str, entry: Entry) -> Looked {
+    let place = entry.path.clone();
+    let hit = wanted.lines(text, LINES_IN_ONE).map(|(lines, more, exact)| Hit { entry, lines, more, exact });
+    let hits: Vec<Hit> = hit.into_iter().collect();
+    Looked { place, total: hits.len(), hits, left: 0 }
 }
 
 pub fn search(asked: &str, place: &str) -> Result<Looked, String> {
     let wanted = Wanted::new(asked).ok_or("Say which words to look for")?;
-    let root = root()?;
-    let start = resolve(&root, place, None)?;
-    let shown_place = shown(&root, &start);
+    if let Some(paper) = bench::paper(place) {
+        let (path, text) = paper?;
+        let size = text.len() as u64;
+        return Ok(in_one(&wanted, &text, Entry { path, folder: false, size, changed: None }));
+    }
+    let (folder, only) = if pattern::is(place) && at(place, None).is_err() {
+        let (folder, rest) = pattern::split(place.trim());
+        (folder, Some(Pattern::new(&rest, false).anywhere()))
+    } else {
+        (place.to_string(), None)
+    };
+    let (root, start) = at(&folder, None)?;
     if start.is_file() {
         let meta = start.metadata().map_err(|e| format!("Could not open that file: {e}"))?;
         let text = if crate::documents::paper(&start) { paper(&start) } else { plain(&start) };
         let text = text.ok_or("That file has no text to look through")?;
-        let hits: Vec<Hit> = wanted
-            .lines(&text, LINES_IN_ONE)
-            .map(|(lines, more, exact)| Hit { entry: entry(&root, &start, &meta), lines, more, exact })
-            .into_iter()
-            .collect();
-        return Ok(Looked { place: shown_place, total: hits.len(), hits, left: 0 });
+        return Ok(in_one(&wanted, &text, entry(&root, &start, &meta)));
     }
     std::fs::read_dir(&start).map_err(|e| format!("Could not open that folder: {e}"))?;
-    Ok(look_through(&root, start, &wanted, shown_place))
+    let shown = if only.is_some() { place.trim().to_string() } else { root.shown(&start) };
+    Ok(look_through(&root, start, &wanted, only.as_ref(), shown))
 }
 
-fn look_through(root: &Path, start: PathBuf, wanted: &Wanted, place: String) -> Looked {
+fn look_through(root: &Root, start: PathBuf, wanted: &Wanted, only: Option<&Pattern>, place: String) -> Looked {
     let started = Instant::now();
-    let mut folders = VecDeque::from([start]);
+    let rules = Ignored::above(start.parent().unwrap_or(&start), &root.path);
+    let mut folders = VecDeque::from([(start.clone(), rules)]);
     let mut papers = Vec::new();
     let (mut hits, mut left, mut visited) = (Vec::new(), 0, 0);
-    while let Some(folder) = folders.pop_front() {
+    while let Some((folder, rules)) = folders.pop_front() {
+        let rules = if folder == root.path { rules } else { rules.inside(&folder) };
         for item in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
             visited += 1;
             let late = visited > VISITED || started.elapsed() > PLAIN_TIME;
             let Ok(kind) = item.file_type() else {
                 continue;
             };
-            if super::private(&item.file_name().to_string_lossy()) || kind.is_symlink() {
+            let path = item.path();
+            if super::private(&item.file_name().to_string_lossy()) || kind.is_symlink() || rules.holds(&path, kind.is_dir()) {
                 continue;
             }
             if kind.is_dir() {
-                if late { left += 1 } else { folders.push_back(item.path()) }
+                if late { left += 1 } else { folders.push_back((path, rules.clone())) }
+                continue;
+            }
+            if only.is_some_and(|only| !only.fits(&super::shown(&start, &path))) {
                 continue;
             }
             let Ok(meta) = item.metadata() else {
                 continue;
             };
-            let path = item.path();
             if crate::documents::paper(&path) {
                 papers.push((path, meta));
             } else if late || meta.len() > PLAIN_BYTES || away(&meta) {
@@ -203,7 +229,9 @@ mod tests {
 
     fn found(folder: &Path, words: &str) -> Vec<(String, usize)> {
         let root = folder.canonicalize().unwrap();
-        let looked = look_through(&root, root.clone(), &Wanted::new(words).unwrap(), String::new());
+        let (words, only) = words.split_once(" in ").map_or((words, None), |(words, only)| (words, Some(Pattern::new(only, false).anywhere())));
+        let root = Root::plain(root);
+        let looked = look_through(&root, root.path.clone(), &Wanted::new(words).unwrap(), only.as_ref(), String::new());
         looked.hits.into_iter().map(|hit| (hit.entry.path, hit.lines[0].number)).collect()
     }
 
@@ -223,6 +251,10 @@ mod tests {
         assert_eq!(found(folder.path(), "notice period"), [("lease.txt".into(), 2), ("old/plan.md".into(), 2)]);
         assert_eq!(found(folder.path(), "EGGS"), [("list.txt".into(), 2)]);
         assert!(found(folder.path(), "bread").is_empty());
+        assert_eq!(found(folder.path(), "notice*days"), [("lease.txt".into(), 2)]);
+        assert_eq!(found(folder.path(), "period in *.md"), [("old/plan.md".into(), 2)]);
+        write("old/.gitignore", b"*.md");
+        assert_eq!(found(folder.path(), "notice period"), [("lease.txt".into(), 2)]);
     }
 
     #[test]

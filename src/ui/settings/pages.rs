@@ -8,6 +8,7 @@ use super::super::{App, Disk, MOBILE, Sheet, icons, logo};
 use super::rows::{choice, fact, fold, group, leads, line, pressable, switch, system};
 use super::{Page, about, activity, backup, cloud, devices, mcp, mobile, personalize, routines, skills};
 use crate::access::Access;
+use crate::bounds::Memory;
 use crate::device::human_bytes;
 use crate::chat::short_model_name;
 use crate::llm::graphics;
@@ -45,6 +46,38 @@ pub fn page(app: &App, pal: &Pal, kit: &Kit, page: Page, width: f32) -> El {
         Page::About => about::about(app, pal),
     };
     body.children(parts)
+}
+
+fn commands(app: &App, pal: &Pal, kit: &Kit, settings: &AppSettings) -> El {
+    group(
+        pal,
+        "Commands",
+        if MOBILE {
+            "Android already keeps commands away from other apps. A command that uses more memory than this is stopped."
+        } else if cfg!(target_os = "windows") {
+            "Windows can lock a command only to a folder inside your own folder. A command that uses more memory than this is stopped."
+        } else {
+            "A locked command cannot read your keys or passwords either. A command that uses more memory than this is stopped."
+        },
+        [
+            switch(
+                pal,
+                kit,
+                "Keep commands in their folder",
+                "They change files only in the folder they work in. Orryn asks before one goes beyond it",
+                settings.lock_commands,
+                |s| s.lock_commands = !s.lock_commands,
+            ),
+            choice(
+                app,
+                pal,
+                "Memory for commands",
+                &Memory::ALL.map(|(memory, name)| (name, memory as u64)),
+                settings.command_memory as u64,
+                |s, value| s.command_memory = Memory::ALL[value as usize].0,
+            ),
+        ],
+    )
 }
 
 fn assistant(app: &App, pal: &Pal, kit: &Kit, settings: &AppSettings) -> Vec<El> {
@@ -87,6 +120,7 @@ fn assistant(app: &App, pal: &Pal, kit: &Kit, settings: &AppSettings) -> Vec<El>
             })]),
         ),
         super::house::section(app, pal, kit),
+        commands(app, pal, kit, settings),
         group(
             pal,
             "Working in other apps",
@@ -931,14 +965,16 @@ fn storage(app: &App, pal: &Pal, kit: &Kit, settings: &AppSettings, width: f32) 
     };
     let Disk { models, partial, update } = app.disk;
     let voice = app.voice.files.kept() + app.voice.pack.kept();
+    let benches = app.bench.whole();
     let helper = if app.frozen { 0 } else { crate::meaning::shared().files.kept() };
     let total = device.total_disk_bytes.max(1);
-    let other = total.saturating_sub(device.free_disk_bytes).saturating_sub(models + partial + voice + helper + update);
+    let other = total.saturating_sub(device.free_disk_bytes).saturating_sub(models + partial + voice + helper + update + benches);
     let shares = [
         ("Models", models + partial, pal.accent),
         ("Voice", voice, pal.success),
         ("Search by meaning", helper, pal.secondary),
         ("Downloaded update", update, pal.danger),
+        ("Workbench", benches, pal.border_strong),
         ("Everything else", other, pal.muted.alpha(0.55)),
         ("Free", device.free_disk_bytes, pal.raised),
     ];
@@ -960,7 +996,7 @@ fn storage(app: &App, pal: &Pal, kit: &Kit, settings: &AppSettings, width: f32) 
                 .child(label(human_bytes(bytes), 12.5, pal.muted)),
         );
     }
-    let own = human_bytes(models + partial + voice + helper + update);
+    let own = human_bytes(models + partial + voice + helper + update + benches);
     let picture = col()
         .w_full()
         .padding(16.0)
@@ -996,6 +1032,14 @@ fn storage(app: &App, pal: &Pal, kit: &Kit, settings: &AppSettings, width: f32) 
         ));
     }
     kept.extend(downloaded_update(app, pal));
+    if benches > 0 {
+        kept.push(line(
+            pal,
+            "Workbench",
+            format!("{}, drafts, notes and copies from your chats", human_bytes(benches)),
+            button(pal, "clear-benches", "Clear", Kind::Danger).on_press(|app: &mut App, tx: &mut Tx| app.clear_benches(tx)),
+        ));
+    }
     if MOBILE {
         kept.push(system(pal, "storage", "Space used on this phone"));
     } else {

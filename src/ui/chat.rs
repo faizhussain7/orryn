@@ -24,6 +24,8 @@ use crate::skills::lesson::Lesson;
 use crate::surface::{Part, caption_pictures, live_links, places_pictures, split};
 use crate::tools::{Always, Approval};
 
+mod branch;
+
 const INPUT: f32 = 150.0;
 
 pub fn view(app: &App, pal: &Pal, kit: &Kit, layout: Layout) -> El {
@@ -55,6 +57,7 @@ pub fn view(app: &App, pal: &Pal, kit: &Kit, layout: Layout) -> El {
                 width,
                 Some(message.id) == last,
             ));
+            list = list.children(branch::mark(app, pal, message.id, width));
         }
         list
     };
@@ -103,7 +106,7 @@ fn dock(app: &App, pal: &Pal, kit: &Kit, layout: Layout, width: f32, room: f32) 
     if let Some(strip) = download_strip(app, pal) {
         footer = footer.child(strip);
     }
-    footer = footer.children(super::photos::notice(app, pal));
+    footer = footer.children(super::bench::strip(app, pal)).children(super::photos::notice(app, pal));
     footer
         .children(easing(app, pal))
         .children(layout.strip.then(|| super::browse::strip(pal)))
@@ -474,6 +477,12 @@ fn bubble(app: &App, pal: &Pal, kit: &Kit, message: &Message, width: f32, last: 
                     tx.wake_after(super::TOAST);
                 }),
             );
+        if !app.chat.pending() {
+            actions = actions.child(
+                icon_button(pal, format!("{key}-branch"), &icons::BRANCH, branch::NAME)
+                    .on_press(move |app: &mut App, tx: &mut Tx| app.branch_chat(id, tx)),
+            );
+        }
         if last && message.interrupted {
             actions = actions.child(
                 pill(pal, format!("{key}-continue"), "Continue", true).on_press(
@@ -684,6 +693,7 @@ fn step_icon(kind: StepKind) -> &'static rune::Icon {
         StepKind::Helper => &icons::HELPER,
         StepKind::Code => &icons::CODE,
         StepKind::Said => &icons::CHAT,
+        StepKind::Routine => &icons::ROUTINE,
     }
 }
 
@@ -1135,8 +1145,16 @@ pub fn message_menu(app: &App, kit: &Kit, shell: El, layer: &mut Vec<El>) -> El 
                 app.card_action(GenUiAction::ShareText(body.clone()), tx);
             },
         ));
+        let id = message.id;
+        if !app.chat.pending() {
+            menu = menu.item(MenuItem::new(branch::NAME).icon(&icons::BRANCH).on_select_tx(
+                move |app: &mut App, tx: &mut Tx| {
+                    app.menu = None;
+                    app.branch_chat(id, tx);
+                },
+            ));
+        }
         if message.user {
-            let id = message.id;
             menu = menu.item(MenuItem::new("Edit").icon(&icons::EDIT).on_select_tx(
                 move |app: &mut App, tx: &mut Tx| {
                     app.menu = None;

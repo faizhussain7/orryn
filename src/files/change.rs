@@ -1,4 +1,5 @@
-use super::{resolve, root, shown};
+use super::{at, known, notebook};
+use crate::bench;
 
 const BYTES: u64 = 4 * 1024 * 1024;
 const AROUND: usize = 2;
@@ -10,6 +11,7 @@ pub struct Change {
     pub text: String,
     pub around: String,
     pub times: usize,
+    pub moved: bool,
 }
 
 fn clipped(text: &str, most: usize) -> String {
@@ -77,12 +79,28 @@ fn around(text: &str, at: usize, size: usize) -> String {
     clipped(&lines.join("\n"), SHOWN)
 }
 
+fn changed(path: String, text: &str, old: &str, new: &str, all: bool) -> Result<Change, String> {
+    let (changed, at, times) = swap(text, old, new, all)?;
+    let size = like_the_file(text, new).len();
+    Ok(Change { path, around: around(&changed, at, size), text: changed, times, moved: false })
+}
+
 pub fn change(asked: &str, old: &str, new: &str, all: bool) -> Result<Change, String> {
-    let root = root()?;
-    let path = resolve(&root, asked, Some(false))?;
+    if let Some(paper) = bench::paper(asked) {
+        let (path, text) = paper?;
+        return changed(path, &text, old, new, all);
+    }
+    let (root, path) = at(asked, Some(false))?;
     let meta = std::fs::metadata(&path).map_err(|e| format!("Could not open that file: {e}"))?;
     if !meta.is_file() {
         return Err("That is a folder".into());
+    }
+    let shown = root.shown(&path);
+    let moved = known::moved(&shown, &path);
+    if notebook::is(&path) {
+        let book = notebook::load(&path)?;
+        let cells = changed(shown, &notebook::text(&book), old, new, all)?;
+        return Ok(Change { text: notebook::with(book, &cells.text)?, moved, ..cells });
     }
     if meta.len() > BYTES {
         return Err("That file is too large to change in place".into());
@@ -92,9 +110,7 @@ pub fn change(asked: &str, old: &str, new: &str, all: bool) -> Result<Change, St
         return Err(ONLY_TEXT.into());
     }
     let text = String::from_utf8(bytes).map_err(|_| ONLY_TEXT.to_string())?;
-    let (changed, at, times) = swap(&text, old, new, all)?;
-    let size = like_the_file(&text, new).len();
-    Ok(Change { path: shown(&root, &path), around: around(&changed, at, size), text: changed, times })
+    changed(shown, &text, old, new, all).map(|change| Change { moved, ..change })
 }
 
 pub fn preview(old: &str, new: &str) -> String {

@@ -127,7 +127,6 @@ icon!(
     "o-search",
     r#"<circle cx="11" cy="11" r="6.500"/><path d="M16 16l4 4"/>"#
 );
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
 icon!(
     OPEN,
     "o-open",
@@ -189,7 +188,13 @@ icon!(HELPER, "o-helper", r#"<circle cx="9" cy="8" r="3.500"/><path d="M3 19.500
 icon!(CODE, "o-code", r#"<path d="M8.500 8l-4 4 4 4M15.500 8l4 4-4 4M13.500 6l-3 12"/>"#);
 icon!(ACTIVITY, "o-activity", r#"<path d="M9.500 6.500H20M9.500 12H20M9.500 17.500H20M4 6.500l1 1 1.800-2M4 12l1 1 1.800-2M4 17.500l1 1 1.800-2"/>"#);
 icon!(MORE, "o-more", r#"<path d="M6 12h.01M12 12h.01M18 12h.01" stroke-width="2.600"/>"#);
+icon!(BRANCH, "o-branch", r#"<path d="M4 12h5M9 12c4 0 3-6 7-6h4M9 12c4 0 3 6 7 6h4M17 3l3 3-3 3M17 15l3 3-3 3"/>"#);
 icon!(PIN, "o-pin", r#"<path d="M9 4h6l-.700 6 2.700 3H7l2.700-3zM12 13v7"/>"#);
+icon!(
+    BENCH,
+    "o-bench",
+    r#"<path d="M3 10h18M5 10v10M19 10v10M5 15.5h14"/><path d="M8 10V5.5h5V10M16.2 10V7.5"/>"#
+);
 icon!(FOLDER, "o-folder", r#"<path d="M3.500 18V6.500a1 1 0 0 1 1-1H9l2 2.500h8.500a1 1 0 0 1 1 1V18a1 1 0 0 1-1 1h-15a1 1 0 0 1-1-1z"/>"#);
 icon!(FOLDER_ADD, "o-folder-add", r#"<path d="M3.500 18V6.500a1 1 0 0 1 1-1H9l2 2.500h8.500a1 1 0 0 1 1 1V18a1 1 0 0 1-1 1h-15a1 1 0 0 1-1-1zM12 11v5M9.500 13.500h5"/>"#);
 icon!(HEAT, "o-heat", r#"<path d="M10 13.500V6a2 2 0 0 1 4 0v7.500a4 4 0 1 1-4 0zM12 10v6.500"/>"#);

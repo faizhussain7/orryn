@@ -10,10 +10,12 @@ use crate::page;
 use crate::photo;
 use crate::reader;
 use crate::reasoning;
-use crate::state::{Aside, ChatSession, OrrynState, SavedMessage, SharedState, read_picture};
+use crate::state::{Aside, ChatSession, OrrynState, Parted, SavedMessage, SharedState, read_picture};
 use crate::surface::{Part, has_page, split};
 use crate::tools;
 use crate::web;
+
+mod branch;
 
 #[derive(Debug, Clone, Default)]
 pub struct Message {
@@ -131,10 +133,12 @@ pub struct Chat {
     pub changed: Vec<UiBlock>,
     pub guest: bool,
     lent: bool,
+    order: Option<tools::ToolCall>,
     loan: Option<Arc<Loan>>,
     screen: Option<(String, String)>,
     create: bool,
     pub project: Option<String>,
+    parted: Option<Parted>,
     backup: Option<(u64, String)>,
     next_id: u64,
     turn: Option<(u64, Turn)>,
@@ -256,6 +260,7 @@ impl Chat {
     fn clear(&mut self) {
         self.attachment = None;
         self.project = None;
+        self.parted = None;
         self.photos.clear();
         self.session_id = uuid::Uuid::new_v4().to_string();
         self.messages.clear();
@@ -269,6 +274,7 @@ impl Chat {
         self.project = None;
         self.photos.clear();
         self.session_id = session.id;
+        self.parted = session.parted;
         self.aside = session.aside;
         self.messages = session.messages.into_iter().map(Message::restored).collect();
         if let Some(time) = self
@@ -435,14 +441,10 @@ impl Chat {
         if self.behind(state) {
             return;
         }
-        let Some(first) = self
-            .messages
-            .iter()
-            .find(|m| m.user && !m.body.trim().is_empty())
-        else {
+        let Some(first) = self.first_words(state) else {
             return;
         };
-        let raw = first.body.trim().replace('\n', " ");
+        let raw = first.replace('\n', " ");
         let title = if raw.chars().count() > 48 {
             format!("{}…", raw.chars().take(48).collect::<String>())
         } else {
@@ -461,8 +463,37 @@ impl Chat {
             messages: self.messages.iter().map(Message::saved).collect(),
             aside: self.aside.clone(),
             folder: self.project.clone(),
+            parted: self.parted.clone(),
             ..ChatSession::default()
         });
+    }
+
+    pub fn settle_trial(&mut self, copy: &str, after: Vec<UiBlock>, state: &SharedState) {
+        let same = |block: &UiBlock| matches!(block, UiBlock::Trial { name, .. } if name == copy);
+        let holds = |message: &Message| message.blocks.iter().any(same);
+        let at = self.messages.iter().rposition(holds).or_else(|| self.messages.iter().rposition(|message| !message.user));
+        for (nth, message) in self.messages.iter_mut().enumerate() {
+            let place = message.blocks.iter().position(same).unwrap_or(message.blocks.len());
+            message.blocks.retain(|block| !same(block));
+            if Some(nth) == at {
+                message.blocks.splice(place..place, after.iter().cloned());
+            }
+        }
+        self.persist(state);
+    }
+
+    pub fn settle_trials(&mut self, state: &SharedState) {
+        self.end_trials();
+        self.persist(state);
+    }
+
+    fn end_trials(&mut self) {
+        for block in self.messages.iter_mut().flat_map(|message| &mut message.blocks) {
+            if let UiBlock::Trial { files, over, .. } = block {
+                files.clear();
+                *over = true;
+            }
+        }
     }
 
     pub fn place(&self, state: &OrrynState) -> Option<String> {
@@ -470,8 +501,15 @@ impl Chat {
         saved.map_or_else(|| self.project.clone(), |session| session.folder.clone())
     }
 
-    pub fn errand(prompt: &str, state: &SharedState, wake: Wake) -> bool {
+    pub fn errand(prompt: &str, paper: Option<(String, String)>, state: &SharedState, wake: Wake) -> bool {
         let mut chat = Self::default();
+        chat.clear();
+        chat.attachment = paper;
+        chat.send(prompt, state, wake)
+    }
+
+    pub fn order(prompt: &str, call: tools::ToolCall, state: &SharedState, wake: Wake) -> bool {
+        let mut chat = Self { order: Some(call), ..Self::default() };
         chat.clear();
         chat.send(prompt, state, wake)
     }
@@ -719,7 +757,7 @@ impl Chat {
                 .filter(|(skill, _)| !self.guest && (skill.from.is_none() || state.skill_on(skill)))
                 .map(|(skill, _)| skill.name.clone())
         };
-        let slash_tool = tools::parse_slash_tool(&prompt).filter(|_| !(self.guest || self.lent) && skill.is_none());
+        let slash_tool = tools::parse_slash_tool(&prompt).filter(|_| !(self.guest || self.lent) && skill.is_none()).or_else(|| self.order.clone());
         let wants_image = web_on && slash_tool.is_none() && !local && web::wants_image(&prompt);
         let image = wants_image.then(|| self.image_subject()).flatten();
         let links = if web_on && slash_tool.is_none() {

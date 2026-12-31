@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::browse;
 use crate::tools::ToolCall;
+use crate::tools::trial::Act;
 
 pub const BARRED: &str = "NOT DONE. The user has a rule that Orryn stays away from this app, site or folder. Do not look for another way to it. Go on without it, or say that their rule is in the way.";
 
@@ -125,7 +126,7 @@ impl House {
         self.closest(About::App, |rule| [&id, &name].contains(&&plain(&rule.name)))
     }
 
-    fn bars_command(&self, command: &str, folder: &str) -> bool {
+    pub fn bars_command(&self, command: &str, folder: &str) -> bool {
         let command = command.to_lowercase();
         let words: Vec<&str> = command.split(|c: char| c.is_whitespace() || "/\\\"'`;|&()<>=~".contains(c)).collect();
         let place = (!folder.is_empty()).then(|| crate::files::named_folder(folder).unwrap_or_else(|_| folder.to_string()));
@@ -146,7 +147,9 @@ impl House {
         }
         match call {
             ToolCall::WriteFile { path, .. } | ToolCall::EditFile { path, .. } => self.folder(&crate::files::place(path)?),
-            ToolCall::RunCommand { command, folder, .. } => self.bars_command(command, folder).then_some(false),
+            ToolCall::CheckCode { path } => self.folder(&crate::files::place(path)?).filter(|allow| !allow),
+            ToolCall::Trial(trial) => self.folder(&trial.origin()?).filter(|allow| !allow || trial.act == Act::Keep),
+            ToolCall::RunCommand(run) => self.bars_command(&run.command, &run.folder).then_some(false),
             ToolCall::Browse { url, .. } if browse::searched(url).is_none() => self.site(url),
             ToolCall::ReadPage { urls, .. } => {
                 let each: Vec<Option<bool>> = urls.iter().map(|url| self.site(url)).collect();
@@ -161,6 +164,7 @@ impl House {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tools::Run;
 
     fn house(rules: &[(About, &str, bool)]) -> House {
         let mut house = House::default();
@@ -207,7 +211,7 @@ mod tests {
     fn a_command_that_names_what_is_barred_is_barred() {
         let house = house(&[(About::Folder, "Documents/Taxes", false), (About::Site, "example.com", false)]);
         let barred = |command: &str| {
-            house.on(&ToolCall::RunCommand { command: command.into(), folder: String::new(), background: false }) == Some(false)
+            house.on(&ToolCall::RunCommand(Run::plain(command))) == Some(false)
         };
         assert!(barred("rm ~/Documents/Taxes/a.txt") && barred("cd Documents; rm -r Taxes"));
         assert!(barred("curl https://www.example.com/a"));

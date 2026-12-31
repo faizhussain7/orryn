@@ -8,7 +8,7 @@ use super::rows::{group, line, named, pressable};
 use crate::house::{About, HouseRule};
 
 const TITLE: &str = "Add a rule";
-const NOTE: &str = "A rule holds for every chat and for helpers. A folder you closed also stops commands that name it, but a command can reach files in ways Orryn cannot see. Heavy steps, such as sending or paying, still ask in an app you allowed.";
+const NOTE: &str = "A rule holds for every chat and for helpers. A folder you closed also stops commands. On Windows and phones, a command that does not name the folder can still reach it. Heavy steps, such as sending or paying, still ask in an app you allowed.";
 
 #[derive(Default)]
 pub struct Form {

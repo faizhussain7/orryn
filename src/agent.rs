@@ -1,20 +1,23 @@
 mod afar;
+mod after;
 mod ask;
 mod early;
 mod errand;
 pub mod first;
 mod house;
 mod gate;
+mod limits;
 mod pace;
 mod program;
 mod recap;
 mod seen;
 mod steer;
 mod team;
+mod ways;
 #[cfg(test)]
 pub use errand::parts_in;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
@@ -31,6 +34,7 @@ use steer::{Ears, NEW_WORDS, steering};
 use parking_lot::{Condvar, Mutex};
 use serde::{Deserialize, Serialize};
 
+use after::AfterWork;
 use early::{Early, looking_for};
 use crate::access::Access;
 use crate::background;
@@ -46,6 +50,7 @@ use crate::projects::{Paper, Project};
 use crate::reasoning;
 use crate::screen::{self, steps::Step};
 use crate::skills::Origin;
+use crate::skills::limits::Power;
 use crate::state::SharedState;
 use crate::thinking::Thinking;
 use first::Planning;
@@ -86,6 +91,7 @@ pub enum StepKind {
     Code,
     Said,
     Asked,
+    Routine,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -301,7 +307,7 @@ impl Progress {
     fn add(&mut self, blocks: Vec<UiBlock>) {
         let fits = |block: &UiBlock| match block {
             UiBlock::ActionCard { native_action, .. } => native_action.is_some(),
-            UiBlock::Saved { .. } | UiBlock::Changed { .. } | UiBlock::Job { .. } => true,
+            UiBlock::Saved { .. } | UiBlock::Changed { .. } | UiBlock::Job { .. } | UiBlock::Trial { .. } => true,
             _ => false,
         };
         self.blocks.extend(blocks.into_iter().filter(|block| !self.helping || fits(block)));
@@ -316,6 +322,9 @@ impl Progress {
         {
             last.clone_from(written);
             return;
+        }
+        if let UiBlock::Trial { name, .. } = &block {
+            self.blocks.retain(|old| !matches!(old, UiBlock::Trial { name: known, .. } if known == name));
         }
         self.add(vec![block]);
     }
@@ -562,6 +571,7 @@ impl Turn {
             wake,
             session: request.session.clone(),
             reply: request.reply,
+            following: Arc::default(),
         };
         let held = background::hold(&worker.session, worker.reply, &request.prompt, &turn);
         let spawned = std::thread::Builder::new()
@@ -623,6 +633,7 @@ struct Worker {
     wake: Wake,
     session: String,
     reply: u64,
+    following: Arc<Mutex<BTreeSet<String>>>,
 }
 
 impl Worker {
@@ -646,6 +657,7 @@ impl Worker {
 
     fn run(&self, request: Request) -> Option<Result<GenerationStats, String>> {
         let _demand = llm::Demand::new();
+        let _bench = crate::bench::of(Some(&self.session), self.gate.outside());
         let Request {
             mut prompt,
             mut history,
@@ -678,6 +690,15 @@ impl Worker {
             if self.cancelled() {
                 return None;
             }
+            if let ToolCall::AskDevice { id, job, .. } = call {
+                let out = self.hand_over(id, job, &mut 0);
+                return Some(if out.ok {
+                    self.publish(|p| p.text.clone_from(&out.fallback_reply));
+                    Ok(here())
+                } else {
+                    Err(out.llm_context)
+                });
+            }
             self.run_tool_step(call, None, true, None);
             return Some(Ok(here()));
         }
@@ -690,6 +711,9 @@ impl Worker {
         let attachment = self.open_file(attachment, &mut material);
         if let Some(project) = &mut project {
             self.open_project(project, &mut material);
+        }
+        if device_tools && !page && spoken.as_ref().is_none_or(|spoken| spoken.from.is_none()) {
+            self.open_bench(&mut material);
         }
         if !self.may_send_memories(!memory_context.is_empty()) {
             memory_context.clear();
@@ -757,6 +781,7 @@ impl Worker {
         }
 
         let guided = skill.and_then(|name| self.open_skill(&name, &prompt, &mut material));
+        let offline = self.closed(Power::Web);
         let mut web_read = false;
         let mut contents = ran || screen.is_some() || history.iter().any(|message| !message.photos().is_empty());
         if photos > 0 {
@@ -771,15 +796,18 @@ impl Worker {
             });
         }
         let mut cited = Vec::new();
-        let first = if !web_tools || !browse::READY || contents || attachment.is_some() {
+        let first = if !web_tools || offline || !browse::READY || contents || attachment.is_some() {
             None
         } else {
             prompt.trim_start().strip_prefix("/web ").map(|words| browse::search_for(&web::Search::new(words)))
         };
         let given = links.len();
         let other = &links[usize::from(first.is_some()).min(given)..];
-        if !other.is_empty() && !self.cancelled() {
+        if !other.is_empty() && !offline && !self.cancelled() {
             web_read |= self.read_links(other, 0, &prompt, &mut cited, &mut material);
+        }
+        if !other.is_empty() && offline {
+            append(&mut material, "The links in the message were not opened: the user turned off the web for this skill. Say so if they matter.");
         }
         let mut attached: Vec<Paper> = Vec::new();
         if let Some((name, whole)) = attachment {
@@ -990,6 +1018,7 @@ impl Worker {
         let mut failure = None;
         let mut fallbacks: Vec<String> = Vec::new();
         let mut seen_calls = Seen::default();
+        let mut after = AfterWork::default();
         let mut force_synthesis = false;
         let private = contents || known;
         let outside = contents && !ran || guided.is_some_and(|(foreign, _)| foreign);
@@ -1445,6 +1474,15 @@ impl Worker {
                     messages.push(ChatMsg::user(push));
                     continue;
                 }
+                if !answer.is_empty() && !only_talk
+                    && let Some(order) = self.after_work(&mut after)
+                {
+                    messages.push(ChatMsg::Assistant { thought, content: answer.to_string(), tool_calls: Vec::new() });
+                    messages.push(ChatMsg::user(order));
+                    self.keep(mark, &cleaned, round_start.elapsed(), true);
+                    (worked, pressed) = (false, 0);
+                    continue;
+                }
                 if !answer.is_empty() {
                     self.publish(|p| {
                         p.text = cleaned.clone();
@@ -1586,11 +1624,12 @@ impl Worker {
                 let held = planning.holds(&call);
                 let repeated = if held || call.on_screen() { None } else { seen_calls.refuses(&key, &call, &messages) };
                 let there = screen::already_open(&call, &work);
+                let ruled = if held { None } else { self.forbids(&call, on_web) };
                 let refused = if held {
                     fresh = true;
                     Some(first::WAITS)
-                } else if self.barred(&call) {
-                    Some(crate::house::BARRED)
+                } else if ruled.is_some() {
+                    ruled.as_deref()
                 } else if turned_down.contains(&key) {
                     Some(DECLINED)
                 } else if repeated.is_some() {
@@ -1781,6 +1820,9 @@ impl Worker {
                     if *failed < TRIES {
                         seen_calls.forget(&key);
                     }
+                    if let ToolCall::WriteFile { path, .. } = &call {
+                        seen_calls.keep(|seen| !reads(seen, path));
+                    }
                 }
                 worked |= out.ok;
                 went_well |= out.ok;
@@ -1808,6 +1850,9 @@ impl Worker {
                 } else {
                     told(&out)
                 };
+                let ways = if out.ok { self.ways(&call, false, [&messages, &results]) } else { None };
+                read.outside |= ways.is_some();
+                let payload = ending_with(payload, ways.as_deref());
                 let unchanged = !call.on_screen() && seen_calls.gave(&key, &payload, &messages);
                 patient |= waited(&call, begun.elapsed());
                 fresh |= !unchanged || patient;
@@ -2182,6 +2227,7 @@ impl Worker {
         let asked = prompt.trim_start().split_once(char::is_whitespace).map_or("", |(_, asked)| asked.trim());
         let start = Instant::now();
         let read = tools::added::skill_text(&skill, asked, &self.state);
+        self.heed(name);
         self.publish(|p| {
             p.steps.push(AgentStep::finished(
                 StepKind::File,
@@ -2213,8 +2259,11 @@ impl Worker {
 
     fn act(&self, call: &ToolCall, id: u64, outside: bool, whole: bool) -> ToolOutput {
         let detail = match call {
-            ToolCall::RunCommand { command, .. } => command.trim().to_string(),
-            ToolCall::WriteFile { path, .. } | ToolCall::EditFile { path, .. } => path.clone(),
+            ToolCall::RunCommand(run) => run.command.trim().to_string(),
+            ToolCall::WriteFile { path, .. } | ToolCall::EditFile { path, .. } => crate::bench::shown(path),
+            ToolCall::CheckCode { path } => crate::bench::shown(path),
+            ToolCall::Trial(trial) => trial.folder.clone(),
+            ToolCall::Routine(wish) => wish.task.clone(),
             ToolCall::Service(one) => one.words(),
             _ => String::new(),
         };
@@ -2225,7 +2274,7 @@ impl Worker {
                 let rule = self.state.read().server(&one.server).map_or(Rule::Off, |server| server.rule(&one.tool));
                 tools::added::check(one, rule, access, outside)
             }
-            _ => tools::check_action(call, access, outside),
+            _ => tools::check_action(call, access, outside, &self.state.read().settings.clone()),
         };
         let refused = match verdict {
             Check::Go => None,
@@ -2242,7 +2291,8 @@ impl Worker {
                 show(call.step_label());
                 match call {
                     ToolCall::Service(one) => tools::added::run(one, whole, &self.state, self.turn.stop.whole()),
-                    _ => tools::run_action(call, &self.turn.stop),
+                    ToolCall::Routine(wish) => wish.run(&self.state),
+                    _ => tools::run_action(call, &self.turn.stop, &self.state.read().settings.clone()),
                 }
             }
         };
@@ -2423,7 +2473,9 @@ impl Worker {
                 (_, Ok(step)) => Ok(ToolCall::Step(step)),
                 (_, Err(problem)) => Err(problem),
             };
+            let ruled = call.as_ref().ok().and_then(|call| self.beyond(call, screen::on_web() && matches!(call, ToolCall::Step(_))));
             let out = match call {
+                _ if let Some(reason) = ruled => tools::plain_output("Not allowed for this skill", false, reason),
                 Ok(call) => self.explore(&call, "", asked, outside, work, cited),
                 Err(problem) => {
                     let call = ToolCall::Step(step);
@@ -2518,6 +2570,9 @@ impl Worker {
             let out = run(call, &self.state, &self.session);
             (out, start.elapsed().as_millis() as u64)
         });
+        if let ToolCall::Skill { name, .. } = call {
+            self.heed(name);
+        }
         let output = kept(&result(call, &out));
         let blocks = std::mem::take(&mut out.ui_blocks);
         self.publish(|p| {
@@ -2846,6 +2901,10 @@ fn show_picture(messages: &mut Vec<ChatMsg>, picture: Arc<[u8]>, task: &str) {
     });
 }
 
+fn reads(key: &str, path: &str) -> bool {
+    key.starts_with(&format!("ReadFile {{ path: {path:?},"))
+}
+
 fn explained(messages: &[ChatMsg], guide: &str) -> bool {
     messages.iter().any(|m| matches!(m, ChatMsg::Tool { content, .. } if content.contains(guide)))
 }
@@ -2879,32 +2938,30 @@ fn add_to_result(messages: &mut [ChatMsg], note: &str) -> bool {
     }
 }
 
+const PASSING: &[&str] = &["use_app", "control", "browser", "screenshot", "device_info", "plan"];
+
 fn trim_results(messages: &mut [ChatMsg], most: usize, work: &mut screen::Work) {
-    const SHORT: usize = 400;
-    let mut results: Vec<&mut String> = messages
+    let mut results: Vec<(bool, &mut String)> = messages
         .iter_mut()
         .filter_map(|message| match message {
-            ChatMsg::Tool { name, content, .. } if name != tools::added::SKILL => Some(content),
+            ChatMsg::Tool { name, content, .. } if name != tools::added::SKILL => Some((PASSING.contains(&name.as_str()), content)),
             _ => None,
         })
         .collect();
-    let total: usize = results.iter().map(|content| content.len()).sum();
+    let total: usize = results.iter().map(|(_, content)| content.len()).sum();
     if total <= most {
         return;
     }
     results
         .iter_mut()
         .rev()
-        .any(|content| work.restore(content));
-    if results.last().is_none_or(|content| !work.holds(content)) {
+        .any(|(_, content)| work.restore(content));
+    if results.last().is_none_or(|(_, content)| !work.holds(content)) {
         work.forget();
     }
     results.pop();
-    for content in results {
-        if content.chars().count() > SHORT {
-            let start: String = content.chars().take(SHORT).collect();
-            *content = format!("{start}\n[the rest was left out]");
-        }
+    for (passing, content) in results {
+        *content = crate::bench::older(content, !passing);
     }
     let old = messages.len().saturating_sub(4);
     for message in &mut messages[..old] {

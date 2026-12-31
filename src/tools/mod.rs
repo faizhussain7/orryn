@@ -6,22 +6,26 @@ use parking_lot::Mutex;
 
 use crate::access::Access;
 use crate::agent::{Answer, Stop};
+use crate::bench::shown;
 use crate::controls::Setting;
 use crate::device::human_bytes;
 use crate::house::{About, HouseRule};
 use crate::genui::{MetricItem, NativeAction, ProgressItem, UiBlock};
 use crate::notify::Design;
 use crate::screen::steps::Step;
-use crate::state::SharedState;
+use crate::state::{AppSettings, SharedState};
 
 pub mod added;
 mod calls;
+mod checks;
 mod commands;
 pub mod code;
 mod missing;
 mod papers;
 mod portrait;
 pub mod rating;
+pub mod routines;
+pub mod trial;
 #[cfg(test)]
 mod regression;
 mod registry;
@@ -32,7 +36,7 @@ pub use calls::{
     unread_call, without_calls,
 };
 use registry::{ON_PHONE, ONLINE, TOOLS, offered_here, works_here};
-pub use commands::{LONGEST_WAIT, Look, RAN, may_differ, only_reads as only_looks, redraw_with, run_command, stop_command};
+pub use commands::{LONGEST_WAIT, Look, RAN, Run, may_differ, only_reads as only_looks, printed, only_uses, uses_apps, redraw_with, run_command, stop_command};
 pub use registry::{about_device, example, file_guide, guide, control_guide, helper_schemas, openai_tool_schemas, page_guide};
 
 pub fn nothing_done(why: &str) -> ToolOutput {
@@ -416,6 +420,13 @@ pub enum ToolCall {
         text: String,
         place: String,
     },
+    FindName {
+        name: String,
+        place: String,
+    },
+    CheckCode {
+        path: String,
+    },
     OpenFile {
         path: String,
     },
@@ -447,12 +458,10 @@ pub enum ToolCall {
         selector: String,
         seconds: u64,
     },
-    RunCommand {
-        command: String,
-        folder: String,
-        background: bool,
-    },
+    RunCommand(Run),
     CommandOutput(Look),
+    Trial(trial::Trial),
+    Routine(routines::Wish),
     WriteFile {
         path: String,
         text: String,
@@ -555,7 +564,7 @@ impl ToolCall {
     }
 
     pub fn reads_contents(&self) -> bool {
-        self.on_screen() && !self.only_shoots() || matches!(self, Self::ReadFile { .. } | Self::SearchText { .. } | Self::Service(_) | Self::AskDevice { .. })
+        self.on_screen() && !self.only_shoots() || matches!(self, Self::ReadFile { .. } | Self::SearchText { .. } | Self::FindName { .. } | Self::CheckCode { .. } | Self::Service(_) | Self::AskDevice { .. })
     }
 
     pub fn safe_after_contents(&self) -> bool {
@@ -568,10 +577,14 @@ impl ToolCall {
                     | Self::ReadFile { .. }
                     | Self::OpenFile { .. }
                     | Self::SearchText { .. }
-                    | Self::RunCommand { .. }
+                    | Self::FindName { .. }
+                    | Self::CheckCode { .. }
+                    | Self::RunCommand(_)
                     | Self::CommandOutput(_)
                     | Self::WriteFile { .. }
                     | Self::EditFile { .. }
+                    | Self::Trial(_)
+                    | Self::Routine(_)
                     | Self::SearchContacts { .. }
                     | Self::OpenApp { .. }
                     | Self::SaveMemory { .. }
@@ -587,20 +600,39 @@ impl ToolCall {
             )
     }
 
+    pub fn place(&self) -> Option<&str> {
+        let place = match self {
+            Self::ReadFile { path, .. } | Self::ListFolder { path } | Self::WriteFile { path, .. } | Self::EditFile { path, .. } => path,
+            Self::SearchText { place, .. } | Self::FindName { place, .. } | Self::CheckCode { path: place } => place,
+            Self::RunCommand(run) => &run.folder,
+            Self::Trial(trial) => &trial.folder,
+            _ => return None,
+        };
+        Some(place.as_str()).filter(|place| !place.is_empty())
+    }
+
     pub fn acts(&self) -> bool {
         matches!(
             self,
-            Self::RunCommand { .. } | Self::CommandOutput(_) | Self::WriteFile { .. } | Self::EditFile { .. } | Self::Service(_)
+            Self::RunCommand(_)
+                | Self::CommandOutput(_)
+                | Self::CheckCode { .. }
+                | Self::WriteFile { .. }
+                | Self::EditFile { .. }
+                | Self::Trial(_)
+                | Self::Routine(_)
+                | Self::Service(_)
         )
     }
 
     pub fn on_files(&self) -> bool {
-        matches!(self, Self::RunCommand { .. } | Self::CommandOutput(_) | Self::WriteFile { .. } | Self::EditFile { .. })
+        self.acts() && !matches!(self, Self::Service(_) | Self::Routine(_))
     }
 
     pub fn only_looks(&self) -> bool {
         match self {
-            Self::RunCommand { command, .. } => registry::only_lists(command),
+            Self::RunCommand(run) => registry::only_lists(&run.command),
+            Self::Trial(trial) => trial.act == trial::Act::Changes,
             _ => matches!(
                 self,
                 Self::DeviceStatus
@@ -617,6 +649,7 @@ impl ToolCall {
                     | Self::ListFolder { .. }
                     | Self::ReadFile { .. }
                     | Self::SearchText { .. }
+                    | Self::FindName { .. }
                     | Self::ListMemories
                     | Self::SearchChats { .. }
                     | Self::ListPermissions
@@ -658,7 +691,7 @@ impl ToolCall {
                     | Self::ListMemories
                     | Self::SavedDocument { read: true, .. }
                     | Self::SearchChats { .. }
-                    | Self::RunCommand { .. }
+                    | Self::RunCommand(_)
                     | Self::CommandOutput(_)
             )
     }
@@ -687,12 +720,14 @@ impl ToolCall {
             Self::FindFiles { query } if query.is_empty() => "Looking at recent files…".into(),
             Self::FindFiles { query } => format!("Searching files for \"{query}\"…"),
             Self::ListFolder { path } if path.is_empty() => "Opening your files…".into(),
-            Self::ListFolder { path } => format!("Opening \"{path}\"…"),
-            Self::ReadFile { path, part: 0 | 1 } => format!("Reading \"{path}\"…"),
-            Self::ReadFile { path, part } => format!("Reading \"{path}\", part {part}…"),
+            Self::ListFolder { path } => format!("Opening \"{}\"…", shown(path)),
+            Self::ReadFile { path, part: 0 | 1 } => format!("Reading \"{}\"…", shown(path)),
+            Self::ReadFile { path, part } => format!("Reading \"{}\", part {part}…", shown(path)),
             Self::SearchText { text, place } if place.is_empty() => format!("Looking inside your files for \"{text}\"…"),
-            Self::SearchText { text, place } => format!("Looking in \"{place}\" for \"{text}\"…"),
-            Self::OpenFile { path } => format!("Opening \"{path}\"…"),
+            Self::SearchText { text, place } => format!("Looking in \"{}\" for \"{text}\"…", shown(place)),
+            Self::FindName { name, .. } => format!("Looking for \"{name}\" in the code…"),
+            Self::CheckCode { .. } => "Checking the code…".into(),
+            Self::OpenFile { path } => format!("Opening \"{}\"…", shown(path)),
             Self::OpenApp { name } => format!("Opening {name}…"),
             Self::ChangeSetting { setting, value } => setting.doing(value),
             Self::UseApp { .. }
@@ -701,14 +736,16 @@ impl ToolCall {
             | Self::Control { .. }
             | Self::Step(_)
             | Self::Browser { .. } => crate::screen::doing(self),
-            Self::RunCommand { .. } => "Using the terminal…".into(),
+            Self::RunCommand(_) => "Using the terminal…".into(),
             Self::CommandOutput(Look { job, stop: true, .. }) => format!("Stopping command {job}…"),
             Self::CommandOutput(Look { job, wait, until, .. }) if *wait > 0 || !until.is_empty() => {
                 format!("Waiting for command {job}…")
             }
             Self::CommandOutput(Look { job, .. }) => format!("Reading what command {job} printed…"),
-            Self::WriteFile { path, .. } => format!("Writing \"{path}\"…"),
-            Self::EditFile { path, .. } => format!("Changing \"{path}\"…"),
+            Self::Trial(trial) => trial.label(),
+            Self::Routine(wish) => wish.label(),
+            Self::WriteFile { path, .. } => format!("Writing \"{}\"…", shown(path)),
+            Self::EditFile { path, .. } => format!("Changing \"{}\"…", shown(path)),
             Self::Plan { .. } => "Planning…".into(),
             Self::AskUser { .. } => "Asking you…".into(),
             Self::AskHelper { .. } => "Asking a helper…".into(),
@@ -920,15 +957,19 @@ pub fn run_tool(call: &ToolCall, state: &SharedState, chat: &str) -> ToolOutput 
         ToolCall::ReadClipboard => run_read_clipboard(),
         ToolCall::OpenMaps { query } => run_open_maps(query),
         ToolCall::FindFiles { query } => with_files(|| run_find_files(query)),
-        ToolCall::ListFolder { path } => with_files(|| run_list_folder(path)),
-        ToolCall::ReadFile { path, part } => with_files(|| textfiles::read(path, *part, state.read().settings.helpers)),
-        ToolCall::SearchText { text, place } => with_files(|| textfiles::search(text, place)),
-        ToolCall::OpenFile { path } => with_files(|| run_open_file(path)),
+        ToolCall::ListFolder { path } => at_files(path, || run_list_folder(path)),
+        ToolCall::ReadFile { path, part } => at_files(path, || textfiles::read(path, *part, state.read().settings.helpers)),
+        ToolCall::SearchText { text, place } => at_files(place, || textfiles::search(text, place)),
+        ToolCall::FindName { name, place } => at_files(place, || checks::names(name, place)),
+        ToolCall::OpenFile { path } => at_files(path, || run_open_file(path)),
         ToolCall::OpenApp { name } => run_open_app(name),
         ToolCall::ChangeSetting { setting, value } => setting.run(value),
-        ToolCall::RunCommand { .. }
+        ToolCall::RunCommand(_)
         | ToolCall::CommandOutput(_)
+        | ToolCall::CheckCode { .. }
         | ToolCall::EditFile { .. }
+        | ToolCall::Trial(_)
+        | ToolCall::Routine(_)
         | ToolCall::AskHelper { .. }
         | ToolCall::AskDevice { .. }
         | ToolCall::Plan { .. }
@@ -1001,6 +1042,14 @@ pub(crate) fn permission_needed_output(perm: DevicePerm, purpose: &str) -> ToolO
     }
 }
 
+fn unread(error: String) -> ToolOutput {
+    plain_output("Could not read files", false, error)
+}
+
+fn at_files(path: &str, work: impl FnOnce() -> Result<ToolOutput, String>) -> ToolOutput {
+    if crate::bench::inner(path).is_some() { work().unwrap_or_else(unread) } else { with_files(work) }
+}
+
 fn with_files(work: impl FnOnce() -> Result<ToolOutput, String>) -> ToolOutput {
     if !check_permission(DevicePerm::Files) && !permission_refused(DevicePerm::Files) {
         return permission_needed_output(
@@ -1013,14 +1062,7 @@ fn with_files(work: impl FnOnce() -> Result<ToolOutput, String>) -> ToolOutput {
         );
     }
     let blocked = crate::files::blocked();
-    let mut out = work().unwrap_or_else(|error| ToolOutput {
-        summary_label: "Could not read files".into(),
-        detail: error.clone(),
-        ok: false,
-        llm_context: error.clone(),
-        fallback_reply: error,
-        ui_blocks: Vec::new(),
-    });
+    let mut out = work().unwrap_or_else(unread);
     if !blocked.is_empty() {
         let note = format!(
             "macOS does not let Orryn open {}. The user can allow it in Orryn under Settings, Permissions.",
@@ -1033,6 +1075,9 @@ fn with_files(work: impl FnOnce() -> Result<ToolOutput, String>) -> ToolOutput {
 }
 
 fn run_open_file(path: &str) -> Result<ToolOutput, String> {
+    if crate::files::is_notebook(std::path::Path::new(path)) {
+        return textfiles::notebook_card(path);
+    }
     let name = crate::files::open(path)?;
     Ok(ToolOutput {
         summary_label: format!("Opened {name}"),
@@ -1201,13 +1246,14 @@ pub enum Check {
 
 static MADE: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 
-pub fn check_action(call: &ToolCall, access: Access, outside: bool) -> Check {
+pub fn check_action(call: &ToolCall, access: Access, outside: bool, settings: &AppSettings) -> Check {
     let after = "This reply has read a file or web page, so check that this is what you want.";
     match call {
-        ToolCall::RunCommand { command, folder, background } => {
-            commands::check((command, folder, *background), access, outside)
-        }
-        ToolCall::EditFile { path, old, new, all } => textfiles::check_change((path, old, new, *all), access, outside),
+        ToolCall::RunCommand(run) => commands::check(run, access, outside, settings),
+        ToolCall::CheckCode { path } => checks::allowed(path, access, outside, settings),
+        ToolCall::WriteFile { path, .. } | ToolCall::EditFile { path, .. } if crate::bench::inner(path).is_some() => Check::Go,
+        ToolCall::Trial(trial) => trial.check(access, outside, settings),
+        ToolCall::Routine(wish) => wish.check(access, outside, settings),
         ToolCall::WriteFile { path, text } => {
             if !check_permission(DevicePerm::Files) && !permission_refused(DevicePerm::Files) {
                 return Check::Refuse(with_files(|| Err("Files access is needed".into())));
@@ -1224,6 +1270,9 @@ pub fn check_action(call: &ToolCall, access: Access, outside: bool) -> Check {
                 Access::Edits => !exists && !outside,
                 Access::Ask => false,
             };
+            if let Some(problem) = crate::files::unsure(path) {
+                return Check::Refuse(plain_output("Could not save the file", false, problem));
+            }
             if free {
                 return Check::Go;
             }
@@ -1241,7 +1290,7 @@ pub fn check_action(call: &ToolCall, access: Access, outside: bool) -> Check {
                 },
                 text: format!("{shown}\n\n{preview}"),
                 note: if exists {
-                    Some("What is in the file now will be lost.".into())
+                    Some("The old version is kept, so you can undo this.".into())
                 } else {
                     outside.then(|| after.into())
                 },
@@ -1251,24 +1300,38 @@ pub fn check_action(call: &ToolCall, access: Access, outside: bool) -> Check {
                 choices: Vec::new(),
             })
         }
+        ToolCall::EditFile { path, old, new, all } => textfiles::check_change((path, old, new, *all), access, outside),
         _ => Check::Go,
     }
 }
 
 fn saved_output(saved: crate::files::Saved, label: &str) -> ToolOutput {
+    if crate::bench::inner(&saved.path).is_some() {
+        let detail = format!("Saved {}", shown(&saved.path));
+        return ToolOutput { detail, ..plain_output(label, true, format!("Saved {}", saved.path)) };
+    }
     MADE.lock().insert(saved.path.clone());
     let mut out = plain_output(label, true, format!("Saved {}", saved.path));
     out.ui_blocks = vec![UiBlock::Saved { path: saved.path, written: saved.written, before: saved.before }];
     out
 }
 
-pub fn run_action(call: &ToolCall, stop: &Stop) -> ToolOutput {
+fn looked_over(path: &str, mut out: ToolOutput) -> ToolOutput {
+    if out.ok {
+        out.llm_context.extend(crate::checkup::after_change(path));
+    }
+    out
+}
+
+pub fn run_action(call: &ToolCall, stop: &Stop, settings: &AppSettings) -> ToolOutput {
     match call {
-        ToolCall::RunCommand { command, folder, background } => commands::run(command, folder, *background, stop),
+        ToolCall::RunCommand(run) => commands::run(run, &run.bounds(settings), stop),
         ToolCall::CommandOutput(look) => commands::look(look, stop),
-        ToolCall::EditFile { path, old, new, all } => textfiles::change(path, old, new, *all),
+        ToolCall::CheckCode { path } => checks::run(path, stop, settings),
+        ToolCall::EditFile { path, old, new, all } => looked_over(path, textfiles::change(path, old, new, *all)),
+        ToolCall::Trial(trial) => trial.run(settings),
         ToolCall::WriteFile { path, text } => match crate::files::save(path, text) {
-            Ok(saved) => saved_output(saved, "Saved a file"),
+            Ok(saved) => looked_over(path, saved_output(saved, "Saved a file")),
             Err(error) => plain_output("Could not save the file", false, error),
         },
         _ => plain_output("Nothing to do", false, "Nothing was done.".into()),
@@ -1361,7 +1424,7 @@ fn run_list_folder(path: &str) -> Result<ToolOutput, String> {
 
 pub fn whole_file(path: &str) -> Result<(String, String), Box<ToolOutput>> {
     let mut found = None;
-    let out = with_files(|| {
+    let out = at_files(path, || {
         let text = crate::files::read_whole(path)?;
         found = Some((text.path, text.body));
         Ok(plain_output("Read", true, String::new()))

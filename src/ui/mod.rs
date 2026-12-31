@@ -1,4 +1,6 @@
 mod apps;
+mod bench;
+mod book;
 mod browse;
 mod cards;
 mod chat;
@@ -30,6 +32,7 @@ mod float;
 pub mod panel;
 mod scenes;
 mod settings;
+mod shares;
 mod surface;
 mod theme;
 mod viewer;
@@ -153,6 +156,10 @@ pub enum Sheet {
     DeleteModel(Box<ModelInfo>),
     Rival(usize),
     Nudge(crate::nudges::Nudge),
+    Bench,
+    Book,
+    Shares,
+    Share,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -258,6 +265,9 @@ pub struct App {
     placed: Option<(desktop::Frame, Instant)>,
     picked: Arc<Mutex<Vec<Picked>>>,
     ran: Ran,
+    pub bench: bench::Bench,
+    pub book: book::Book,
+    pub shares: shares::Shares,
     running: Arc<AtomicBool>,
 }
 
@@ -356,6 +366,9 @@ impl App {
             placed: None,
             picked: Arc::default(),
             ran: Ran::default(),
+            bench: bench::Bench::default(),
+            book: book::Book::default(),
+            shares: shares::Shares::default(),
             running: Arc::default(),
         };
         if !frozen {
@@ -370,6 +383,10 @@ impl App {
             let _ = crate::link::sync(&app.state);
         }
         app
+    }
+
+    pub fn keep_routines(&self) {
+        crate::routines::keep::begin(&self.state, self.wake());
     }
 
     pub fn wake(&self) -> Wake {
@@ -469,6 +486,7 @@ impl App {
     pub fn refresh_disk(&mut self) {
         let (models, partial) = crate::models::models_disk_usage();
         self.disk = Disk { models, partial, update: crate::update::kept() };
+        self.measure_benches();
     }
 
     pub fn go(&mut self, tab: Tab, tx: &mut Tx) {
@@ -756,30 +774,46 @@ impl App {
         }
     }
 
-    pub fn new_chat(&mut self, tx: &mut Tx) {
+    fn leave_chat(&mut self) {
         browse::close();
         self.editing = None;
         self.follow.stop();
-        self.voice.reply = None;
-        self.chat.new_session(&self.state);
         self.checked.clear();
         self.picks.clear();
         self.values.clear();
         self.fields.clear();
+    }
+
+    pub fn new_chat(&mut self, tx: &mut Tx) {
+        self.leave_chat();
+        self.voice.reply = None;
+        self.chat.new_session(&self.state);
         self.go(Tab::Chat, tx);
         tx.request_poll();
     }
 
     pub fn open_session(&mut self, id: &str, tx: &mut Tx) {
-        browse::close();
-        self.editing = None;
-        self.follow.stop();
+        self.leave_chat();
         self.chat.open_session(id, &self.state);
-        self.checked.clear();
-        self.picks.clear();
-        self.values.clear();
-        self.fields.clear();
         self.go(Tab::Chat, tx);
+        tx.scroll_to_bottom("transcript");
+    }
+
+    pub fn branch_chat(&mut self, id: u64, tx: &mut Tx) {
+        if self.chat.pending() {
+            return;
+        }
+        self.leave_chat();
+        let words = self.chat.branch(id, &self.state);
+        self.go(Tab::Chat, tx);
+        self.tap(tx);
+        if words.is_some() || !MOBILE {
+            tx.focus("composer", false);
+        }
+        if let Some(words) = words {
+            self.composer = rune::TextEdit::new(words);
+            self.composer.set_caret(self.composer.text.len());
+        }
         tx.scroll_to_bottom("transcript");
     }
 
@@ -861,8 +895,9 @@ impl App {
         self.say("Running the command…", tx);
         let (ran, running, wake) = (self.ran.clone(), self.running.clone(), self.wake());
         let session = self.chat.session_id.clone();
+        let settings = self.state.read().settings.clone();
         std::thread::spawn(move || {
-            let (message, changed) = tools::run_command(&command);
+            let (message, changed) = tools::run_command(&command, &settings);
             *ran.lock() = Some((session, message, changed));
             running.store(false, Ordering::Release);
             wake();
@@ -930,8 +965,12 @@ impl App {
                 if crate::place::elsewhere(&path) || !near {
                     let on = if on.is_empty() { "the device it is on".into() } else { on };
                     self.send(format!("Open this file on {on}: {path}"), tx);
+                } else if crate::files::is_notebook(std::path::Path::new(&path)) {
+                    self.open_book(path, tx);
                 } else {
+                    let chat = self.chat.session_id.clone();
                     self.background(move || {
+                        let _bench = crate::bench::of(Some(&chat), false);
                         let (Ok(message) | Err(message)) =
                             crate::files::open(&path).map(|name| format!("Opened {name}"));
                         (message, None)
@@ -960,6 +999,8 @@ impl App {
                 let (title, sub) = crate::files::told(&crate::files::undo(&saved));
                 self.say(if sub.is_empty() { title } else { format!("{title}. {sub}") }, tx);
             }
+            GenUiAction::KeepTrial { name, picked } => self.keep_trial(name, picked, tx),
+            GenUiAction::ClearTrial { name, from } => self.clear_trial(name, from, tx),
             GenUiAction::StopCommand(key) => {
                 tools::stop_command(&key);
                 self.say("Stopping the command…", tx);
@@ -1045,8 +1086,10 @@ impl App {
     }
 
     fn poll(&mut self, tx: &mut Tx) -> bool {
-        if !self.settled && !self.frozen {
+        if !self.settled && !self.frozen && !crate::routines::wake::quiet() {
             self.settled = true;
+            #[cfg(target_os = "android")]
+            self.keep_routines();
             tx.set_color_scheme(self.scheme());
             tx.scroll_to_bottom("transcript");
             if self.chat.resumable() {
@@ -1071,6 +1114,7 @@ impl App {
             crate::update::ready(self.wake());
             self.learn_chats();
             self.recover_notes(tx);
+            self.tidy_benches();
             self.graphics_gave_up(tx);
         }
         if !self.frozen && crate::update::wanted() {
@@ -1169,6 +1213,9 @@ impl App {
         changed |= self.watch_clouds(tx);
         changed |= self.watch_devices(tx);
         changed |= self.watch_personal(tx) | self.watch_desk(tx);
+        changed |= !self.frozen && self.watch_bench(tx);
+        changed |= self.book_arrived();
+        changed |= self.share_arrived(tx);
         changed |= self.watch_nudges(tx);
         if !self.frozen
             && let Some(left) = crate::link::share::tend(&self.state)
@@ -2051,7 +2098,8 @@ fn sheets(
     let Some(sheet) = &app.sheet else {
         return;
     };
-    let width = (layout.width - 24.0).min(460.0);
+    let widest = if matches!(sheet, Sheet::Book) { book::WIDTH } else { 460.0 };
+    let width = (layout.width - 24.0).min(widest);
 
     let (key, title, body) = match sheet {
         Sheet::Palette => (
@@ -2067,6 +2115,10 @@ fn sheets(
         }
         Sheet::Pages => ("pages", "Saved pages".into(), pages::library(app, pal)),
         Sheet::Translate => ("translate", "Live translation".into(), home::translate(app, pal)),
+        Sheet::Bench => ("bench", "Workbench".into(), bench::view(app, pal)),
+        Sheet::Book => ("book", app.book.name.clone(), book::view(app, pal, kit, width - 32.0)),
+        Sheet::Shares => ("shares", "From your services".into(), shares::view(app, pal, kit)),
+        Sheet::Share => ("share", shares::title(app), shares::fields(app, pal, kit)),
         Sheet::Notes => ("notes", notes::title(app), notes::view(app, pal, width - 32.0)),
         Sheet::Switcher => (
             "switcher",

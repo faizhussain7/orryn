@@ -4,11 +4,15 @@ pub mod ahead;
 pub mod assistant;
 pub mod background;
 pub mod backup;
+pub mod bench;
+pub mod bounds;
 mod browse;
+pub mod bundle;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod browser;
 pub mod care;
 pub mod chat;
+pub mod checkup;
 pub mod cloud;
 pub mod compare;
 pub mod controls;

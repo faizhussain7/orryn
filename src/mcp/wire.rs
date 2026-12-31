@@ -12,7 +12,7 @@ pub const MODERN: &str = "2026-07-28";
 pub const OLDER: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 pub const UNSUPPORTED: i64 = -32022;
 
-const NO_METHOD: i64 = -32601;
+pub const NO_METHOD: i64 = -32601;
 const MODERN_FAULTS: [i64; 3] = [-32020, -32021, UNSUPPORTED];
 const LONGEST_NAME: usize = 128;
 const LONGEST_ABOUT: usize = 1_200;
@@ -70,9 +70,23 @@ pub fn answers(message: &Value, id: u64) -> bool {
     message.get("method").is_none() && (message["id"] == id || message["id"].as_str().is_some_and(|given| given.parse() == Ok(id)))
 }
 
-pub fn has_skills(discovered: &Value) -> bool {
-    let can = &discovered["capabilities"];
-    can["resources"].is_object() && can["extensions"][served::EXTENSION].is_object()
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Can {
+    pub skills: bool,
+    pub prompts: bool,
+    pub files: bool,
+}
+
+impl Can {
+    pub fn new(told: &Value) -> Self {
+        let can = &told["capabilities"];
+        let files = can["resources"].is_object();
+        Self { skills: files && can["extensions"][served::EXTENSION].is_object(), prompts: can["prompts"].is_object(), files }
+    }
+
+    pub fn older(welcome: &Value) -> Self {
+        Self { skills: false, ..Self::new(welcome) }
+    }
 }
 
 pub enum Era {
@@ -247,10 +261,15 @@ pub fn tools(result: &Value, mirrors_headers: bool) -> Vec<Tool> {
         .collect()
 }
 
-pub fn answer(result: &Value) -> Result<Answer, Fault> {
+pub fn whole(result: &Value) -> Result<(), String> {
     if result["resultType"] == "input_required" {
-        return Err(Fault::Said("The service asked for more details in a way Orryn cannot answer yet".into()));
+        return Err("The service asked for more details in a way Orryn cannot answer yet".into());
     }
+    Ok(())
+}
+
+pub fn answer(result: &Value) -> Result<Answer, Fault> {
+    whole(result).map_err(Fault::Said)?;
     let mut parts = Vec::new();
     let mut pictures = Vec::new();
     for part in result["content"].as_array().into_iter().flatten() {

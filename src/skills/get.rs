@@ -4,6 +4,7 @@ use std::path::Path;
 use url::Url;
 
 use super::{DEPTH, Draft, FILES, LARGEST_PAGE, PAGE, gather, inside, name_of, read, skipped};
+use crate::bundle::{self, Bundle, Reader};
 use crate::reader::is_public;
 
 const LARGEST_DOWNLOAD: u64 = 60 * 1024 * 1024;
@@ -88,7 +89,7 @@ fn from_url(link: &str, skill: Option<String>) -> Option<Place> {
     }
 }
 
-pub fn from_text(text: &str) -> Result<Vec<Draft>, String> {
+pub fn from_text(text: &str) -> Result<Bundle, String> {
     let place = place(text).ok_or("Use a link to a skill, or a GitHub name like owner/project")?;
     match place {
         Place::File(url) => {
@@ -111,8 +112,9 @@ pub fn from_text(text: &str) -> Result<Vec<Draft>, String> {
             })?;
             match skill {
                 Some(skill) => {
-                    let one = found.into_iter().find(|draft| draft.name == skill);
-                    one.map(|one| vec![one]).ok_or_else(|| format!("{owner}/{name} has no skill called {skill}"))
+                    let one = found.skills.into_iter().find(|draft| draft.name == skill);
+                    let one = one.ok_or_else(|| format!("{owner}/{name} has no skill called {skill}"))?;
+                    Ok(Bundle { skills: vec![one], source, ..Bundle::default() })
                 }
                 None => Ok(found),
             }
@@ -138,19 +140,25 @@ fn download(url: &str) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
-pub fn from_bytes(bytes: Vec<u8>, source: &str) -> Result<Vec<Draft>, String> {
+pub fn from_bytes(bytes: Vec<u8>, source: &str) -> Result<Bundle, String> {
     if bytes.starts_with(b"PK") {
         return archive(Cursor::new(bytes), source, &|_| true);
     }
     let text = String::from_utf8(bytes).map_err(|_| "This file is not a skill. Use a .zip, a .skill or a SKILL.md file")?;
-    draft("", vec![(PAGE.into(), text.into_bytes())], source).map(|one| vec![one])
+    if text.trim_start().starts_with('{') {
+        let names = [bundle::SERVICES.to_string()];
+        return bundle::read(&names, "", source, &|_| true, &mut |_, _| Ok(Some(text.clone().into_bytes())));
+    }
+    let one = draft("", vec![(PAGE.into(), text.into_bytes())], source)?;
+    Ok(Bundle { skills: vec![one], source: source.into(), ..Bundle::default() })
 }
 
-pub fn from_folder(folder: &Path) -> Result<Vec<Draft>, String> {
+pub fn from_folder(folder: &Path) -> Result<Bundle, String> {
     let named = folder.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
     let mut names = Vec::new();
     gather(folder, folder, FILES * MOST, &mut names);
-    drafts(&names, &named, "This computer", &|_| true, &mut |name, most| {
+    names.extend(bundle::TOP.into_iter().filter(|name| name.starts_with('.') && folder.join(name).is_file()).map(str::to_string));
+    bundle::read(&names, &named, "This computer", &|_| true, &mut |name, most| {
         let file = std::fs::File::open(folder.join(name)).map_err(|error| format!("{name} could not be read: {error}"))?;
         let mut bytes = Vec::new();
         file.take(most + 1).read_to_end(&mut bytes).map_err(|error| error.to_string())?;
@@ -158,7 +166,7 @@ pub fn from_folder(folder: &Path) -> Result<Vec<Draft>, String> {
     })
 }
 
-fn archive(from: impl Read + Seek, source: &str, wanted: &dyn Fn(&str) -> bool) -> Result<Vec<Draft>, String> {
+fn archive(from: impl Read + Seek, source: &str, wanted: &dyn Fn(&str) -> bool) -> Result<Bundle, String> {
     const DAMAGED: &str = "This archive is damaged";
     let mut zip = zip::ZipArchive::new(from).map_err(|_| DAMAGED)?;
     let names: Vec<String> = zip
@@ -166,7 +174,7 @@ fn archive(from: impl Read + Seek, source: &str, wanted: &dyn Fn(&str) -> bool) 
         .filter_map(|name| name.ok().map(std::borrow::Cow::into_owned))
         .filter(|name| !name.ends_with('/'))
         .collect();
-    drafts(&names, "", source, wanted, &mut |name, most| {
+    bundle::read(&names, "", source, wanted, &mut |name, most| {
         let file = zip.by_name(name).map_err(|_| DAMAGED)?;
         if file.is_symlink() {
             return Ok(None);
@@ -177,9 +185,7 @@ fn archive(from: impl Read + Seek, source: &str, wanted: &dyn Fn(&str) -> bool) 
     })
 }
 
-type Reader<'a> = dyn FnMut(&str, u64) -> Result<Option<Vec<u8>>, String> + 'a;
-
-fn drafts(
+pub fn drafts(
     names: &[String],
     top: &str,
     source: &str,
@@ -196,9 +202,6 @@ fn drafts(
     };
     let mut chosen: Vec<&String> = roots.iter().filter(|root| wanted(root)).collect();
     chosen.sort();
-    if chosen.is_empty() {
-        return Err("There is no SKILL.md in it".into());
-    }
     let mut total = 0;
     let mut found = Vec::new();
     for root in chosen.iter().take(MOST) {
@@ -226,13 +229,9 @@ fn drafts(
             Err(_) => {}
         }
     }
-    named_once(found)
-}
-
-fn named_once(mut drafts: Vec<Draft>) -> Result<Vec<Draft>, String> {
     let mut known = std::collections::HashSet::new();
-    drafts.retain(|draft| known.insert(draft.name.clone()));
-    if drafts.is_empty() { Err("No skill in it could be read".into()) } else { Ok(drafts) }
+    found.retain(|draft| known.insert(draft.name.clone()));
+    Ok(found)
 }
 
 pub fn draft(folder: &str, mut files: Vec<(String, Vec<u8>)>, source: &str) -> Result<Draft, String> {

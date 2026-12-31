@@ -1,6 +1,6 @@
 use std::io::Read;
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
+use std::process::ExitStatus;
 use std::sync::Arc;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -8,13 +8,16 @@ use std::time::{Duration, Instant};
 
 use parking_lot::{Condvar, Mutex};
 
-use super::shell;
+use super::lock::{self, Begun, Hold};
+use crate::bounds::Bounds;
+use crate::device::human_bytes;
 
 const RUNNING: usize = if cfg!(target_os = "android") { 3 } else { 6 };
 const KEPT_JOBS: usize = 24;
 const KEPT_BYTES: usize = if cfg!(target_os = "android") { 1 << 20 } else { 4 << 20 };
 const PIPES: Duration = Duration::from_secs(2);
 const LAST_CALL: Duration = Duration::from_secs(2);
+const WEIGHED: Duration = Duration::from_millis(500);
 const GLANCE: Duration = Duration::from_millis(100);
 const REDRAW: Duration = Duration::from_secs(1);
 const NOTED: usize = 160;
@@ -66,7 +69,9 @@ pub struct Job {
     pub id: u64,
     pub key: String,
     pub command: String,
-    process: u32,
+    hold: Hold,
+    memory: AtomicU64,
+    most: Option<u64>,
     output: Mutex<Output>,
     state: Mutex<State>,
     changed: Condvar,
@@ -74,6 +79,7 @@ pub struct Job {
     told: AtomicUsize,
     stopping: AtomicBool,
     aside: AtomicBool,
+    heavy: AtomicBool,
 }
 
 static JOBS: Mutex<Vec<Arc<Job>>> = Mutex::new(Vec::new());
@@ -88,29 +94,6 @@ fn wake() {
     if let Some(wake) = WAKE.get() {
         wake();
     }
-}
-
-#[cfg(unix)]
-fn alone(command: &mut Command) {
-    use std::os::unix::process::CommandExt;
-    command.process_group(0);
-}
-
-#[cfg(not(unix))]
-fn alone(_: &mut Command) {}
-
-#[cfg(unix)]
-fn end_group(process: u32, now: bool) {
-    let signal = if now { libc::SIGKILL } else { libc::SIGTERM };
-    unsafe {
-        libc::kill(-(process as i32), signal);
-    }
-}
-
-#[cfg(windows)]
-fn end_group(process: u32, _: bool) {
-    let mut end = Command::new("taskkill");
-    let _ = super::without_console(&mut end).args(["/T", "/F", "/PID", &process.to_string()]).output();
 }
 
 fn follow(job: &Arc<Job>, stream: Option<impl Read + Send + 'static>) {
@@ -135,9 +118,9 @@ fn follow(job: &Arc<Job>, stream: Option<impl Read + Send + 'static>) {
     });
 }
 
-fn see_out(job: Arc<Job>, mut child: Child) {
+fn see_out(job: Arc<Job>, end: Box<dyn FnOnce() -> std::io::Result<ExitStatus> + Send>) {
     std::thread::spawn(move || {
-        let end = child.wait();
+        let end = end();
         let ended = Instant::now();
         while job.open.load(Ordering::SeqCst) > 0 && ended.elapsed() < PIPES {
             std::thread::sleep(Duration::from_millis(20));
@@ -145,6 +128,7 @@ fn see_out(job: Arc<Job>, mut child: Child) {
         let state = match end {
             _ if job.stopping.load(Ordering::SeqCst) => State::Stopped,
             Ok(status) if status.success() => State::Finished,
+            _ if job.over() => State::Failed(job.too_heavy()),
             Ok(status) => State::Failed(status.to_string()),
             Err(problem) => State::Failed(problem.to_string()),
         };
@@ -154,7 +138,24 @@ fn see_out(job: Arc<Job>, mut child: Child) {
     });
 }
 
-pub fn start(command: &str, folder: Option<&Path>) -> Result<Arc<Job>, String> {
+fn weigh(job: Arc<Job>, most: u64) {
+    std::thread::spawn(move || {
+        while job.state() == State::Running {
+            job.memory.store(job.hold.memory(), Ordering::Relaxed);
+            let others = running();
+            let all: u64 = others.iter().map(|job| job.memory.load(Ordering::Relaxed)).sum();
+            let own = job.memory.load(Ordering::Relaxed);
+            if all > most && others.iter().all(|job| job.memory.load(Ordering::Relaxed) <= own) {
+                job.heavy.store(true, Ordering::SeqCst);
+                job.hold.end(true);
+                return;
+            }
+            std::thread::sleep(WEIGHED);
+        }
+    });
+}
+
+pub fn start(command: &str, folder: Option<&Path>, bounds: &Bounds) -> Result<Arc<Job>, String> {
     let busy = running();
     if busy.len() >= RUNNING {
         let names: Vec<String> = busy.iter().map(|job| format!("{} ({})", job.id, job.short())).collect();
@@ -163,22 +164,14 @@ pub fn start(command: &str, folder: Option<&Path>) -> Result<Arc<Job>, String> {
             names.join(", ")
         ));
     }
-    let mut process = shell::shell(command);
-    if let Some(folder) = folder {
-        process.current_dir(folder);
-    }
-    alone(&mut process);
-    let mut child = process
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("The command could not start: {e}"))?;
+    let Begun { streams: [out, err], hold, end } = lock::begin(command, folder, bounds)?;
     let job = Arc::new(Job {
         id: NEXT.fetch_add(1, Ordering::SeqCst),
         key: uuid::Uuid::new_v4().to_string(),
         command: command.to_string(),
-        process: child.id(),
+        hold,
+        memory: AtomicU64::new(0),
+        most: bounds.memory,
         output: Mutex::default(),
         state: Mutex::new(State::Running),
         changed: Condvar::new(),
@@ -186,10 +179,11 @@ pub fn start(command: &str, folder: Option<&Path>) -> Result<Arc<Job>, String> {
         told: AtomicUsize::new(0),
         stopping: AtomicBool::new(false),
         aside: AtomicBool::new(false),
+        heavy: AtomicBool::new(false),
     });
-    follow(&job, child.stdout.take());
-    follow(&job, child.stderr.take());
-    see_out(job.clone(), child);
+    follow(&job, out);
+    follow(&job, err);
+    see_out(job.clone(), end);
     let mut jobs = JOBS.lock();
     if jobs.len() >= KEPT_JOBS
         && let Some(oldest) = jobs.iter().position(|job| job.state() != State::Running)
@@ -197,6 +191,10 @@ pub fn start(command: &str, folder: Option<&Path>) -> Result<Arc<Job>, String> {
         jobs.remove(oldest);
     }
     jobs.push(job.clone());
+    std::mem::drop(jobs);
+    if let Some(most) = bounds.memory {
+        weigh(job.clone(), most);
+    }
     Ok(job)
 }
 
@@ -216,14 +214,28 @@ pub fn keyed(key: &str) -> Option<Arc<Job>> {
     JOBS.lock().iter().find(|job| job.key == key).cloned()
 }
 
+pub fn drop(job: &Arc<Job>) {
+    JOBS.lock().retain(|one| one.id != job.id);
+}
+
 pub fn stop_all() {
     for job in running() {
         job.stopping.store(true, Ordering::SeqCst);
-        end_group(job.process, true);
+        job.hold.end(true);
     }
 }
 
 impl Job {
+    fn over(&self) -> bool {
+        let full = cfg!(windows) && self.most.is_some_and(|most| self.hold.memory() > most / 10 * 9);
+        self.heavy.load(Ordering::SeqCst) || full
+    }
+
+    fn too_heavy(&self) -> String {
+        let most = human_bytes(self.most.unwrap_or_default());
+        format!("Orryn stopped it, because commands may use {most} of memory together. The user can change that in Settings")
+    }
+
     pub fn state(&self) -> State {
         self.state.lock().clone()
     }
@@ -278,12 +290,12 @@ impl Job {
         if self.state() != State::Running || self.stopping.swap(true, Ordering::SeqCst) {
             return;
         }
-        end_group(self.process, false);
+        self.hold.end(false);
         let job = self.clone();
         std::thread::spawn(move || {
             job.wait(LAST_CALL, "", || false);
             if job.state() == State::Running {
-                end_group(job.process, true);
+                job.hold.end(true);
             }
         });
     }
@@ -300,7 +312,7 @@ impl Job {
             if stop.load(Ordering::Relaxed) {
                 job.end();
             }
-            drop(stay);
+            std::mem::drop(stay);
             let title = match job.state() {
                 State::Finished => "A command finished",
                 State::Failed(_) => "A command failed",
@@ -321,7 +333,7 @@ mod tests {
     #[test]
     fn a_command_goes_on_in_the_background_until_it_is_stopped() {
         let folder = crate::testutil::TempDir::new();
-        let job = start("pwd; echo ready; sleep 60; echo never", Some(folder.path())).unwrap();
+        let job = start("pwd; echo ready; sleep 60; echo never", Some(folder.path()), &Bounds::default()).unwrap();
         job.wait(LONG, "READY", || false);
         assert_eq!(job.state(), State::Running);
         let place = folder.path().file_name().unwrap().to_string_lossy().into_owned();
@@ -337,12 +349,12 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn what_a_command_prints_and_how_it_ends_is_kept_in_order() {
-        let job = start("echo one; echo two >&2; exit 3", None).unwrap();
+        let job = start("echo one; echo two >&2; exit 3", None, &Bounds::default()).unwrap();
         job.wait(LONG, "", || false);
         assert!(matches!(job.state(), State::Failed(_)));
         let text = job.text();
         assert!(text.contains("one") && text.contains("two"), "{text}");
-        let stopped = start("sleep 30", None).unwrap();
+        let stopped = start("sleep 30", None, &Bounds::default()).unwrap();
         stopped.wait(LONG, "", || true);
         assert_eq!(stopped.state(), State::Running);
         stopped.end();

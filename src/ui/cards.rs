@@ -8,6 +8,7 @@ use crate::genui::{GenUiAction, MetricItem, NativeAction, Picture, SourceItem, U
 use crate::surface::number;
 
 pub mod changed;
+pub mod trial;
 
 fn act(element: El, action: GenUiAction) -> El {
     element.on_press(move |app: &mut App, tx: &mut Tx| app.card_action(action.clone(), tx))
@@ -447,6 +448,7 @@ pub fn block(app: &App, pal: &Pal, kit: &Kit, block: &UiBlock, key: &str, width:
             }
             card.child(line)
         }
+        UiBlock::Trial { name, from, files, over } => card.child(trial::view(app, pal, (name, from, files, *over), key)),
         UiBlock::Job { key: job, command } => card.child(running(pal, job, command, key)),
         UiBlock::Table {
             title,

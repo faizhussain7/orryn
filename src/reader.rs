@@ -218,6 +218,10 @@ pub fn plain(html: &str) -> String {
     blocks(html).join("\n")
 }
 
+pub fn lines(url: &str) -> Option<Vec<String>> {
+    fetch(url).map(|html| blocks(&html))
+}
+
 fn blocks(html: &str) -> Vec<String> {
     let lower = html.to_ascii_lowercase();
     let mut out = String::with_capacity(html.len() / 4);

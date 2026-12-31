@@ -77,7 +77,30 @@ fn meant(root: &Path, base: &Path, piece: &str) -> PathBuf {
     inner.map_or_else(|| base.join(piece), |rest| root.join(rest))
 }
 
-fn built(folder: &Path) -> bool {
+fn plainly(path: &Path) -> PathBuf {
+    let mut plain = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::ParentDir => {
+                plain.pop();
+            }
+            Component::CurDir => {}
+            part => plain.push(part),
+        }
+    }
+    plain
+}
+
+pub fn reaches_beyond(command: &str, folder: Option<PathBuf>) -> bool {
+    let Ok(root) = root() else {
+        return false;
+    };
+    let folder = folder.map_or_else(|| root.clone(), |folder| folder.canonicalize().unwrap_or(folder));
+    let paths = pieces(command).into_iter().map(|piece| plainly(&meant(&root, &folder, &piece)));
+    paths.into_iter().any(|path| path.starts_with(&root) && !path.starts_with(&folder))
+}
+
+pub(super) fn built(folder: &Path) -> bool {
     folder.file_name().is_some_and(|name| name == "__pycache__")
         || ["CACHEDIR.TAG", "pyvenv.cfg"].iter().any(|sign| folder.join(sign).is_file())
 }

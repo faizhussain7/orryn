@@ -7,7 +7,9 @@ use crate::screen::steps;
 use crate::web::{Search, Since};
 
 use super::registry::{COMPUTER_FACTS, FACTS, PHONE_FACTS, TOOLS, fact, tool_parameters_schema};
-use super::{DevicePerm, LONGEST_WAIT, Look, ToolCall, added, parse_event_draft};
+use super::routines::Wish;
+use super::trial::{Act, Trial};
+use super::{DevicePerm, LONGEST_WAIT, Look, Run, ToolCall, added, parse_event_draft};
 
 pub type Read = (crate::llm::ToolCallRecord, Result<ToolCall, String>);
 
@@ -801,6 +803,21 @@ fn parse_tool_value(val: &Value, seq: usize) -> Option<Read> {
                 text: text.to_string(),
             })
         }
+        "check_code" | "find_errors" | "diagnostics" | "lsp" => {
+            let path = [arg_str("path"), arg_str("folder")].concat();
+            let name = [arg_str("name"), arg_str("symbol")].concat();
+            (!path.is_empty()).then(|| if name.is_empty() { ToolCall::CheckCode { path } } else { ToolCall::FindName { name, place: path } })
+        }
+        "routine" | "set_routine" | "schedule" => Some(ToolCall::Routine(Wish {
+            name: arg_str("name"),
+            task: arg_str("task"),
+            when: arg_str("when"),
+        })),
+        "workbench" | "try_in_copy" => {
+            let folder = ["folder", "path", "name", "copy"].iter().map(|key| arg_str(key)).find(|given| !given.is_empty());
+            let act = Act::named(&[arg_str("do"), arg_str("action")].concat())?;
+            Some(ToolCall::Trial(Trial { act, folder: folder.unwrap_or_default() }))
+        }
         "edit_file" | "replace_in_file" | "str_replace" => {
             let path = arg_str("path");
             let whole = |keys: &[&str]| keys.iter().find_map(|key| args.get(*key)?.as_str()).map(str::to_string);
@@ -844,7 +861,7 @@ fn parse_tool_value(val: &Value, seq: usize) -> Option<Read> {
         "run_command" => {
             let command = arg_str("command");
             let folder = [arg_str("folder"), arg_str("cwd")].concat();
-            (!command.is_empty()).then(|| ToolCall::RunCommand { command, folder, background: arg_yes("background") })
+            (!command.is_empty()).then(|| ToolCall::RunCommand(Run { command, folder, background: arg_yes("background"), unlocked: arg_yes("unlocked") }))
         }
         "command_output" | "stop_command" => {
             let job = arg_i64("command", arg_i64("id", 0)).max(0) as u64;

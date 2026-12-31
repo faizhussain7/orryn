@@ -74,6 +74,8 @@ impl Pretend {
             "run_command" if has(&["du "]) => "It finished with code 0.\n218M Downloads".into(),
             "run_command" => "It finished with code 0 and printed nothing.".into(),
             "save_memory" => "Saved to memory.".into(),
+            "routine" if has(&["list"]) => "There are no routines yet.".into(),
+            "routine" => "The routine is set. It can be changed in Settings, Routines.".into(),
             "search_chats" if !has(&["rome", "trip", "hotel"]) => "No chats were found.".into(),
             "search_chats" => "1 chat found, 12 December: the user chose a hotel near Termini in Rome, 3 nights from 14 May.".into(),
             "browse" if has(&["madrid"]) => "Page: Real Madrid results\nReal Madrid 3 - 1 Sevilla, 20 December 2026\n1 link Match report".into(),

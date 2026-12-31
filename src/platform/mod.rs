@@ -16,6 +16,8 @@ pub mod vault;
 #[cfg(any(target_os = "android", target_os = "macos", target_os = "windows"))]
 pub mod jobs;
 #[cfg(any(target_os = "android", target_os = "macos", target_os = "windows"))]
+pub mod lock;
+#[cfg(any(target_os = "android", target_os = "macos", target_os = "windows"))]
 pub mod shell;
 pub mod scans;
 pub mod voice;
@@ -27,6 +29,8 @@ mod windows_controls;
 mod windows_scans;
 #[cfg(target_os = "windows")]
 mod windows_screen;
+#[cfg(unix)]
+mod weight;
 
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -734,6 +738,11 @@ pub mod dates {
     pub fn watch(on: bool) {
         let _ = call::<bool>("datesWatch", json!({ "on": on }));
     }
+}
+
+#[cfg(target_os = "android")]
+pub fn wake_for_routines(at: i64) -> Result<(), String> {
+    call::<bool>("routinesWake", json!({ "at": at })).map(drop)
 }
 
 #[cfg(not(target_os = "android"))]

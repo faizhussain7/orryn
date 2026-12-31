@@ -307,6 +307,7 @@ pub fn text(path: &Path, limit: usize) -> Option<Result<(String, bool), String>>
         "rtf" => legacy::rich,
         "epub" => book,
         "html" | "htm" | "xhtml" => page,
+        "ipynb" => crate::files::notebook,
         "zip" => bundle,
         _ => return None,
     };

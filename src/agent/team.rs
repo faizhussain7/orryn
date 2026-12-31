@@ -1,5 +1,3 @@
-use std::collections::BTreeSet;
-
 use super::errand::{Desk, Errand};
 use super::*;
 
@@ -86,6 +84,7 @@ impl Worker {
             }),
             session: self.session.clone(),
             reply: self.reply,
+            following: self.following.clone(),
         }
     }
 
@@ -93,6 +92,7 @@ impl Worker {
         let took = Instant::now();
         let mut asked = ASKS + nth as u64 * EACH;
         let mut desk = Desk { errand, model: self.other_model(), seen: HashSet::new(), held: BTreeSet::new(), changed: false };
+        let _bench = crate::bench::of(Some(&self.session), self.gate.outside() && desk.model.is_none());
         let mut found = self.work_on(&mut desk, &mut read, &mut cited, &mut asked);
         if found.is_ok() && !self.may_send_all(&desk.held, "What the helper found on this device") {
             found = Err("The user did not allow what it found to be sent to you".into());

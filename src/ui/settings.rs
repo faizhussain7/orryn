@@ -1,10 +1,11 @@
 mod about;
 mod activity;
 mod backup;
+mod bundles;
 mod cloud;
 mod devices;
 mod faces;
-mod fetch;
+pub(super) mod fetch;
 mod links;
 mod mcp;
 mod own;
@@ -29,6 +30,7 @@ use crate::state::OrrynState;
 use crate::update::supported;
 use crate::voice::Setup;
 pub use backup::Safe;
+pub use bundles::Making;
 pub use cloud::{Clouds, traits};
 pub use devices::Devices;
 pub use faces::Face;
@@ -210,6 +212,7 @@ const FIND: &[(&str, Page, &str)] = &[
     ("Device tools", Page::Assistant, "apps files phone computer"),
     ("When Orryn acts", Page::Assistant, "ask first auto run edits full approve"),
     ("Plan first", Page::Assistant, "steps agree approve before changes show"),
+    ("Commands", Page::Assistant, "terminal shell lock sandbox safe folder memory limit ram heavy"),
     ("Your rules", Page::Assistant, "always allow never open block folder site website app trust"),
     ("Offer help by itself", Page::Assistant, "suggest ideas proactive ahead calendar routine cards home"),
     ("Thinking", Page::Assistant, "reasoning time limit"),
@@ -235,9 +238,11 @@ const FIND: &[(&str, Page, &str)] = &[
     ("Sync chats and memories", Page::Devices, "same on both share copy other device"),
     ("Sync me and my documents", Page::Devices, "personalize people papers passport id same on both phone computer"),
     ("Give another device tasks", Page::Devices, "remote control work from phone computer search errand"),
-    ("MCP services", Page::Mcp, "connect server tools link notion github linear connector app sign in key"),
+    ("MCP services", Page::Mcp, "connect server tools prompts files link notion github linear connector app sign in key"),
     ("Tool permissions of a service", Page::Mcp, "allow ask off approve"),
     ("Skills", Page::Skills, "add skill file folder link github slash teach instructions"),
+    ("What a skill may use", Page::Skills, "limit allow permission files web apps commands"),
+    ("Bundles", Page::Skills, "share plugin pack export import team skills services routines together"),
     ("Write a skill", Page::Skills, "make create new instructions"),
     ("Activity", Page::Activity, "done history undo tools files log"),
     ("Rich replies", Page::Replies, "tables charts cards interface"),

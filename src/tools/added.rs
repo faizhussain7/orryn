@@ -744,7 +744,8 @@ pub fn run(one: &Use, whole: bool, state: &SharedState, stop: &AtomicBool) -> To
     let shown = told.as_ref().ok().filter(|_| !whole).and_then(|result| one.page(result, state));
     match told.and_then(|result| mcp::answer(&result)) {
         Ok(answer) => {
-            let text = long(answer.text.trim(), if whole { WHOLE } else { RESULT });
+            let text = answer.text.trim();
+            let text = if whole { long(text, WHOLE) } else { crate::bench::shortened(text, RESULT) };
             let text = if text.is_empty() { "It finished and returned nothing.".into() } else { text };
             let items: Vec<Picture> = answer
                 .pictures

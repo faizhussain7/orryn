@@ -8,7 +8,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 
-use super::{allowed, root, writable};
+use super::{allowed, known, notebook, root, writable};
+use crate::bench;
 
 const FILES: usize = 600;
 const BYTES: u64 = if cfg!(target_os = "macos") {
@@ -26,7 +27,7 @@ pub struct Saved {
     pub before: Option<String>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum What {
     Made,
     Changed,
@@ -135,9 +136,15 @@ pub(super) fn keep(path: &Path, folder: &Path) -> Result<Option<String>, String>
 }
 
 pub fn save(asked: &str, text: &str) -> Result<Saved, String> {
+    if let Some(saved) = bench::write(asked, text) {
+        return saved.map(|path| Saved { path, written: mark(text.as_bytes()), before: None });
+    }
     let (path, shown) = writable(asked)?;
-    let before = keep(&path, &older())?;
-    std::fs::write(path, text).map_err(|e| format!("Could not save that file: {e}"))?;
+    let cells = if notebook::is(&path) { Some(notebook::from_text(&path, text)?) } else { None };
+    let text = cells.as_deref().unwrap_or(text);
+    let before = if bench::inner(&shown).is_some() { None } else { keep(&path, &older())? };
+    std::fs::write(&path, text).map_err(|e| format!("Could not save that file: {e}"))?;
+    known::note(&shown, &path);
     Ok(Saved { path: shown, written: mark(text.as_bytes()), before })
 }
 

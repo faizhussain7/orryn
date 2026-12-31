@@ -1,6 +1,7 @@
 use serde_json::Value;
 
-use super::{DevicePerm, ToolCall};
+use super::trial::Act;
+use super::{DevicePerm, Run, ToolCall};
 
 pub struct ToolSpec {
     pub name: &'static str,
@@ -73,6 +74,8 @@ pub(super) const TOOLS: &[ToolSpec] = &[
         Some(DevicePerm::Files),
         "Change a part of a text file you have read",
     ),
+    tool("check_code", Some(DevicePerm::Files), "Find the errors in code you changed. With name, find where that function, type or value is made and used"),
+    tool("workbench", Some(DevicePerm::Files), "Try changes in a copy of a folder: copy makes it, changes shows the user what differs, keep puts it in place"),
     tool(
         "use_app",
         None,
@@ -108,8 +111,9 @@ pub(super) const TOOLS: &[ToolSpec] = &[
     tool(
         "ask_helper",
         None,
-        "Give a separate job, such as reading a long file, to a helper with files, commands and the web. Call it once for each job in the same reply and they run side by side",
+        "Give a separate job, such as reading a long file, to a helper with files, commands and the web. Several in one reply run side by side",
     ),
+    tool("routine", None, "Do a task later or again by itself, or when something changes. Also lists and ends routines"),
     tool("save_memory", None, "Remember a fact about the user"),
     tool("search_chats", None, "Search the user's earlier chats"),
     tool("browse", None, "Search the web, or read a site or link, in your own browser. For the user's Chrome, Safari or Edge call use_app"),
@@ -119,7 +123,7 @@ pub(super) const TOOLS: &[ToolSpec] = &[
 ];
 
 pub(super) const ONLINE: &[&str] = &["browse", "browser", "find_pictures"];
-const WORKS: &[&str] = &["write_file", "edit_file", "run_command", "command_output"];
+const WORKS: &[&str] = &["write_file", "edit_file", "check_code", "workbench", "run_command", "command_output"];
 const LOOKS: &[&str] = &[
     "device_info",
     "find_contacts",
@@ -223,7 +227,7 @@ pub fn example(prompt: &str) -> Option<&'static str> {
 pub fn guide(device: bool, web: bool, shapes: bool) -> String {
     let mut guide = format!("You run in Orryn on the user's {DEVICE}.");
     if device {
-        guide.push_str(" Your tools reach their files, apps and device. When a request needs one, call it instead of saying you cannot, even if an earlier reply said so. Take a bigger task one step at a time, reading each result, until it is done. If a step fails, read the error and try another way. When they name an app, work in that one, not in your own browser. In an app, pick only a name that matches what the user said, and tell them if there is none. Orryn asks for permission by itself, so just do what was asked.");
+        guide.push_str(" Your tools reach their files, apps and device. When a request needs one, call it instead of saying you cannot, even if an earlier reply said so. Take a bigger task one step at a time, reading each result, until it is done. If a step fails, read the error and try another way. When they name an app, work in that one, not in your own browser. In an app, pick only a name that matches what the user said, and tell them if there is none. Orryn asks for permission by itself, so just do what was asked. @bench is your own folder in this chat, for drafts, downloads and tests. In long work, write what you found, decided and what failed in @bench/notes.md.");
     }
     if web {
         guide.push_str(" Answer lasting facts from what you know. That ends long before today, so use browse for anything that changes, such as results, news, prices or new products, and to read any site they name. If one page does not settle it, try another. If a page shows a CAPTCHA or a block, ask the user to complete it in the browser.");
@@ -243,11 +247,11 @@ pub fn guide(device: bool, web: bool, shapes: bool) -> String {
 }
 
 const COMMANDS: &str = if cfg!(target_os = "android") {
-    "Run one sh command on the phone, for anything the other tools cannot do. Starts in /storage/emulated/0 without root"
+    "Run one sh command on the phone, for what no other tool does. Starts in /storage/emulated/0 without root"
 } else if cfg!(target_os = "windows") {
-    "Run one PowerShell command, for anything the other tools cannot do, such as moving files. Starts in the home folder"
+    "Run one PowerShell command, for what no other tool does, such as moving files. Starts in the home folder"
 } else {
-    "Run one zsh command on the Mac, for anything the other tools cannot do, such as moving files. Starts in the home folder, with BSD ps, sed, date and stat"
+    "Run one zsh command on the Mac, for what no other tool does, such as moving files. Starts in the home folder, with BSD tools"
 };
 
 pub(super) const PHONE_FACTS: &[&str] = &["sim", "sensors", "camera_and_microphone"];
@@ -283,11 +287,7 @@ pub(super) fn fact(about: &str) -> Option<ToolCall> {
     let has = |words: &[&str]| words.iter().any(|word| about.contains(word));
     if COMPUTER_FACTS.contains(&about.as_str()) {
         let command = LISTS[usize::from(!about.ends_with("memory"))];
-        return Some(ToolCall::RunCommand {
-            command: command.into(),
-            folder: String::new(),
-            background: false,
-        });
+        return Some(ToolCall::RunCommand(Run::plain(command)));
     }
     Some(if has(&["permission"]) {
         ToolCall::ListPermissions
@@ -474,7 +474,7 @@ pub(super) fn tool_parameters_schema(name: &str) -> Value {
             vec!["title", "body"],
         ),
         "find_files" => (
-            serde_json::json!({ "query": text("Words from the name, or empty for the newest") }),
+            serde_json::json!({ "query": text("Words from the name, a pattern such as Work/**/*.pdf, or empty for the newest") }),
             vec!["query"],
         ),
         "list_folder" => (
@@ -495,7 +495,7 @@ pub(super) fn tool_parameters_schema(name: &str) -> Value {
         "find_in_files" => (
             serde_json::json!({
                 "text": { "type": "string" },
-                "folder": text("Folder or file, or empty for all"),
+                "folder": text("Folder, file or pattern, or empty for all"),
             }),
             vec!["text"],
         ),
@@ -507,6 +507,20 @@ pub(super) fn tool_parameters_schema(name: &str) -> Value {
                 "all": { "type": "boolean" },
             }),
             vec!["path", "old", "new"],
+        ),
+        "check_code" => (
+            serde_json::json!({
+                "path": text("The changed file, or the project's folder"),
+                "name": { "type": "string" },
+            }),
+            vec!["path"],
+        ),
+        "workbench" => (
+            serde_json::json!({
+                "do": { "type": "string", "enum": Act::NAMES },
+                "folder": text("The user's folder, or the copy"),
+            }),
+            vec!["do", "folder"],
         ),
         "write_file" => (
             serde_json::json!({
@@ -587,6 +601,7 @@ pub(super) fn tool_parameters_schema(name: &str) -> Value {
                 "command": { "type": "string" },
                 "folder": { "type": "string" },
                 "background": { "type": "boolean", "description": "For a server or a long job" },
+                "unlocked": { "type": "boolean" },
             }),
             vec!["command"],
         ),
@@ -599,6 +614,14 @@ pub(super) fn tool_parameters_schema(name: &str) -> Value {
                 "stop": { "type": "boolean" },
             }),
             vec!["command"],
+        ),
+        "routine" => (
+            serde_json::json!({
+                "name": { "type": "string" },
+                "task": text("What to do then. Empty only notifies"),
+                "when": text(&format!("list, off or {}", crate::routines::said::FORMS)),
+            }),
+            vec!["when"],
         ),
         "search_chats" => (
             serde_json::json!({ "about": { "type": "string" } }),
@@ -644,7 +667,7 @@ pub(super) fn works_here(call: &ToolCall) -> bool {
         | ToolCall::Step(_)
         | ToolCall::Browser { .. } => HAS_SCREENS,
         ToolCall::OpenFile { .. }
-        | ToolCall::RunCommand { .. }
+        | ToolCall::RunCommand(_)
         | ToolCall::OpenApp { .. }
         | ToolCall::SendReminder { .. }
         | ToolCall::GetLocation

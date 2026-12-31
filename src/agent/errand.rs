@@ -1,5 +1,3 @@
-use std::collections::BTreeSet;
-
 use serde_json::Value;
 
 use super::*;
@@ -262,7 +260,12 @@ impl Worker {
                     return Err(self.stopped());
                 }
                 let content = match call {
-                    Ok(call) => self.look_up(&call, desk, read, cited, asked)?,
+                    Ok(call) => {
+                        let found = self.look_up(&call, desk, read, cited, asked)?;
+                        let ways = self.ways(&call, desk.model.is_some(), [&messages, &results]);
+                        read.outside |= ways.is_some();
+                        ending_with(found, ways.as_deref())
+                    }
                     Err(problem) => problem,
                 };
                 results.push(ChatMsg::Tool { call_id: record.id.clone(), name: record.name.clone(), content });
@@ -304,8 +307,8 @@ impl Worker {
         if !desk.seen.insert(key.clone()) && !matches!(call, ToolCall::CommandOutput(_)) {
             return Ok("You already did this and have its result above. Use it, or look somewhere else.".into());
         }
-        if self.barred(call) {
-            return Ok(crate::house::BARRED.into());
+        if let Some(reason) = self.forbids(call, on_web) {
+            return Ok(reason);
         }
         if let Some(kind) = holds(call, on_web) {
             if desk.model.is_some() {
@@ -326,6 +329,11 @@ impl Worker {
                 if out.ok && !call.only_looks() && !matches!(call, ToolCall::CommandOutput(_)) {
                     desk.changed = true;
                     desk.seen.retain(|known| *known == key);
+                }
+                if let ToolCall::WriteFile { path, .. } = call
+                    && !out.ok
+                {
+                    desk.seen.retain(|known| *known != key && !reads(known, path));
                 }
                 Ok(told(&out))
             }

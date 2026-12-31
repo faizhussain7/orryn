@@ -69,6 +69,9 @@ pub(super) fn shell(command: &str) -> Command {
     {
         let mut shell = Command::new("/bin/zsh");
         shell.args(["-lc", command]).env("LC_CTYPE", "UTF-8");
+        if let Ok(path) = std::env::join_paths(crate::mcp::program_folders()) {
+            shell.env("PATH", path);
+        }
         shell
     }
 }
@@ -293,6 +296,17 @@ pub fn risky(command: &str) -> bool {
             .iter()
             .any(|word| word == "-delete" || word == "-encodedcommand")
         || hides(command, &heads) && any(&words)
+}
+
+pub fn only_uses(command: &str, programs: &[&str]) -> bool {
+    let heads = heads(command);
+    !command.contains(['$', '`', '<', '>'])
+        && heads.iter().any(|head| programs.contains(&head.as_str()))
+        && heads.iter().all(|head| head == "cd" || programs.contains(&head.as_str()))
+}
+
+pub fn uses_apps(command: &str) -> bool {
+    only_uses(command, &["open", "osascript", "shortcuts", "echo", "sleep"])
 }
 
 pub fn runs_code(command: &str) -> bool {

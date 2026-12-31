@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use super::PHONE;
+use crate::bench::kept_at;
 use crate::llm::{ChatMsg, ToolCallRecord};
 use crate::tools::added::SKILL;
 
@@ -121,7 +122,8 @@ impl Pace {
             for (call, result) in tool_calls.iter().zip(&results) {
                 if let ChatMsg::Tool { content, .. } = result {
                     let asked = line(&call.arguments.to_string());
-                    self.done.push(format!("- {} {asked}: {}", call.name, line(content)));
+                    let whole = kept_at(content).map_or_else(String::new, |path| format!(" [all of it: {path}]"));
+                    self.done.push(format!("- {} {asked}: {}{whole}", call.name, line(content)));
                 }
             }
         }

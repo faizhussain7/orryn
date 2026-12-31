@@ -52,11 +52,16 @@ impl Worker {
         if row.len() < 2 || early.0.contains_key(&at) {
             return;
         }
+        let coming = row.iter().find_map(|(_, call)| match call {
+            ToolCall::Skill { name, .. } => Some(name.as_str()),
+            _ => None,
+        });
         let private = read.private || row.iter().any(|(_, call)| call.private());
         for (at, call) in row {
             let asks = self.concern(call, call.online(), false, read).is_some();
             let kept = holds(call, call.online()).is_some_and(|kind| !self.sends_freely(kind));
-            if asks || kept || early.0.contains_key(&at) || !ready(call) {
+            let within = self.within(call, call.online(), coming);
+            if asks || kept || !within || early.0.contains_key(&at) || !ready(call) {
                 continue;
             }
             let ahead = match call {
@@ -67,7 +72,9 @@ impl Worker {
                 _ if call.online() => continue,
                 _ => {
                     let (call, state, session) = (call.clone(), self.state.clone(), self.session.clone());
+                    let far = self.gate.outside();
                     Ahead::Look(std::thread::spawn(move || {
+                        let _bench = crate::bench::of(Some(&session), far);
                         let start = Instant::now();
                         let out = tools::run_model_tool(&call, &state, &session);
                         (out, start.elapsed().as_millis() as u64)

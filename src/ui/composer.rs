@@ -7,8 +7,10 @@ use rune_kit::{Kit, ProgressCircle, SegmentedControl, TextArea, TextAreaMetrics}
 use super::motion::{MOVE, arrive, swap, unfold};
 use super::settings::Page;
 use super::theme::{Pal, icon_button, label, pill, strong};
-use super::{App, MOBILE, icons, photos};
+use super::{App, MOBILE, icons, photos, shares};
 use crate::access::Access;
+use crate::mcp::shares::{Kind, Share};
+use crate::documents::Attached;
 use crate::meter::HISTORY;
 use crate::state::AppSettings;
 use crate::thinking::Thinking;
@@ -19,6 +21,8 @@ const ROUND: f32 = if MOBILE { 44.0 } else { 40.0 };
 const LINE: f32 = 44.0;
 const LINES: f32 = 6.5;
 const SKILLS: usize = 5;
+const FILES: usize = 40;
+const ABREAST: usize = 5;
 
 #[derive(Default)]
 pub struct Extras {
@@ -31,6 +35,8 @@ pub struct Extras {
 enum Act {
     Write(String),
     Send(String),
+    Share(String, Box<Share>),
+    Paper(String),
 }
 
 struct Pick {
@@ -51,8 +57,45 @@ const COMMANDS: &[(&str, &str, bool)] = &[
     ("tools", "Everything Orryn can do", false),
 ];
 
+fn offer(server: String, service: &str, share: Share) -> Pick {
+    let note = if share.about.is_empty() { service.to_string() } else { format!("{service}. {}", share.about) };
+    Pick { title: share.title.clone(), note, glyph: shares::glyph(share.kind), act: Act::Share(server, Box::new(share)) }
+}
+
+fn mention(app: &App) -> Option<(usize, String)> {
+    let before = app.composer.text.get(..app.composer.focus).filter(|_| app.composer.anchor == app.composer.focus)?;
+    let start = before.rfind(char::is_whitespace).map_or(0, |at| at + before[at..].chars().next().map_or(1, char::len_utf8));
+    before[start..].strip_prefix('@').map(|word| (start, word.to_lowercase()))
+}
+
+fn files(app: &App, word: &str) -> Vec<Pick> {
+    let kept = app.bench.shelf.files.iter().filter(|(_, folder, _)| !folder).map(|(name, ..)| Pick {
+        title: name.clone(),
+        note: "Workbench".into(),
+        glyph: &icons::BENCH,
+        act: Act::Paper(name.clone()),
+    });
+    let served = shares::offered(&app.state.read(), Some(Kind::File));
+    let mut found: Vec<(bool, Pick)> = kept
+        .chain(served.into_iter().map(|(server, service, share)| offer(server, &service, share)))
+        .filter_map(|pick| {
+            let name = pick.title.to_lowercase();
+            let fits = name.contains(word) || pick.note.to_lowercase().starts_with(word);
+            fits.then(|| (!name.starts_with(word), pick))
+        })
+        .collect();
+    found.sort_by_key(|(later, _)| *later);
+    found.truncate(FILES);
+    found.into_iter().map(|(_, pick)| pick).collect()
+}
+
 fn picks(app: &App) -> Vec<Pick> {
     let text = app.composer.text.as_str();
+    if app.extras.left.as_deref() != Some(text)
+        && let Some((_, word)) = mention(app)
+    {
+        return files(app, &word);
+    }
     let word = text.strip_prefix('/').filter(|word| !word.contains(char::is_whitespace));
     let Some(word) = word.filter(|_| app.extras.left.as_deref() != Some(text)) else {
         return Vec::new();
@@ -65,13 +108,14 @@ fn picks(app: &App) -> Vec<Pick> {
         glyph: &icons::BOOK,
         act: Act::Write(format!("/{} ", skill.name)),
     });
-    let routines = state.settings.routines.iter().filter(|routine| routine.on && !routine.name.is_empty());
+    let routines = state.settings.routines.iter().filter(|routine| routine.on && !routine.name.is_empty() && !routine.ask.is_empty());
     let routines = routines.map(|routine| Pick {
         title: routine.name.clone(),
         note: routine.ask.clone(),
         glyph: &icons::ROUTINE,
         act: Act::Send(routine.name.clone()),
     });
+    let prompts = shares::offered(&state, Some(Kind::Prompt)).into_iter().map(|(server, service, share)| offer(server, &service, share));
     let commands = COMMANDS.iter().map(|&(name, about, words)| Pick {
         title: format!("/{name}"),
         note: about.into(),
@@ -80,6 +124,7 @@ fn picks(app: &App) -> Vec<Pick> {
     });
     let mut found: Vec<(bool, Pick)> = skills
         .chain(routines)
+        .chain(prompts)
         .chain(commands)
         .filter_map(|pick| {
             let name = pick.title.trim_start_matches('/').to_lowercase();
@@ -129,6 +174,33 @@ impl App {
                 self.write(&text, tx);
                 self.send_composer(tx);
             }
+            Act::Share(server, share) => {
+                self.name_file(if share.kind == Kind::File && share.fields.is_empty() { &share.title } else { "" });
+                self.take_share(server, *share, tx);
+            }
+            Act::Paper(name) => {
+                self.name_file(&name);
+                self.attach_kept(&name, tx);
+            }
+        }
+    }
+
+    fn name_file(&mut self, name: &str) {
+        let start = mention(self).map_or(0, |(start, _)| start);
+        self.composer.set_selection(start, self.composer.focus);
+        self.composer.insert(&if name.is_empty() { String::new() } else { format!("{name} ") });
+        self.extras = Extras::default();
+    }
+
+    fn attach_kept(&mut self, name: &str, tx: &mut Tx) {
+        let found = {
+            let _bench = crate::bench::of(Some(&self.chat.session_id), false);
+            crate::files::exact(&format!("{}/{name}", crate::bench::NAME)).and_then(|path| crate::documents::attached(&path))
+        };
+        match found {
+            Ok(Attached::Text(text)) => self.attach_paper(name.to_string(), text, tx),
+            Ok(Attached::Photo(bytes)) => self.attach_photo(name.to_string(), bytes, tx),
+            Err(problem) => self.say(problem, tx),
         }
     }
 
@@ -237,7 +309,7 @@ fn hint(app: &App, roomy: bool) -> &'static str {
         (1, _) => "Ask about the photo",
         (2.., _) => "Ask about the photos",
         (_, Some(_)) => "Ask about this file",
-        _ if roomy => "Ask anything, or type / for skills and commands",
+        _ if roomy => "Ask anything. Type / for skills and commands, @ for files",
         _ => "Ask anything",
     }
 }
@@ -404,7 +476,7 @@ fn list(app: &App, pal: &Pal, found: Vec<Pick>, room: f32) -> El {
     let mut list = col()
         .key("picks")
         .role("listbox")
-        .label("Skills, routines and commands")
+        .label(if mention(app).is_some() { "Files" } else { "Skills, routines, prompts and commands" })
         .w_full()
         .max_h(room.min(LINE * LINES))
         .scroll(ScrollSpec::default())
@@ -466,8 +538,22 @@ fn tray(app: &App, pal: &Pal, kit: &Kit, width: f32, room: f32) -> El {
                 .on_press(|app: &mut App, tx: &mut Tx| app.open_setting(Page::Mcp, tx)),
         );
     }
+    let shared: Vec<Share> = shares::offered(&app.state.read(), None).into_iter().map(|(.., share)| share).collect();
+    if let Some(count) = shares::counted(&shared) {
+        tiles.push(
+            tile(pal, "extra-shares", &icons::BOOK, "From services", &count, None)
+                .on_press(|app: &mut App, tx: &mut Tx| {
+                    app.extras.open = false;
+                    app.open_shares(tx);
+                }),
+        );
+    }
     const GAP: f32 = 6.0;
-    let across = if width >= ROOMY { tiles.len() as f32 } else { 2.0 };
+    let across = match tiles.len() {
+        _ if width < ROOMY => 2.0,
+        few @ ..=ABREAST => few as f32,
+        many => many.div_ceil(2) as f32,
+    };
     let wide = (width - 2.0 * (EDGE + 1.0) - GAP * (across - 1.0)) / across;
     let tiles = row().w_full().gap(GAP).flex_wrap().children(tiles.into_iter().map(|tile| tile.w(wide.floor())));
 
@@ -770,6 +856,46 @@ mod tests {
         for quiet in ["", "hello", "/web cats", "and/or", "/nothing-like-it"] {
             assert!(titles(quiet).is_empty(), "{quiet}");
         }
+    }
+
+    fn share(kind: Kind, key: &str, title: &str) -> Share {
+        Share { kind, key: key.into(), title: title.into(), ..Share::default() }
+    }
+
+    fn with_service(text: &str) -> App {
+        let app = app(text);
+        let way = crate::mcp::Way::Link { url: "https://notes.example/mcp".into(), headers: Default::default() };
+        let mut server = crate::mcp::Server::new("Notes", way);
+        server.shares = vec![share(Kind::Prompt, "review", "Weekly review"), share(Kind::File, "notes://plan", "Plan.md"), share(Kind::File, "notes://old", "Old plan.md")];
+        app.state.write().servers = vec![server];
+        app
+    }
+
+    #[test]
+    fn prompts_of_a_service_are_under_the_slash_and_its_files_under_the_at_sign() {
+        let names = |text: &str| picks(&with_service(text)).into_iter().map(|pick| pick.title).collect::<Vec<_>>();
+        assert_eq!(names("/weekly"), ["/weekly-report", "Weekly review"]);
+        assert_eq!(names("@"), ["Plan.md", "Old plan.md"]);
+        assert_eq!(names("Compare it with @plan"), ["Plan.md", "Old plan.md"]);
+        assert_eq!(names("नमस्ते @old"), ["Old plan.md"]);
+        for quiet in ["me@plan", "@plan and", "@nothing-like-it"] {
+            assert!(names(quiet).is_empty(), "{quiet}");
+        }
+        let app = with_service("@");
+        let id = app.state.read().servers[0].id.clone();
+        app.state.write().change_server(&id, |server| server.on = false);
+        assert!(picks(&app).is_empty());
+    }
+
+    #[test]
+    fn a_picked_file_leaves_its_name_where_it_was_asked_for() {
+        let mut app = with_service("Read @pl today");
+        app.composer.set_selection(8, 8);
+        app.name_file("Plan.md");
+        assert_eq!(app.composer.text, "Read Plan.md  today");
+        let mut app = with_service("/weekly");
+        app.name_file("");
+        assert_eq!(app.composer.text, "");
     }
 
     #[test]

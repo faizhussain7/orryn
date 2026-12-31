@@ -1,22 +1,35 @@
-use std::collections::VecDeque;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::SystemTime;
+
+use crate::bench;
 
 mod before;
 mod change;
+mod copy;
+mod find;
+mod ignored;
 mod inside;
 mod kept;
+mod known;
+mod names;
+mod notebook;
 mod parts;
+mod pattern;
+mod ways;
 
-pub use before::{Before, Changes};
+pub use before::{Before, Changes, reaches_beyond};
 pub use change::{Change, change, preview};
+pub use copy::{COPIES, Copied, Differs, bring_home, copies, copy_in, copy_named, differs, forget, keep_from};
+pub use find::find;
 pub use inside::{Hit, Looked, search};
 pub use kept::{Saved, What, save, told, undo, undone};
+pub use known::unsure;
+pub use names::{Names, Spot, names};
+pub use notebook::{Piece, is as is_notebook, neat, pieces, read as notebook};
 pub use parts::Page;
+pub use ways::{Ways, ways};
 
-const SEARCH_TIME: Duration = Duration::from_secs(5);
-const MAX_VISITED: usize = 250_000;
 pub const MAX_FOUND: usize = 20;
 pub const MAX_LISTED: usize = 60;
 const WHOLE_CHARS: usize = 1_000_000;
@@ -83,6 +96,40 @@ fn root() -> Result<PathBuf, String> {
         .ok_or_else(|| "Files on this device could not be opened".to_string())
 }
 
+pub(crate) struct Root {
+    path: PathBuf,
+    lead: &'static str,
+}
+
+impl Root {
+    fn plain(path: PathBuf) -> Self {
+        Self { path, lead: "" }
+    }
+
+    fn shown(&self, path: &Path) -> String {
+        let inner = shown(&self.path, path);
+        match (self.lead, inner.is_empty()) {
+            ("", _) => inner,
+            (lead, true) => lead.to_string(),
+            (lead, false) => format!("{lead}/{inner}"),
+        }
+    }
+}
+
+fn root_of(asked: &str) -> Result<(Root, String), String> {
+    let asked = asked.trim().trim_matches('"');
+    Ok(match bench::inner(asked) {
+        Some(inner) => (Root { path: bench::files()?, lead: bench::NAME }, inner),
+        None => (Root::plain(root()?), asked.to_string()),
+    })
+}
+
+fn at(asked: &str, folder: Option<bool>) -> Result<(Root, PathBuf), String> {
+    let (root, asked) = root_of(asked)?;
+    let path = resolve(&root, &asked, folder)?;
+    Ok((root, path))
+}
+
 fn private(name: &str) -> bool {
     name.starts_with('.') || PRIVATE.contains(&name.to_lowercase().as_str())
 }
@@ -105,33 +152,34 @@ fn allowed(root: &Path, path: &Path) -> bool {
 }
 
 pub fn folder(asked: &str) -> Result<PathBuf, String> {
-    let path = resolve(&root()?, asked, Some(true))?;
+    let (_, path) = at(asked, Some(true))?;
     if path.is_dir() { Ok(path) } else { Err(format!("\"{asked}\" is not a folder")) }
 }
 
 pub fn locate(asked: &str) -> Result<PathBuf, String> {
-    resolve(&root()?, asked, Some(false))
+    at(asked, Some(false)).map(|(_, path)| path)
 }
 
-fn resolve(root: &Path, asked: &str, folder: Option<bool>) -> Result<PathBuf, String> {
-    let asked = asked.trim().trim_matches('"');
+fn resolve(root: &Root, asked: &str, folder: Option<bool>) -> Result<PathBuf, String> {
     let asked = asked
         .strip_prefix('~')
         .map_or(asked, |rest| rest.trim_start_matches(['/', '\\']));
-    let mut path = root.join(asked);
+    let mut path = root.path.join(asked);
     if cfg!(target_os = "android") && !path.exists() {
         let lower = asked.to_lowercase();
         if lower == "downloads" || lower.starts_with("downloads/") {
             path = root
+                .path
                 .join("Download")
                 .join(asked[9..].trim_start_matches('/'));
         }
     }
     let path = match path.canonicalize() {
         Ok(path) => path,
-        Err(_) => named(root, asked, folder)?,
+        Err(_) if root.lead.is_empty() => named(&root.path, asked, folder)?,
+        Err(_) => return Err(format!("There is no {}/{asked}. Call list_folder with {} to see what is there", root.lead, root.lead)),
     };
-    if allowed(root, &path) {
+    if allowed(&root.path, &path) {
         Ok(path)
     } else {
         Err("That location is private, so Orryn does not open it".into())
@@ -205,14 +253,14 @@ fn named(root: &Path, asked: &str, folder: Option<bool>) -> Result<PathBuf, Stri
     root.join(&hit.path).canonicalize().map_err(|_| missing())
 }
 
-fn entry(root: &Path, item: &std::fs::DirEntry) -> Option<Entry> {
+fn entry(root: &Root, item: &std::fs::DirEntry) -> Option<Entry> {
     let kind = item.file_type().ok()?;
     if private(&item.file_name().to_string_lossy()) || kind.is_symlink() {
         return None;
     }
     let meta = item.metadata().ok()?;
     Some(Entry {
-        path: shown(root, &item.path()),
+        path: root.shown(&item.path()),
         folder: kind.is_dir(),
         size: meta.len(),
         changed: meta.modified().ok(),
@@ -220,8 +268,7 @@ fn entry(root: &Path, item: &std::fs::DirEntry) -> Option<Entry> {
 }
 
 pub fn list(asked: &str, most: usize) -> Result<(String, Vec<Entry>, usize), String> {
-    let root = root()?;
-    let folder = resolve(&root, asked, Some(true))?;
+    let (root, folder) = at(asked, Some(true))?;
     let mut found: Vec<Entry> = std::fs::read_dir(&folder)
         .map_err(|e| format!("Could not open that folder: {e}"))?
         .flatten()
@@ -234,67 +281,10 @@ pub fn list(asked: &str, most: usize) -> Result<(String, Vec<Entry>, usize), Str
     });
     let total = found.len();
     found.truncate(most);
-    Ok((shown(&root, &folder), found, total))
-}
-
-pub fn find(query: &str, most: usize) -> Result<Vec<Entry>, String> {
-    let root = root()?;
-    std::fs::read_dir(&root).map_err(|e| format!("Could not open your files: {e}"))?;
-    let query = query.to_lowercase();
-    let words: Vec<&str> = query.split_whitespace().collect();
-    let parts: Vec<&str> = query
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|word| !word.is_empty())
-        .collect();
-    let mut similar = Vec::new();
-    let started = Instant::now();
-    let mut folders = VecDeque::from([root.clone()]);
-    let mut found = Vec::new();
-    let mut visited = 0usize;
-    while let Some(folder) = folders.pop_front() {
-        if visited > MAX_VISITED || started.elapsed() > SEARCH_TIME {
-            break;
-        }
-        let Ok(items) = std::fs::read_dir(&folder) else {
-            continue;
-        };
-        for item in items.flatten() {
-            visited += 1;
-            let name = item.file_name().to_string_lossy().to_lowercase();
-            let Ok(kind) = item.file_type() else {
-                continue;
-            };
-            if private(&name) || kind.is_symlink() {
-                continue;
-            }
-            if kind.is_dir() {
-                folders.push_back(item.path());
-            }
-            let fits = if words.is_empty() {
-                kind.is_file()
-            } else {
-                words.iter().all(|word| name.contains(word))
-            };
-            if fits {
-                found.extend(entry(&root, &item));
-            } else if found.is_empty()
-                && similar.len() < MAX_FOUND
-                && !parts.is_empty()
-                && parts.iter().all(|part| {
-                    name.split(|c: char| !c.is_alphanumeric())
-                        .any(|word| near(part, word))
-                })
-            {
-                similar.extend(entry(&root, &item));
-            }
-        }
+    if folder == root.path && !root.lead.is_empty() {
+        found.splice(0..0, bench::papers());
     }
-    if found.is_empty() {
-        found = similar;
-    }
-    found.sort_by_key(|hit| std::cmp::Reverse(hit.changed));
-    found.truncate(most);
-    Ok(found)
+    Ok((root.shown(&folder), found, total))
 }
 
 pub fn read(asked: &str, part: usize) -> Result<Page, String> {
@@ -313,16 +303,19 @@ pub fn parts_in(text: &str) -> usize {
 
 pub fn read_whole(asked: &str) -> Result<Text, String> {
     let (chars, most) = (WHOLE_CHARS, WHOLE_CHARS as u64 * 4);
-    let root = root()?;
-    let path = resolve(&root, asked, Some(false))?;
+    if let Some(paper) = bench::paper(asked) {
+        return paper.map(|(path, body)| Text { path, body, cut: false });
+    }
+    let (root, path) = at(asked, Some(false))?;
     let meta = std::fs::metadata(&path).map_err(|e| format!("Could not open that file: {e}"))?;
     if !meta.is_file() {
         return Err("That is a folder. List it instead".into());
     }
+    known::note(&root.shown(&path), &path);
     if let Some(found) = crate::documents::text(&path, chars) {
         let (body, cut) = found?;
         return Ok(Text {
-            path: shown(&root, &path),
+            path: root.shown(&path),
             cut,
             body,
         });
@@ -340,19 +333,22 @@ pub fn read_whole(asked: &str) -> Result<Text, String> {
     let text = String::from_utf8_lossy(&bytes);
     let body: String = text.chars().take(chars).collect();
     Ok(Text {
-        path: shown(&root, &path),
+        path: root.shown(&path),
         cut: body.len() < text.len() || meta.len() > most,
         body,
     })
 }
 
 fn writable(asked: &str) -> Result<(PathBuf, String), String> {
-    let root = root()?;
-    let asked = asked.trim().trim_matches('"').replace('\\', "/");
+    let (root, asked) = root_of(asked)?;
+    let asked = asked.replace('\\', "/");
     let (folder, name) = asked.rsplit_once('/').unwrap_or(("", &asked));
     let wanted = folder.trim_end_matches('/').rsplit('/').next();
+    if !root.lead.is_empty() && !folder.split('/').any(private) {
+        std::fs::create_dir_all(root.path.join(folder)).map_err(|e| format!("Could not make that folder: {e}"))?;
+    }
     let folder = resolve(&root, folder, Some(true))?;
-    let place = shown(&root, &folder);
+    let place = shown(&root.path, &folder);
     if !asked.contains(&place) && place.matches('/').count() > 1 {
         return Err(format!(
             "There is no \"{}\" folder there. Save to Documents/{name}, or use the whole path {place}/{name} if the user means that folder",
@@ -367,21 +363,20 @@ fn writable(asked: &str) -> Result<(PathBuf, String), String> {
     match std::fs::symlink_metadata(&path) {
         Ok(meta) if !meta.is_file() => Err(format!("\"{asked}\" is not a file")),
         _ => {
-            let shown = shown(&root, &path);
+            let shown = root.shown(&path);
             Ok((path, shown))
         }
     }
 }
 
 pub fn named_folder(asked: &str) -> Result<String, String> {
-    let root = root()?;
-    let shown = shown(&root, &resolve(&root, asked, Some(true))?);
+    let root = Root::plain(root()?);
+    let shown = root.shown(&resolve(&root, asked, Some(true))?);
     if shown.is_empty() { Err("Choose a folder inside your own folder".into()) } else { Ok(shown) }
 }
 
 pub fn place(asked: &str) -> Option<String> {
-    let root = root().ok()?;
-    let there = resolve(&root, asked, Some(false)).map(|path| shown(&root, &path));
+    let there = at(asked, Some(false)).map(|(root, path)| root.shown(&path));
     there.or_else(|_| target(asked).map(|(shown, _)| shown)).ok()
 }
 
@@ -395,8 +390,46 @@ pub fn write(asked: &str, text: &str) -> Result<String, String> {
     Ok(format!("Saved {shown}"))
 }
 
+pub fn code_place(asked: &str) -> Result<PathBuf, String> {
+    at(asked, None).map(|(_, path)| path)
+}
+
+pub fn exact(asked: &str) -> Result<PathBuf, String> {
+    let (root, asked) = root_of(asked)?;
+    let asked = asked.strip_prefix('~').map_or(asked.as_str(), |rest| rest.trim_start_matches(['/', '\\'])).trim_end_matches(['/', '\\']);
+    let path = root.path.join(asked);
+    let above = path.parent().filter(|_| !asked.is_empty());
+    let real = match (path.canonicalize(), above.map(Path::canonicalize)) {
+        (Ok(path), _) => path,
+        (Err(_), Some(Ok(above))) => above.join(path.file_name().unwrap_or_default()),
+        _ => return Err(format!("\"{asked}\" is not there")),
+    };
+    if allowed(&root.path, &real) { Ok(real) } else { Err("That location is private, so Orryn does not open it".into()) }
+}
+
+pub fn spoken(path: &Path) -> String {
+    match (bench::inner(&path.to_string_lossy()), root()) {
+        (Some(inner), _) if inner.is_empty() => bench::NAME.into(),
+        (Some(inner), _) => format!("{}/{inner}", bench::NAME),
+        (None, Ok(root)) => shown(&root, path),
+        (None, Err(_)) => path.display().to_string(),
+    }
+}
+
+pub fn within(place: &str, path: &str) -> bool {
+    if pattern::is(place) {
+        return pattern::Pattern::new(place, false).anywhere().fits(path);
+    }
+    let (place, path) = (place.trim_end_matches('/').to_lowercase(), path.replace('\\', "/").to_lowercase());
+    place.is_empty() || path.strip_prefix(&place).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
+pub fn patterned(text: &str) -> bool {
+    pattern::is(text)
+}
+
 pub fn picture(asked: &str) -> Result<PathBuf, String> {
-    resolve(&root()?, asked, Some(false))
+    at(asked, Some(false)).map(|(_, path)| path)
 }
 
 pub fn open(asked: &str) -> Result<String, String> {
@@ -406,7 +439,10 @@ pub fn open(asked: &str) -> Result<String, String> {
         "heic", "bmp", "tif", "tiff", "mp3", "m4a", "wav", "flac", "aac", "ogg", "mp4", "mov",
         "m4v", "mkv", "avi", "webm",
     ];
-    let path = resolve(&root()?, asked, None)?;
+    let (root, mut path) = at(asked, None)?;
+    if cfg!(target_os = "android") && !root.lead.is_empty() {
+        path = home().unwrap_or_default().join(bring_home(&path)?);
+    }
     let kind = path
         .extension()
         .map(|end| end.to_string_lossy().to_lowercase());

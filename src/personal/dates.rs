@@ -83,6 +83,11 @@ pub fn typed(text: &str) -> Option<NaiveDate> {
     }
 }
 
+pub fn coming(text: &str, today: NaiveDate) -> Option<NaiveDate> {
+    let near = |year: i32| typed(&format!("{} {year}", text.trim())).filter(|date| *date >= today);
+    typed(text).or_else(|| near(today.year())).or_else(|| near(today.year() + 1))
+}
+
 pub fn shown(date: NaiveDate) -> String {
     format!("{} {}", date.format("%-d %b"), date.year())
 }
@@ -93,6 +98,15 @@ mod tests {
 
     fn day(y: i32, m: u32, d: u32) -> NaiveDate {
         NaiveDate::from_ymd_opt(y, m, d).unwrap()
+    }
+
+    #[test]
+    fn a_date_without_a_year_is_the_next_one() {
+        let today = day(2026, 12, 30);
+        assert_eq!(coming("31 December", today), Some(day(2026, 12, 31)));
+        assert_eq!(coming("5 Jan", today), Some(day(2027, 1, 5)));
+        assert_eq!(coming("5 Jan 2029", today), Some(day(2029, 1, 5)));
+        assert_eq!(coming("5", today), None);
     }
 
     #[test]

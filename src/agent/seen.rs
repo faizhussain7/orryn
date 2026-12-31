@@ -24,9 +24,10 @@ fn mark(text: &str) -> u64 {
 
 fn may_differ(call: &ToolCall) -> bool {
     match call {
-        ToolCall::RunCommand { command, .. } => tools::may_differ(command),
+        ToolCall::RunCommand(run) => tools::may_differ(&run.command),
         ToolCall::Service(one) => one.reads,
         ToolCall::CommandOutput(_) => true,
+        ToolCall::Routine(wish) => wish.lists(),
         _ => call.only_looks() && !matches!(call, ToolCall::ListMemories | ToolCall::SearchChats { .. }),
     }
 }
@@ -36,7 +37,7 @@ fn holds(messages: &[ChatMsg], gave: u64) -> bool {
 }
 
 pub(super) fn waited(call: &ToolCall, took: Duration) -> bool {
-    took >= WAITED && matches!(call, ToolCall::RunCommand { .. } | ToolCall::CommandOutput(_))
+    took >= WAITED && matches!(call, ToolCall::RunCommand(_) | ToolCall::CommandOutput(_) | ToolCall::CheckCode { .. })
 }
 
 impl Seen {
@@ -85,6 +86,7 @@ impl Seen {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tools::Run;
 
     fn past(seen: &mut Seen, key: &str) {
         if let Some(once) = seen.0.get_mut(key) {
@@ -125,8 +127,8 @@ mod tests {
     fn an_action_is_not_repeated_by_waiting() {
         let calls = [
             ToolCall::WriteFile { path: "a.txt".into(), text: "a".into() },
-            ToolCall::RunCommand { command: "git push".into(), folder: String::new(), background: false },
-            ToolCall::RunCommand { command: "python3 send.py".into(), folder: String::new(), background: false },
+            ToolCall::RunCommand(Run::plain("git push")),
+            ToolCall::RunCommand(Run::plain("python3 send.py")),
         ];
         for call in calls {
             let mut seen = Seen::default();
@@ -135,7 +137,7 @@ mod tests {
             past(&mut seen, "act");
             assert_eq!(seen.refuses("act", &call, &[]), Some(DONE), "{call:?}");
         }
-        let safe = ToolCall::RunCommand { command: "sleep 20".into(), folder: String::new(), background: false };
+        let safe = ToolCall::RunCommand(Run::plain("sleep 20"));
         let mut seen = Seen::default();
         seen.refuses("wait", &safe, &[]);
         past(&mut seen, "wait");
