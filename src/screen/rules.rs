@@ -2,8 +2,9 @@ use super::steps::{Keys, Step, Target, Weight, Way};
 use super::{App, Item, NOW, PHONE, Screen, TYPED, Work, called, failed, fields, item, plain_search, searches, short, words};
 use crate::access::Access;
 use crate::browse;
+use crate::house::{About, BARRED};
 use crate::platform::screens;
-use crate::tools::{Approval, Check, ToolCall, ToolOutput, plain_output};
+use crate::tools::{Always, Approval, Check, ToolCall, ToolOutput, plain_output};
 
 pub const SHADE: &str = "android.shade";
 const TERMINALS: &str = "terminals";
@@ -24,7 +25,7 @@ pub fn under(screen: &Screen, x: u16, y: u16) -> Option<usize> {
         .enumerate()
         .filter_map(|(at, item)| Some((at, item.place.filter(holds)?)))
         .min_by_key(|(_, place)| i64::from(place[2]) * i64::from(place[3]))
-        .map(|(at, _)| at + 1)
+        .map(|(at, _)| super::number(&screen.items, at))
 }
 
 fn meet(id: &str, name: &str, access: Access, outside: bool, work: &mut Work) -> Check {
@@ -34,8 +35,12 @@ fn meet(id: &str, name: &str, access: Access, outside: bool, work: &mut Work) ->
             kind => format!("Orryn does not use {kind}. The user has to do that."),
         });
     }
+    let rule = work.house.app(id, name);
+    if rule == Some(false) {
+        return refuse(BARRED);
+    }
     work.offered = Some(id.to_string());
-    if work.apps.contains(id) || access.works_alone() {
+    if work.apps.contains(id) || access.works_alone() || rule == Some(true) {
         return Check::Go;
     }
     Check::Ask(Approval {
@@ -48,8 +53,9 @@ fn meet(id: &str, name: &str, access: Access, outside: bool, work: &mut Work) ->
             "It will read the screen, tap and type there until this reply ends.".into()
         }),
         accept: "Allow",
-        always: (!outside).then_some(crate::tools::Always::Mode(Access::Run)),
+        always: (!outside).then(|| Always::allow(About::App, name)),
         rest: true,
+        choices: Vec::new(),
     })
 }
 
@@ -348,6 +354,7 @@ pub fn check(call: &ToolCall, access: Access, outside: bool, work: &mut Work) ->
     work.alone = access.works_alone();
     let web_now = super::on_web();
     match call {
+        ToolCall::Browse { url, .. } if browse::searched(url).is_none() && work.house.bars_site(url) => return refuse(BARRED),
         ToolCall::Browse { .. } => return Check::Go,
         ToolCall::UseApp { app, .. } => {
             return match find(app) {
@@ -390,9 +397,14 @@ pub fn check(call: &ToolCall, access: Access, outside: bool, work: &mut Work) ->
         );
     };
     let web = screen.web();
+    if web && work.house.bars_site(&screen.url) {
+        return refuse(BARRED);
+    }
     if web
-        && let Some(kind) = blocked(&browse::host_of(&screen.url), "")
-            .filter(|kind| kind.starts_with("bank") || kind.starts_with("password"))
+        && let Some(kind) = std::iter::once(browse::host_of(&screen.url))
+            .chain(sites(call))
+            .filter_map(|site| blocked(&site, ""))
+            .find(|kind| kind.starts_with("bank") || kind.starts_with("password"))
         && !matches!(call, ToolCall::Step(step) if looks_only(step))
         && !matches!(call, ToolCall::Browser { action, .. } if browse::reads_only(action))
     {
@@ -423,6 +435,18 @@ pub fn check(call: &ToolCall, access: Access, outside: bool, work: &mut Work) ->
         ToolCall::Browser { action, text, item: number, .. } => desk.browser(action, text, *number),
         _ => refuse("Nothing was done."),
     }
+}
+
+fn sites(call: &ToolCall) -> Vec<String> {
+    let numbers: Vec<usize> = match call {
+        ToolCall::Step(step) => {
+            let mut step = step.clone();
+            step.targets_mut().into_iter().filter_map(|on| if let Target::Item(number) = on { Some(*number) } else { None }).collect()
+        }
+        ToolCall::Browser { item, to, .. } => vec![*item, *to],
+        _ => Vec::new(),
+    };
+    numbers.into_iter().filter_map(item).map(|found| found.site).filter(|site| !site.is_empty()).collect()
 }
 
 fn described(on: &Target) -> String {
@@ -458,6 +482,7 @@ impl Desk<'_> {
             accept: "Allow",
             always: None,
             rest: true,
+            choices: Vec::new(),
         })
     }
 
@@ -474,8 +499,9 @@ impl Desk<'_> {
             Step::Tap { on, .. } => self.tap(on),
             Step::Type { into, text, enter } => self.typing(into, text, *enter),
             Step::Key(keys) => self.keys(keys),
+            Step::Drag { from: Target::Item(_), to: Target::Item(_), app } if self.web && app.is_empty() => Check::Go,
             Step::Zoom { .. } | Step::Swipe { .. } | Step::Drag { .. } if self.web => {
-                refuse("On a page use tap, type and scroll, or the browser tool.")
+                refuse("On a page use tap, type and scroll, drag from one item to another, or the browser tool.")
             }
             Step::Swipe { way: Way::Left | Way::Right, on: Target::Item(number) } => match item(*number) {
                 Some(row) => self.ask(format!("Swipe {} in {name}", called(&row))),
@@ -503,7 +529,7 @@ impl Desk<'_> {
             _ => return missing(),
         };
         let Some(number) = number else {
-            if self.web {
+            if self.web && !self.work.sees {
                 return refuse("Tap a numbered item on a page.");
             }
             if self.settings {
@@ -515,7 +541,7 @@ impl Desk<'_> {
             return self.ask(format!("Press a place in {name} that has no name"));
         };
         match item(number) {
-            Some(found) if self.web && !found.tap => refuse("That item is only text and cannot be tapped."),
+            Some(found) if self.web && !found.tap && matches!(on, Target::Item(_)) => refuse("That item is only text and cannot be tapped."),
             Some(found) if self.settings && guarded(&found) => refuse(
                 "Orryn does not change security, privacy, password, account or permission settings. The user has to do that.",
             ),
@@ -620,6 +646,12 @@ impl Desk<'_> {
             return Check::Go;
         }
         let name = &self.screen.name;
+        if action == "answer" {
+            let Some(question) = browse::asked::open() else {
+                return refuse("The page has not asked anything that is still open.");
+            };
+            return self.ask(format!("Answer “{}” to this question of {name}:\n“{}”", short(text, 200), short(&question, 300)));
+        }
         self.ask(match action {
             "upload" => format!("Attach the file {} to this page", short(text, 200)),
             "download" => {

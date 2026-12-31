@@ -1,8 +1,17 @@
 use std::io::Read;
 use std::net::Ipv4Addr;
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
+use std::time::Duration;
+
+use parking_lot::Mutex;
+
+use crate::projects::Paper;
 
 const MAX_PAGE_BYTES: u64 = 1_500_000;
+const MAX_PAPER_BYTES: u64 = 30 << 20;
+const MAX_PAPER_CHARS: usize = 1_500_000;
+const PAPERS_KEPT: usize = 4;
+const LINKS: usize = 8;
 const MAX_REDIRECTS: usize = 4;
 const MAX_BLOCK_CHARS: usize = 600;
 const SKIPPED: &[&str] = &[
@@ -39,7 +48,7 @@ pub fn urls_in(text: &str) -> Vec<String> {
                 .trim_end_matches(['.', ',', '!', '?', ';', ':'])
         })
         .filter(|word| word.starts_with("https://") || word.starts_with("http://"))
-        .take(2)
+        .take(LINKS)
         .map(str::to_string)
         .collect()
 }
@@ -97,14 +106,31 @@ fn follow(current: &str, next: &str) -> String {
 
 static AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| {
     crate::net::builder(5, 8)
-        .timeout(std::time::Duration::from_secs(9))
+        .timeout(Duration::from_secs(9))
         .redirects(0)
         .user_agent("Mozilla/5.0 (Linux; Android 15) Orryn/0.5")
         .build()
 });
 
-fn fetch(url: &str) -> Option<String> {
-    let agent = &*AGENT;
+static SLOW: LazyLock<ureq::Agent> = LazyLock::new(|| {
+    crate::net::builder(6, 20)
+        .timeout(Duration::from_secs(90))
+        .redirects(0)
+        .user_agent("Mozilla/5.0 (Linux; Android 15) Orryn/0.5")
+        .build()
+});
+
+static PAPERS: Mutex<Vec<Paper>> = Mutex::new(Vec::new());
+
+pub const PAGE: usize = if cfg!(any(target_os = "android", target_os = "ios")) { 700 } else { 1800 };
+const LOST: &str = "The page could not be read";
+
+pub enum Opened {
+    Page(String),
+    Paper(Paper),
+}
+
+fn get(agent: &ureq::Agent, url: &str, accept: &str) -> Option<ureq::Response> {
     let mut current = url.to_string();
     for _ in 0..=MAX_REDIRECTS {
         if !is_public(&current) {
@@ -112,31 +138,88 @@ fn fetch(url: &str) -> Option<String> {
         }
         let response = agent
             .get(&current)
-            .set("Accept", "text/html,text/plain")
-            .set("Accept-Language", "en")
+            .set("Accept", accept)
+            .set("Accept-Language", &crate::web::languages())
             .call()
             .ok()?;
         if (300..400).contains(&response.status()) {
             current = follow(&current, response.header("Location")?);
             continue;
         }
-        let kind = response.content_type().to_ascii_lowercase();
-        if !(kind.starts_with("text/") || kind.contains("xhtml") || kind.contains("json")) {
-            return None;
-        }
-        let mut bytes = Vec::new();
-        response
-            .into_reader()
-            .take(MAX_PAGE_BYTES)
-            .read_to_end(&mut bytes)
-            .ok()?;
-        return Some(String::from_utf8_lossy(&bytes).into_owned());
+        return Some(response);
     }
     None
 }
 
+fn bytes(response: ureq::Response, most: u64) -> Option<Vec<u8>> {
+    let mut bytes = Vec::new();
+    response.into_reader().take(most).read_to_end(&mut bytes).ok()?;
+    Some(bytes)
+}
+
+fn words(response: ureq::Response) -> Option<String> {
+    let kind = response.content_type().to_ascii_lowercase();
+    if !(kind.starts_with("text/") || kind.contains("xhtml") || kind.contains("json")) {
+        return None;
+    }
+    Some(String::from_utf8_lossy(&bytes(response, MAX_PAGE_BYTES)?).into_owned())
+}
+
+fn fetch(url: &str) -> Option<String> {
+    words(get(&AGENT, url, "text/html,text/plain")?)
+}
+
+pub fn paper(url: &str) -> Result<Paper, String> {
+    if let Some(known) = PAPERS.lock().iter().find(|(name, _)| name == url) {
+        return Ok(known.clone());
+    }
+    let found = get(&SLOW, url, "application/pdf").and_then(|response| bytes(response, MAX_PAPER_BYTES + 1));
+    let bytes = found.ok_or("The PDF could not be loaded")?;
+    if bytes.len() as u64 > MAX_PAPER_BYTES {
+        return Err("The PDF is too large to read".into());
+    }
+    let read = std::panic::catch_unwind(|| crate::documents::pdf_text(&bytes, MAX_PAPER_CHARS));
+    let text = read.unwrap_or_else(|_| Err("The PDF is damaged and could not be read".into()))?;
+    let text = text.trim();
+    if text.is_empty() {
+        return Err("The PDF has no text to read. It may be a scan or only pictures".into());
+    }
+    let paper: Paper = (url.to_string(), Arc::from(text));
+    let mut kept = PAPERS.lock();
+    kept.push(paper.clone());
+    let extra = kept.len().saturating_sub(PAPERS_KEPT);
+    kept.drain(..extra);
+    Ok(paper)
+}
+
+pub type Links = Vec<Result<Opened, String>>;
+
+pub fn open_all(urls: &[String], query: &str) -> Links {
+    let share = PAGE * 3 / urls.len().clamp(1, 3);
+    std::thread::scope(|scope| {
+        let all: Vec<_> = urls.iter().map(|url| scope.spawn(move || open(url, query, share))).collect();
+        all.into_iter().map(|one| one.join().unwrap_or_else(|_| Err(LOST.into()))).collect()
+    })
+}
+
+fn open(url: &str, query: &str, budget: usize) -> Result<Opened, String> {
+    if PAPERS.lock().iter().any(|(name, _)| name == url) {
+        return paper(url).map(Opened::Paper);
+    }
+    let response = get(&AGENT, url, "text/html,text/plain,application/pdf").ok_or(LOST)?;
+    if response.content_type().eq_ignore_ascii_case("application/pdf") {
+        return paper(url).map(Opened::Paper);
+    }
+    let found = words(response).map(|html| best_passages(&blocks(&html), &crate::web::keywords(query), budget));
+    found.filter(|text| !text.is_empty()).map(Opened::Page).ok_or_else(|| LOST.into())
+}
+
 pub fn plain(html: &str) -> String {
     blocks(html).join("\n")
+}
+
+pub fn lines(url: &str) -> Option<Vec<String>> {
+    fetch(url).map(|html| blocks(&html))
 }
 
 fn blocks(html: &str) -> Vec<String> {

@@ -8,10 +8,9 @@ use serde::Serialize;
 use crate::agent::{Answer, Spoken, StepKind, StepStatus, Wake};
 use crate::chat::{Chat, Message};
 use crate::reasoning;
-use crate::screen::show;
+use crate::screen::show::{self, Button};
 use crate::state::SharedState;
 use crate::tools::Approval;
-use crate::routines;
 use crate::voice::{
     ASIDE, Event, Glance, Heard, Media, Mode, Order, Quick, Setup, Stage, Voice, Volume, ends_pair, glance,
     look_up, name, pair, quick,
@@ -56,7 +55,7 @@ pub struct Ask {
     pub title: String,
     pub text: String,
     pub note: String,
-    pub accept: String,
+    pub buttons: Vec<Button>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
@@ -199,7 +198,7 @@ impl<'a> Sight<'a> {
                 title: ask.title.into(),
                 text: ask.text.clone(),
                 note: ask.note.clone().unwrap_or_default(),
-                accept: ask.accept.into(),
+                buttons: ask.buttons("Skip").into_iter().map(Button::from).collect(),
             }),
             pair: self.voice.pair.as_ref().map(|(a, b)| format!("{} and {}", named(a), named(b))).unwrap_or_default(),
             fills: self.voice.fills && finished,
@@ -577,7 +576,7 @@ impl Desk<'_> {
         if self.chat.guest {
             return None;
         }
-        routines::called(&self.state.read().settings.routines, said).map(|routine| routine.ask.clone())
+        crate::routines::called(&self.state.read().settings.routines, said).map(|routine| routine.ask.clone())
     }
 
     fn commanded(&mut self, text: &str) -> bool {
@@ -780,15 +779,16 @@ impl Desk<'_> {
         let next = found.map(|message| {
             let answer = reasoning::answer(&message.body).to_string();
             let working = message.steps.iter().any(|step| step.status == StepStatus::Running && step.work());
-            (answer, !message.streaming, working, message.ask.as_ref().map(|ask| ask.id))
+            (answer, !message.streaming, working, message.ask.as_ref().map(|ask| (ask.id, ask.aloud())))
         });
-        let Some((answer, finished, working, asked)) = next else {
+        let Some((answer, finished, working, ask)) = next else {
             self.voice.hush();
             return;
         };
+        let (asked, question) = ask.map_or((None, None), |(id, question)| (Some(id), question));
         self.voice.read(&answer, finished, working && asked.is_none());
         if asked.is_some() && asked != self.voice.asked {
-            self.voice.ask_for_tap();
+            self.voice.ask_out_loud(question.as_deref());
             if self.voice.panel {
                 self.voice.floating |= !self.voice.open;
             } else {
@@ -815,30 +815,11 @@ impl Desk<'_> {
         }
     }
 
-    fn run_routines(&mut self) {
-        let timed = self.state.read().settings.routines.iter().any(|routine| routine.on && routine.at.is_some());
-        if !timed {
-            return;
-        }
-        self.out.push(Effect::After(MINUTE));
-        let asks = {
-            let mut state = self.state.write();
-            let asks = routines::due(&mut state.settings.routines, chrono::Local::now());
-            if !asks.is_empty() {
-                state.save_settings();
-            }
-            asks
-        };
-        for ask in asks {
-            Chat::errand(&ask, self.state, self.wake.clone());
-        }
-    }
-
     pub fn drive(&mut self) -> bool {
         let (wanted, reminders, number, pace, languages) = {
             let settings = &self.state.read().settings;
             (
-                settings.hey_orryn,
+                settings.hey_orryn && !crate::routines::wake::quiet(),
                 settings.voice_reminders,
                 settings.voice_number,
                 settings.voice_pace,
@@ -864,7 +845,6 @@ impl Desk<'_> {
             changed = true;
         }
         changed |= self.seen();
-        self.run_routines();
         if let Some((_, next)) = self.chat.followed().filter(|(last, _)| self.voice.reply == Some(*last)) {
             self.follow(next);
         }

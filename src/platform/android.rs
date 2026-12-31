@@ -274,9 +274,9 @@ pub extern "system" fn Java_com_mfhapps_orryn_OrrynOverlay_nativeAnswer(
     _env: JNIEnv,
     _class: JClass,
     id: jlong,
-    yes: jni::sys::jboolean,
+    code: jlong,
 ) {
-    show::answer(id as u64, yes != 0);
+    show::answer(id as u64, code);
 }
 
 #[unsafe(no_mangle)]
@@ -339,6 +339,26 @@ pub extern "system" fn Java_com_mfhapps_orryn_OrrynDocumentCheck_nativeDates(_en
             crate::personal::expiry::tend(&crate::state::shared_state(), now);
         }
     });
+}
+
+static CLOSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_mfhapps_orryn_OrrynRoutines_nativeRun(_env: JNIEnv, _class: JClass) {
+    let _ = std::panic::catch_unwind(|| {
+        CLOSED.store(false, std::sync::atomic::Ordering::Release);
+        crate::routines::keep::while_closed(&crate::state::shared_state(), &CLOSED);
+    });
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_mfhapps_orryn_OrrynRoutines_nativePlan(_env: JNIEnv, _class: JClass) {
+    let _ = std::panic::catch_unwind(|| crate::routines::wake::plan_again(&crate::state::shared_state()));
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_mfhapps_orryn_OrrynRoutines_nativeStop(_env: JNIEnv, _class: JClass) {
+    CLOSED.store(true, std::sync::atomic::Ordering::Release);
 }
 
 pub fn call(method: &str, args: &str) -> Result<String, String> {

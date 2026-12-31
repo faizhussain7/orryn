@@ -23,24 +23,24 @@ pub fn languages() -> Vec<String> {
 }
 
 #[cfg(target_os = "android")]
-fn preferred() -> Vec<String> {
+pub fn preferred() -> Vec<String> {
     super::call("languages", serde_json::json!({})).unwrap_or_default()
 }
 
 #[cfg(target_os = "macos")]
-fn preferred() -> Vec<String> {
+pub fn preferred() -> Vec<String> {
     objc2_foundation::NSLocale::preferredLanguages().iter().map(|tag| tag.to_string()).collect()
 }
 
 #[cfg(target_os = "windows")]
-fn preferred() -> Vec<String> {
+pub fn preferred() -> Vec<String> {
     windows::System::UserProfile::GlobalizationPreferences::Languages()
         .map(|list| list.into_iter().map(|tag| tag.to_string()).collect())
         .unwrap_or_default()
 }
 
 #[cfg(not(any(target_os = "android", target_os = "macos", target_os = "windows")))]
-fn preferred() -> Vec<String> {
+pub fn preferred() -> Vec<String> {
     std::env::var("LANG").into_iter().collect()
 }
 

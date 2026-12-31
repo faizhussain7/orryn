@@ -272,6 +272,7 @@ impl App {
     }
 
     pub fn leaving(&self) {
+        crate::routines::keep::leave();
         self.update.leaving();
     }
 

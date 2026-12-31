@@ -180,7 +180,15 @@ public final class OrrynBridge {
             case "screenAim": return OrrynControlService.aim(args.getJSONArray("place"));
             case "screenShow": return OrrynControlService.show();
             case "screenBusy": return OrrynControlService.busy();
-            case "webGo": return OrrynWeb.go(activity.get(), args.getString("url"), args.getString("guard"), args.optBoolean("keep"));
+            case "webGo":
+                return OrrynWeb.go(activity.get(), args.getString("url"), args.getString("guard"),
+                        args.getString("part"), args.optBoolean("keep"));
+            case "webPart": return OrrynWeb.part(args.getLong("part"), args.getString("request"), args.getLong("wait"));
+            case "webParts": return OrrynWeb.parts(args.getString("request"), args.getLong("wait"));
+            case "webTouch": return OrrynWeb.touch(args.getString("kind"), args.getJSONArray("points"));
+            case "webTab": return OrrynWeb.tab(args.getInt("id"));
+            case "webDrop": return OrrynWeb.drop(args.getInt("id"));
+            case "webPaper": return OrrynWeb.paper();
             case "webShot": return OrrynWeb.shot();
             case "webDownload": return OrrynWeb.download(args.getString("op"));
             case "webWipe": return OrrynWeb.wipe();
@@ -204,6 +212,7 @@ public final class OrrynBridge {
             case "updateWatch":
                 return OrrynUpdateCheck.watch(app, args.getBoolean("on"), args.getBoolean("alone"));
             case "datesWatch": return OrrynDocumentCheck.watch(app, args.getBoolean("on"));
+            case "routinesWake": return OrrynRoutines.wake(app, args.getLong("at"));
             case "scanPages":
                 return OrrynScans.pages(args.getString("pdf"), args.getInt("most"), args.getInt("longest"));
             case "scanWords": return OrrynScans.words(args.getString("picture"));

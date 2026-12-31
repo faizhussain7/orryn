@@ -330,6 +330,12 @@ pub fn download_cancelled(model_name: &str) {
     );
 }
 
+pub fn command_ended(title: &str, command: &str, last: &str) {
+    if MOBILE || !rune_notify::app_focused() {
+        post(&alert_id(), title, format!("{command}\n{last}").trim());
+    }
+}
+
 pub fn alert(title: &str, body: &str) {
     post(&alert_id(), title, body);
 }

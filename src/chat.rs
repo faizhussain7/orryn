@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use crate::agent::{self, AgentStep, Answer, Past, Progress, Request, Spoken, StepKind, StepStatus, Turn, Wake};
+use crate::agent::{self, AgentStep, Answer, Past, Progress, Recap, Request, Spoken, StepKind, StepStatus, Turn, Wake};
 use crate::background;
 use crate::genui::{Picture, UiBlock};
 use crate::link::loan::Loan;
@@ -10,10 +10,12 @@ use crate::page;
 use crate::photo;
 use crate::reader;
 use crate::reasoning;
-use crate::state::{Aside, ChatSession, OrrynState, SavedMessage, SharedState, read_picture};
+use crate::state::{Aside, ChatSession, OrrynState, Parted, SavedMessage, SharedState, read_picture};
 use crate::surface::{Part, has_page, split};
 use crate::tools;
 use crate::web;
+
+mod branch;
 
 #[derive(Debug, Clone, Default)]
 pub struct Message {
@@ -37,6 +39,7 @@ pub struct Message {
     pub heard: Option<String>,
     pub screen: Option<(String, String)>,
     pub learned: bool,
+    pub recap: Option<Recap>,
 }
 
 impl Message {
@@ -63,6 +66,7 @@ impl Message {
             guarded: self.guarded,
             heard: self.heard.clone(),
             learned: self.learned,
+            recap: self.recap.clone(),
             unfinished: (self.streaming || self.interrupted).then_some(self.resumes),
         }
     }
@@ -84,6 +88,7 @@ impl Message {
             guarded: saved.guarded,
             heard: saved.heard,
             learned: saved.learned,
+            recap: saved.recap,
             ..Self::default()
         }
     }
@@ -125,12 +130,15 @@ pub struct Chat {
     aside: Vec<Aside>,
     pub attachment: Option<(String, String)>,
     pub photos: Vec<Picture>,
+    pub changed: Vec<UiBlock>,
     pub guest: bool,
     lent: bool,
+    order: Option<tools::ToolCall>,
     loan: Option<Arc<Loan>>,
     screen: Option<(String, String)>,
     create: bool,
     pub project: Option<String>,
+    parted: Option<Parted>,
     backup: Option<(u64, String)>,
     next_id: u64,
     turn: Option<(u64, Turn)>,
@@ -252,6 +260,7 @@ impl Chat {
     fn clear(&mut self) {
         self.attachment = None;
         self.project = None;
+        self.parted = None;
         self.photos.clear();
         self.session_id = uuid::Uuid::new_v4().to_string();
         self.messages.clear();
@@ -265,6 +274,7 @@ impl Chat {
         self.project = None;
         self.photos.clear();
         self.session_id = session.id;
+        self.parted = session.parted;
         self.aside = session.aside;
         self.messages = session.messages.into_iter().map(Message::restored).collect();
         if let Some(time) = self
@@ -431,14 +441,10 @@ impl Chat {
         if self.behind(state) {
             return;
         }
-        let Some(first) = self
-            .messages
-            .iter()
-            .find(|m| m.user && !m.body.trim().is_empty())
-        else {
+        let Some(first) = self.first_words(state) else {
             return;
         };
-        let raw = first.body.trim().replace('\n', " ");
+        let raw = first.replace('\n', " ");
         let title = if raw.chars().count() > 48 {
             format!("{}…", raw.chars().take(48).collect::<String>())
         } else {
@@ -457,8 +463,37 @@ impl Chat {
             messages: self.messages.iter().map(Message::saved).collect(),
             aside: self.aside.clone(),
             folder: self.project.clone(),
+            parted: self.parted.clone(),
             ..ChatSession::default()
         });
+    }
+
+    pub fn settle_trial(&mut self, copy: &str, after: Vec<UiBlock>, state: &SharedState) {
+        let same = |block: &UiBlock| matches!(block, UiBlock::Trial { name, .. } if name == copy);
+        let holds = |message: &Message| message.blocks.iter().any(same);
+        let at = self.messages.iter().rposition(holds).or_else(|| self.messages.iter().rposition(|message| !message.user));
+        for (nth, message) in self.messages.iter_mut().enumerate() {
+            let place = message.blocks.iter().position(same).unwrap_or(message.blocks.len());
+            message.blocks.retain(|block| !same(block));
+            if Some(nth) == at {
+                message.blocks.splice(place..place, after.iter().cloned());
+            }
+        }
+        self.persist(state);
+    }
+
+    pub fn settle_trials(&mut self, state: &SharedState) {
+        self.end_trials();
+        self.persist(state);
+    }
+
+    fn end_trials(&mut self) {
+        for block in self.messages.iter_mut().flat_map(|message| &mut message.blocks) {
+            if let UiBlock::Trial { files, over, .. } = block {
+                files.clear();
+                *over = true;
+            }
+        }
     }
 
     pub fn place(&self, state: &OrrynState) -> Option<String> {
@@ -466,8 +501,15 @@ impl Chat {
         saved.map_or_else(|| self.project.clone(), |session| session.folder.clone())
     }
 
-    pub fn errand(prompt: &str, state: &SharedState, wake: Wake) -> bool {
+    pub fn errand(prompt: &str, paper: Option<(String, String)>, state: &SharedState, wake: Wake) -> bool {
         let mut chat = Self::default();
+        chat.clear();
+        chat.attachment = paper;
+        chat.send(prompt, state, wake)
+    }
+
+    pub fn order(prompt: &str, call: tools::ToolCall, state: &SharedState, wake: Wake) -> bool {
+        let mut chat = Self { order: Some(call), ..Self::default() };
         chat.clear();
         chat.send(prompt, state, wake)
     }
@@ -583,7 +625,7 @@ impl Chat {
             body: prompt.clone(),
             time,
             screen,
-            blocks: photo::block(std::mem::take(&mut self.photos)).into_iter().collect(),
+            blocks: photo::block(std::mem::take(&mut self.photos)).into_iter().chain(std::mem::take(&mut self.changed)).collect(),
             ..Message::default()
         });
         self.next_id += 1;
@@ -715,7 +757,7 @@ impl Chat {
                 .filter(|(skill, _)| !self.guest && (skill.from.is_none() || state.skill_on(skill)))
                 .map(|(skill, _)| skill.name.clone())
         };
-        let slash_tool = tools::parse_slash_tool(&prompt).filter(|_| !(self.guest || self.lent) && skill.is_none());
+        let slash_tool = tools::parse_slash_tool(&prompt).filter(|_| !(self.guest || self.lent) && skill.is_none()).or_else(|| self.order.clone());
         let wants_image = web_on && slash_tool.is_none() && !local && web::wants_image(&prompt);
         let image = wants_image.then(|| self.image_subject()).flatten();
         let links = if web_on && slash_tool.is_none() {
@@ -747,6 +789,10 @@ impl Chat {
         };
         let meeting = project.as_ref().and_then(|project| project.meeting(&prompt));
         let free = meeting.is_none();
+        let plan = {
+            let last = self.messages.iter().rev().find(|message| !message.user && !message.steps.is_empty());
+            state.read().settings.plan_first || crate::agent::first::asked(&prompt) || last.is_some_and(|last| crate::agent::first::unsettled(&last.steps))
+        };
         Request {
             prompt,
             history,
@@ -775,6 +821,7 @@ impl Chat {
             skill: skill.filter(|_| free),
             project,
             meeting,
+            plan,
         }
     }
 
@@ -889,9 +936,16 @@ impl Chat {
             let reply = self.messages[at..].iter().find(|m| !m.user);
             reply.is_some_and(|m| !m.model_tag.as_deref().is_some_and(crate::cloud::was_cloud))
         };
-        self.messages
+        let recap = self.messages.iter().rev().find_map(|m| m.recap.as_ref());
+        let shortened = recap.and_then(|recap| {
+            let from = self.messages.iter().position(|m| m.id == recap.until)?;
+            Some((from, agent::recalled(recap)))
+        });
+        let (from, before) = shortened.map_or((0, None), |(from, past)| (from, Some(past)));
+        let told = self.messages
             .iter()
             .enumerate()
+            .skip(from)
             .filter(|(_, m)| {
                 m.user
                     || !failed(&m.body)
@@ -910,7 +964,7 @@ impl Chat {
                         text.push_str(OLD_PHOTO);
                     }
                     let photos = kept.into_iter().map(photo::for_model).collect();
-                    return vec![Past { message: ChatMsg::User { text, photos }, local, screen: m.screen.clone() }];
+                    return vec![Past { message: ChatMsg::User { text, photos }, local, screen: m.screen.clone(), id: m.id }];
                 }
                 let mut told = agent::retold(m.id, &m.steps);
                 let said = agent::said(&m.steps);
@@ -925,9 +979,9 @@ impl Chat {
                     },
                     tool_calls: Vec::new(),
                 });
-                told.into_iter().map(|message| Past { message, local, screen: None }).collect()
-            })
-            .collect()
+                told.into_iter().map(|message| Past { message, local, screen: None, id: m.id }).collect()
+            });
+        before.into_iter().chain(told).collect()
     }
 
     pub fn sync(&mut self, state: &SharedState) -> bool {
@@ -1109,6 +1163,9 @@ fn apply(message: &mut Message, progress: Progress, stream: bool) {
     if progress.context.is_some() {
         message.context = progress.context;
     }
+    if progress.recap.is_some() {
+        message.recap = progress.recap;
+    }
     message.ask = progress.ask;
     let Some(result) = progress.finished else {
         if stream {
@@ -1160,6 +1217,7 @@ pub fn checkpoint(state: &SharedState, session: &str, id: u64, progress: Progres
             blocks: saved.blocks.clone(),
             steps: saved.steps.clone(),
             context: saved.context,
+            recap: saved.recap.clone(),
             guarded: saved.guarded,
             model_tag: saved.model_tag.clone(),
             speed_tag: saved.speed_tag.clone(),
@@ -1177,6 +1235,7 @@ pub fn checkpoint(state: &SharedState, session: &str, id: u64, progress: Progres
         saved.blocks = message.blocks;
         saved.steps = message.steps;
         saved.context = message.context;
+        saved.recap = message.recap;
         saved.guarded = message.guarded;
         saved.model_tag = message.model_tag;
         saved.speed_tag = message.speed_tag;
@@ -1246,6 +1305,29 @@ mod tests {
         assert_eq!(saved.sessions.len(), 1);
         assert_eq!(saved.sessions[0].title, "hello there");
         assert_eq!(saved.sessions[0].messages.len(), 2);
+    }
+
+    #[test]
+    fn a_shortened_chat_goes_on_from_its_notes_and_keeps_them_after_a_restart() {
+        let state = state();
+        let mut chat = Chat::restore(&state);
+        for prompt in ["first question", "second question", "third question"] {
+            chat.send(prompt, &state, Arc::new(|| {}));
+            finish(&mut chat, &state);
+        }
+        let until = chat.messages[4].id;
+        chat.messages[5].recap = Some(agent::Recap { until, text: "The lease ends in May".into(), local: false });
+        let told = |chat: &Chat| -> Vec<String> {
+            let said = chat.history().into_iter().map(|past| past.message);
+            said.filter_map(|message| if let ChatMsg::User { text, .. } = message { Some(text) } else { None }).collect()
+        };
+        let texts = told(&chat);
+        assert!(texts[0].contains("The lease ends in May") && texts[1].starts_with("third question"), "{texts:?}");
+        assert_eq!(texts.len(), 2);
+        chat.persist(&state);
+        assert_eq!(told(&Chat::restore(&state)), texts);
+        chat.messages[4].id = 0;
+        assert!(told(&chat)[0].starts_with("first question"));
     }
 
     #[test]

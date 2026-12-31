@@ -6,6 +6,10 @@ mod desktop;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    if let Some(code) = orryn::routines::wake::command(&args) {
+        std::process::exit(code);
+    }
     #[cfg(target_os = "macos")]
     if let Some(code) = orryn::platform::vault::command(&args) {
         std::process::exit(code);

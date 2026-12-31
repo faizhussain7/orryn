@@ -74,9 +74,6 @@ pub fn post(ask: &Ask<'_>) -> Post {
         if service != Service::Mistral {
             body["stream_options"] = json!({ "include_usage": true });
         }
-        if !matches!(service, Service::Gemini | Service::DeepSeek | Service::Kimi) && !ask.tools.is_empty() {
-            body["parallel_tool_calls"] = false.into();
-        }
         match service {
             Service::OpenRouter if ask.model.thinks => body["reasoning"] = json!({ "effort": ask.effort }),
             Service::Groq | Service::Other => {}

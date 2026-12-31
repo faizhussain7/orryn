@@ -13,6 +13,7 @@ use super::theme::{Kind, Pal, TALL, button, entry, field, icon_button, label, st
 use super::{App, SUMMON, icons, voice};
 use crate::agent::Answer;
 use crate::assistant::{Ask, Look, Step};
+use crate::screen::show::Button;
 use crate::timers::{Timer, clock, now};
 use crate::voice::{Levels, Stage};
 
@@ -411,8 +412,10 @@ fn ideas(pal: &Pal, look: &Look) -> El {
 
 fn decide(pal: &Pal, ask: &Ask) -> El {
     let id = ask.id;
-    let choice = |name: &str, title: String, kind: Kind, answer: Answer| {
-        button(pal, format!("panel-{name}{id}"), title, kind).hit().on_press(move |_: &mut Panel| {
+    let choice = |one: &Button| {
+        let answer = Answer::from_code(one.code);
+        let kind = if one.main { Kind::Primary } else { Kind::Secondary };
+        button(pal, format!("panel-answer{id}-{}", one.code), one.title.clone(), kind).hit().on_press(move |_: &mut Panel| {
             tell(move |app, tx| app.voice_answer(id, answer, tx));
         })
     };
@@ -433,13 +436,12 @@ fn decide(pal: &Pal, ask: &Ask) -> El {
     if !ask.note.is_empty() {
         body = body.child(label(ask.note.clone(), 12.0, pal.muted).w_full().wrap_anywhere());
     }
-    body.child(
-        row()
-            .w_full()
-            .gap(8.0)
-            .child(choice("yes", ask.accept.clone(), Kind::Primary, Answer::Yes).grow(1.0))
-            .child(choice("no", "Skip".into(), Kind::Secondary, Answer::No).grow(1.0)),
-    )
+    let few = ask.buttons.len() < 3;
+    let line = if few { row() } else { col() };
+    body.child(line.w_full().gap(8.0).children(ask.buttons.iter().map(|one| {
+        let made = choice(one);
+        if few { made.grow(1.0) } else { made.w_full() }
+    })))
 }
 
 fn countdown(pal: &Pal, timer: &Timer) -> El {

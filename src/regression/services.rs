@@ -236,7 +236,7 @@ fn what_is_added_stays_small_enough_for_the_model() {
     assert!(added.hint("Tell me a joke").is_empty());
 }
 
-fn letters(run: &Run, origin: Origin) -> TempDir {
+pub(super) fn letters(run: &Run, origin: Origin) -> TempDir {
     let dir = TempDir::new();
     let folder = dir.path().join("letters");
     std::fs::create_dir_all(folder.join("references")).unwrap();

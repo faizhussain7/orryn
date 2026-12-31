@@ -1,8 +1,8 @@
-use std::collections::BTreeSet;
 use std::sync::LazyLock;
 use std::sync::atomic::AtomicU64;
 
 use super::*;
+use crate::bench;
 use crate::cloud::{Account, Kind, Model};
 use crate::link::loan::Loan;
 use crate::llm::Route;
@@ -23,11 +23,12 @@ pub struct Past {
     pub message: ChatMsg,
     pub local: bool,
     pub screen: Option<(String, String)>,
+    pub id: u64,
 }
 
 impl From<ChatMsg> for Past {
     fn from(message: ChatMsg) -> Self {
-        Self { message, local: false, screen: None }
+        Self { message, local: false, screen: None, id: 0 }
     }
 }
 
@@ -67,6 +68,7 @@ pub(super) struct Gate {
     chat: String,
     refused: Mutex<HashSet<Kind>>,
     asks: AtomicU64,
+    sending: Mutex<()>,
 }
 
 impl Gate {
@@ -88,6 +90,7 @@ impl Gate {
             chat,
             refused: Mutex::default(),
             asks: AtomicU64::new(FIRST_ASK),
+            sending: Mutex::default(),
         }
     }
 }
@@ -105,6 +108,7 @@ impl Gate {
 pub(super) fn holds(call: &ToolCall, on_web: bool) -> Option<Kind> {
     match call {
         _ if on_web => None,
+        ToolCall::ReadFile { path, .. } | ToolCall::SearchText { place: path, .. } | ToolCall::FindName { place: path, .. } if bench::inner(path).is_some() && !bench::private(path) => None,
         ToolCall::Screenshot { to } => (!to.is_empty()).then_some(Kind::Device),
         ToolCall::ListMemories => Some(Kind::Memories),
         ToolCall::SearchChats { .. } => Some(Kind::Chats),
@@ -113,7 +117,12 @@ pub(super) fn holds(call: &ToolCall, on_web: bool) -> Option<Kind> {
         ToolCall::FindFiles { .. }
         | ToolCall::ListFolder { .. }
         | ToolCall::ReadFile { .. }
-        | ToolCall::RunCommand { .. } => Some(Kind::Files),
+        | ToolCall::SearchText { .. }
+        | ToolCall::FindName { .. }
+        | ToolCall::CheckCode { .. }
+        | ToolCall::CommandOutput(_)
+        | ToolCall::Trial(_)
+        | ToolCall::RunCommand(_) => Some(Kind::Files),
         ToolCall::SearchContacts { .. }
         | ToolCall::ListCalendar { .. }
         | ToolCall::GetLocation
@@ -126,6 +135,7 @@ pub(super) fn holds(call: &ToolCall, on_web: bool) -> Option<Kind> {
         | ToolCall::Browser { .. }
         | ToolCall::AskDevice { .. }
         | ToolCall::Service(_) => Some(Kind::Device),
+        ToolCall::Routine(wish) => wish.lists().then_some(Kind::Device),
         ToolCall::DeviceStatus
         | ToolCall::DraftCalendarEvent { .. }
         | ToolCall::SensorsStatus
@@ -136,14 +146,16 @@ pub(super) fn holds(call: &ToolCall, on_web: bool) -> Option<Kind> {
         | ToolCall::OpenApp { .. }
         | ToolCall::ChangeSetting { .. }
         | ToolCall::WriteFile { .. }
+        | ToolCall::EditFile { .. }
         | ToolCall::Plan { .. }
+        | ToolCall::AskUser { .. }
         | ToolCall::AskHelper { .. }
         | ToolCall::SaveMemory { .. }
         | ToolCall::ListPermissions
         | ToolCall::RequestPermission { .. }
         | ToolCall::ListTools
         | ToolCall::Browse { .. }
-        | ToolCall::WebSearch { .. }
+        | ToolCall::WebSearch(_)
         | ToolCall::ReadPage { .. }
         | ToolCall::FindPictures { .. }
         | ToolCall::FindTools { .. }
@@ -171,6 +183,7 @@ impl Worker {
     }
 
     pub(super) fn may_send(&self, kind: Kind, about: &str) -> bool {
+        let _one = self.gate.sending.lock();
         let Some(to) = self.gate.to.as_ref().filter(|_| !self.sends_freely(kind)) else {
             return true;
         };
@@ -192,6 +205,7 @@ impl Worker {
             accept: "Send",
             always: Some(tools::Always::Cloud(kind)),
             rest: false,
+            choices: Vec::new(),
         });
         let talk = self.talk(to, kind);
         if sure {
@@ -246,6 +260,18 @@ impl Worker {
         if !project.files.is_empty() && !self.may_still_send(Kind::Files, &about) {
             project.files.clear();
             append(material, NO_PROJECT);
+        }
+    }
+
+    pub(super) fn open_bench(&self, material: &mut String) {
+        let told = bench::told(&self.session);
+        if let Some((notes, own)) = told.notes
+            && (!own || self.may_still_send(Kind::Files, "Its notes in this chat"))
+        {
+            append(material, &notes);
+        }
+        if !told.files.is_empty() {
+            append(material, if self.sends_freely(Kind::Files) { &told.files } else { bench::HAS_FILES });
         }
     }
 

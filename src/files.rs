@@ -1,16 +1,37 @@
-use std::collections::{HashSet, VecDeque};
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
-use std::sync::LazyLock;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::SystemTime;
 
-use parking_lot::Mutex;
+use crate::bench;
 
-const SEARCH_TIME: Duration = Duration::from_secs(5);
-const MAX_VISITED: usize = 250_000;
+mod before;
+mod change;
+mod copy;
+mod find;
+mod ignored;
+mod inside;
+mod kept;
+mod known;
+mod names;
+mod notebook;
+mod parts;
+mod pattern;
+mod ways;
+
+pub use before::{Before, Changes, reaches_beyond};
+pub use change::{Change, change, preview};
+pub use copy::{COPIES, Copied, Differs, bring_home, copies, copy_in, copy_named, differs, forget, keep_from};
+pub use find::find;
+pub use inside::{Hit, Looked, search};
+pub use kept::{Saved, What, save, told, undo, undone};
+pub use known::unsure;
+pub use names::{Names, Spot, names};
+pub use notebook::{Piece, is as is_notebook, neat, pieces, read as notebook};
+pub use parts::Page;
+pub use ways::{Ways, ways};
+
 pub const MAX_FOUND: usize = 20;
 pub const MAX_LISTED: usize = 60;
-const READ_BYTES: u64 = 256 * 1024;
 const WHOLE_CHARS: usize = 1_000_000;
 const READ_CHARS: usize = if cfg!(target_os = "android") {
     8_000
@@ -45,6 +66,7 @@ pub fn blocked() -> Vec<&'static str> {
         .collect()
 }
 
+#[derive(Clone)]
 pub struct Entry {
     pub path: String,
     pub folder: bool,
@@ -74,6 +96,40 @@ fn root() -> Result<PathBuf, String> {
         .ok_or_else(|| "Files on this device could not be opened".to_string())
 }
 
+pub(crate) struct Root {
+    path: PathBuf,
+    lead: &'static str,
+}
+
+impl Root {
+    fn plain(path: PathBuf) -> Self {
+        Self { path, lead: "" }
+    }
+
+    fn shown(&self, path: &Path) -> String {
+        let inner = shown(&self.path, path);
+        match (self.lead, inner.is_empty()) {
+            ("", _) => inner,
+            (lead, true) => lead.to_string(),
+            (lead, false) => format!("{lead}/{inner}"),
+        }
+    }
+}
+
+fn root_of(asked: &str) -> Result<(Root, String), String> {
+    let asked = asked.trim().trim_matches('"');
+    Ok(match bench::inner(asked) {
+        Some(inner) => (Root { path: bench::files()?, lead: bench::NAME }, inner),
+        None => (Root::plain(root()?), asked.to_string()),
+    })
+}
+
+fn at(asked: &str, folder: Option<bool>) -> Result<(Root, PathBuf), String> {
+    let (root, asked) = root_of(asked)?;
+    let path = resolve(&root, &asked, folder)?;
+    Ok((root, path))
+}
+
 fn private(name: &str) -> bool {
     name.starts_with('.') || PRIVATE.contains(&name.to_lowercase().as_str())
 }
@@ -95,29 +151,35 @@ fn allowed(root: &Path, path: &Path) -> bool {
     })
 }
 
-pub fn locate(asked: &str) -> Result<PathBuf, String> {
-    resolve(&root()?, asked, Some(false))
+pub fn folder(asked: &str) -> Result<PathBuf, String> {
+    let (_, path) = at(asked, Some(true))?;
+    if path.is_dir() { Ok(path) } else { Err(format!("\"{asked}\" is not a folder")) }
 }
 
-fn resolve(root: &Path, asked: &str, folder: Option<bool>) -> Result<PathBuf, String> {
-    let asked = asked.trim().trim_matches('"');
+pub fn locate(asked: &str) -> Result<PathBuf, String> {
+    at(asked, Some(false)).map(|(_, path)| path)
+}
+
+fn resolve(root: &Root, asked: &str, folder: Option<bool>) -> Result<PathBuf, String> {
     let asked = asked
         .strip_prefix('~')
         .map_or(asked, |rest| rest.trim_start_matches(['/', '\\']));
-    let mut path = root.join(asked);
+    let mut path = root.path.join(asked);
     if cfg!(target_os = "android") && !path.exists() {
         let lower = asked.to_lowercase();
         if lower == "downloads" || lower.starts_with("downloads/") {
             path = root
+                .path
                 .join("Download")
                 .join(asked[9..].trim_start_matches('/'));
         }
     }
     let path = match path.canonicalize() {
         Ok(path) => path,
-        Err(_) => named(root, asked, folder)?,
+        Err(_) if root.lead.is_empty() => named(&root.path, asked, folder)?,
+        Err(_) => return Err(format!("There is no {}/{asked}. Call list_folder with {} to see what is there", root.lead, root.lead)),
     };
-    if allowed(root, &path) {
+    if allowed(&root.path, &path) {
         Ok(path)
     } else {
         Err("That location is private, so Orryn does not open it".into())
@@ -191,14 +253,14 @@ fn named(root: &Path, asked: &str, folder: Option<bool>) -> Result<PathBuf, Stri
     root.join(&hit.path).canonicalize().map_err(|_| missing())
 }
 
-fn entry(root: &Path, item: &std::fs::DirEntry) -> Option<Entry> {
+fn entry(root: &Root, item: &std::fs::DirEntry) -> Option<Entry> {
     let kind = item.file_type().ok()?;
     if private(&item.file_name().to_string_lossy()) || kind.is_symlink() {
         return None;
     }
     let meta = item.metadata().ok()?;
     Some(Entry {
-        path: shown(root, &item.path()),
+        path: root.shown(&item.path()),
         folder: kind.is_dir(),
         size: meta.len(),
         changed: meta.modified().ok(),
@@ -206,8 +268,7 @@ fn entry(root: &Path, item: &std::fs::DirEntry) -> Option<Entry> {
 }
 
 pub fn list(asked: &str, most: usize) -> Result<(String, Vec<Entry>, usize), String> {
-    let root = root()?;
-    let folder = resolve(&root, asked, Some(true))?;
+    let (root, folder) = at(asked, Some(true))?;
     let mut found: Vec<Entry> = std::fs::read_dir(&folder)
         .map_err(|e| format!("Could not open that folder: {e}"))?
         .flatten()
@@ -220,88 +281,41 @@ pub fn list(asked: &str, most: usize) -> Result<(String, Vec<Entry>, usize), Str
     });
     let total = found.len();
     found.truncate(most);
-    Ok((shown(&root, &folder), found, total))
+    if folder == root.path && !root.lead.is_empty() {
+        found.splice(0..0, bench::papers());
+    }
+    Ok((root.shown(&folder), found, total))
 }
 
-pub fn find(query: &str, most: usize) -> Result<Vec<Entry>, String> {
-    let root = root()?;
-    std::fs::read_dir(&root).map_err(|e| format!("Could not open your files: {e}"))?;
-    let query = query.to_lowercase();
-    let words: Vec<&str> = query.split_whitespace().collect();
-    let parts: Vec<&str> = query
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|word| !word.is_empty())
-        .collect();
-    let mut similar = Vec::new();
-    let started = Instant::now();
-    let mut folders = VecDeque::from([root.clone()]);
-    let mut found = Vec::new();
-    let mut visited = 0usize;
-    while let Some(folder) = folders.pop_front() {
-        if visited > MAX_VISITED || started.elapsed() > SEARCH_TIME {
-            break;
-        }
-        let Ok(items) = std::fs::read_dir(&folder) else {
-            continue;
-        };
-        for item in items.flatten() {
-            visited += 1;
-            let name = item.file_name().to_string_lossy().to_lowercase();
-            let Ok(kind) = item.file_type() else {
-                continue;
-            };
-            if private(&name) || kind.is_symlink() {
-                continue;
-            }
-            if kind.is_dir() {
-                folders.push_back(item.path());
-            }
-            let fits = if words.is_empty() {
-                kind.is_file()
-            } else {
-                words.iter().all(|word| name.contains(word))
-            };
-            if fits {
-                found.extend(entry(&root, &item));
-            } else if found.is_empty()
-                && similar.len() < MAX_FOUND
-                && !parts.is_empty()
-                && parts.iter().all(|part| {
-                    name.split(|c: char| !c.is_alphanumeric())
-                        .any(|word| near(part, word))
-                })
-            {
-                similar.extend(entry(&root, &item));
-            }
-        }
-    }
-    if found.is_empty() {
-        found = similar;
-    }
-    found.sort_by_key(|hit| std::cmp::Reverse(hit.changed));
-    found.truncate(most);
-    Ok(found)
+pub fn read(asked: &str, part: usize) -> Result<Page, String> {
+    let Text { path, body, cut } = read_whole(asked)?;
+    let (body, part, parts) = parts::chosen(&body, part, READ_CHARS)?;
+    Ok(Page { path, body, part, parts, cut })
 }
 
-pub fn read(asked: &str) -> Result<Text, String> {
-    read_up_to(asked, READ_CHARS, READ_BYTES)
+pub fn part_of(text: &str, part: usize) -> Result<(String, usize, usize), String> {
+    parts::chosen(text, part, READ_CHARS)
+}
+
+pub fn parts_in(text: &str) -> usize {
+    parts::parts(text, READ_CHARS).len()
 }
 
 pub fn read_whole(asked: &str) -> Result<Text, String> {
-    read_up_to(asked, WHOLE_CHARS, WHOLE_CHARS as u64 * 4)
-}
-
-fn read_up_to(asked: &str, chars: usize, most: u64) -> Result<Text, String> {
-    let root = root()?;
-    let path = resolve(&root, asked, Some(false))?;
+    let (chars, most) = (WHOLE_CHARS, WHOLE_CHARS as u64 * 4);
+    if let Some(paper) = bench::paper(asked) {
+        return paper.map(|(path, body)| Text { path, body, cut: false });
+    }
+    let (root, path) = at(asked, Some(false))?;
     let meta = std::fs::metadata(&path).map_err(|e| format!("Could not open that file: {e}"))?;
     if !meta.is_file() {
         return Err("That is a folder. List it instead".into());
     }
+    known::note(&root.shown(&path), &path);
     if let Some(found) = crate::documents::text(&path, chars) {
         let (body, cut) = found?;
         return Ok(Text {
-            path: shown(&root, &path),
+            path: root.shown(&path),
             cut,
             body,
         });
@@ -319,19 +333,22 @@ fn read_up_to(asked: &str, chars: usize, most: u64) -> Result<Text, String> {
     let text = String::from_utf8_lossy(&bytes);
     let body: String = text.chars().take(chars).collect();
     Ok(Text {
-        path: shown(&root, &path),
+        path: root.shown(&path),
         cut: body.len() < text.len() || meta.len() > most,
         body,
     })
 }
 
 fn writable(asked: &str) -> Result<(PathBuf, String), String> {
-    let root = root()?;
-    let asked = asked.trim().trim_matches('"').replace('\\', "/");
+    let (root, asked) = root_of(asked)?;
+    let asked = asked.replace('\\', "/");
     let (folder, name) = asked.rsplit_once('/').unwrap_or(("", &asked));
     let wanted = folder.trim_end_matches('/').rsplit('/').next();
+    if !root.lead.is_empty() && !folder.split('/').any(private) {
+        std::fs::create_dir_all(root.path.join(folder)).map_err(|e| format!("Could not make that folder: {e}"))?;
+    }
     let folder = resolve(&root, folder, Some(true))?;
-    let place = shown(&root, &folder);
+    let place = shown(&root.path, &folder);
     if !asked.contains(&place) && place.matches('/').count() > 1 {
         return Err(format!(
             "There is no \"{}\" folder there. Save to Documents/{name}, or use the whole path {place}/{name} if the user means that folder",
@@ -346,10 +363,21 @@ fn writable(asked: &str) -> Result<(PathBuf, String), String> {
     match std::fs::symlink_metadata(&path) {
         Ok(meta) if !meta.is_file() => Err(format!("\"{asked}\" is not a file")),
         _ => {
-            let shown = shown(&root, &path);
+            let shown = root.shown(&path);
             Ok((path, shown))
         }
     }
+}
+
+pub fn named_folder(asked: &str) -> Result<String, String> {
+    let root = Root::plain(root()?);
+    let shown = root.shown(&resolve(&root, asked, Some(true))?);
+    if shown.is_empty() { Err("Choose a folder inside your own folder".into()) } else { Ok(shown) }
+}
+
+pub fn place(asked: &str) -> Option<String> {
+    let there = at(asked, Some(false)).map(|(root, path)| root.shown(&path));
+    there.or_else(|_| target(asked).map(|(shown, _)| shown)).ok()
 }
 
 pub fn target(asked: &str) -> Result<(String, bool), String> {
@@ -362,100 +390,46 @@ pub fn write(asked: &str, text: &str) -> Result<String, String> {
     Ok(format!("Saved {shown}"))
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct Saved {
-    pub path: String,
-    pub written: String,
-    pub before: Option<String>,
+pub fn code_place(asked: &str) -> Result<PathBuf, String> {
+    at(asked, None).map(|(_, path)| path)
 }
 
-fn mark(bytes: &[u8]) -> String {
-    use sha2::Digest;
-    sha2::Sha256::digest(bytes)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
-}
-
-fn older() -> PathBuf {
-    crate::paths::data_dir().join("older")
-}
-
-fn keep(path: &Path, folder: &Path) -> Result<Option<String>, String> {
-    const MOST: usize = 50;
-    if !path.exists() {
-        return Ok(None);
-    }
-    let failed = |e| format!("Could not keep the old version, so nothing was changed: {e}");
-    std::fs::create_dir_all(folder).map_err(failed)?;
-    let name = uuid::Uuid::new_v4().to_string();
-    std::fs::copy(path, folder.join(&name)).map_err(failed)?;
-    let mut kept: Vec<(SystemTime, PathBuf)> = std::fs::read_dir(folder)
-        .map_err(failed)?
-        .flatten()
-        .filter(|item| item.file_name().to_string_lossy() != name)
-        .filter_map(|item| Some((item.metadata().ok()?.modified().ok()?, item.path())))
-        .collect();
-    kept.sort();
-    let extra = (kept.len() + 1).saturating_sub(MOST);
-    for (_, path) in kept.into_iter().take(extra) {
-        let _ = std::fs::remove_file(path);
-    }
-    Ok(Some(name))
-}
-
-pub fn save(asked: &str, text: &str) -> Result<Saved, String> {
-    let (path, shown) = writable(asked)?;
-    let before = keep(&path, &older())?;
-    std::fs::write(path, text).map_err(|e| format!("Could not save that file: {e}"))?;
-    Ok(Saved {
-        path: shown,
-        written: mark(text.as_bytes()),
-        before,
-    })
-}
-
-fn put_back(path: &Path, shown: &str, written: &str, old: Option<&Path>) -> Result<String, String> {
-    let now = std::fs::read(path).map_err(|_| format!("{shown} is not there any more"))?;
-    if mark(&now) != written {
-        return Err(format!(
-            "{shown} was changed after Orryn saved it, so it was left as it is"
-        ));
-    }
-    match old {
-        Some(old) => {
-            let bytes = std::fs::read(old)
-                .map_err(|_| format!("The old version of {shown} is no longer kept"))?;
-            std::fs::write(path, bytes).map_err(|e| format!("Could not undo that: {e}"))?;
-            Ok(format!("Put the old {shown} back"))
-        }
-        None => {
-            std::fs::remove_file(path).map_err(|e| format!("Could not undo that: {e}"))?;
-            Ok(format!("Removed {shown}"))
-        }
-    }
-}
-
-static UNDONE: LazyLock<Mutex<HashSet<(String, String)>>> = LazyLock::new(Mutex::default);
-
-pub fn undone(asked: &str, written: &str) -> bool {
-    UNDONE.lock().contains(&(asked.to_string(), written.to_string()))
-}
-
-pub fn undo(asked: &str, written: &str, before: Option<&str>) -> Result<String, String> {
-    let (path, shown) = writable(asked)?;
-    let old = match before {
-        Some(name) if uuid::Uuid::parse_str(name).is_ok() => Some(older().join(name)),
-        Some(_) => return Err("The old version is no longer kept".into()),
-        None => None,
+pub fn exact(asked: &str) -> Result<PathBuf, String> {
+    let (root, asked) = root_of(asked)?;
+    let asked = asked.strip_prefix('~').map_or(asked.as_str(), |rest| rest.trim_start_matches(['/', '\\'])).trim_end_matches(['/', '\\']);
+    let path = root.path.join(asked);
+    let above = path.parent().filter(|_| !asked.is_empty());
+    let real = match (path.canonicalize(), above.map(Path::canonicalize)) {
+        (Ok(path), _) => path,
+        (Err(_), Some(Ok(above))) => above.join(path.file_name().unwrap_or_default()),
+        _ => return Err(format!("\"{asked}\" is not there")),
     };
-    let said = put_back(&path, &shown, written, old.as_deref())?;
-    UNDONE.lock().insert((asked.to_string(), written.to_string()));
-    Ok(said)
+    if allowed(&root.path, &real) { Ok(real) } else { Err("That location is private, so Orryn does not open it".into()) }
+}
+
+pub fn spoken(path: &Path) -> String {
+    match (bench::inner(&path.to_string_lossy()), root()) {
+        (Some(inner), _) if inner.is_empty() => bench::NAME.into(),
+        (Some(inner), _) => format!("{}/{inner}", bench::NAME),
+        (None, Ok(root)) => shown(&root, path),
+        (None, Err(_)) => path.display().to_string(),
+    }
+}
+
+pub fn within(place: &str, path: &str) -> bool {
+    if pattern::is(place) {
+        return pattern::Pattern::new(place, false).anywhere().fits(path);
+    }
+    let (place, path) = (place.trim_end_matches('/').to_lowercase(), path.replace('\\', "/").to_lowercase());
+    place.is_empty() || path.strip_prefix(&place).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
+pub fn patterned(text: &str) -> bool {
+    pattern::is(text)
 }
 
 pub fn picture(asked: &str) -> Result<PathBuf, String> {
-    resolve(&root()?, asked, Some(false))
+    at(asked, Some(false)).map(|(_, path)| path)
 }
 
 pub fn open(asked: &str) -> Result<String, String> {
@@ -465,7 +439,10 @@ pub fn open(asked: &str) -> Result<String, String> {
         "heic", "bmp", "tif", "tiff", "mp3", "m4a", "wav", "flac", "aac", "ogg", "mp4", "mov",
         "m4v", "mkv", "avi", "webm",
     ];
-    let path = resolve(&root()?, asked, None)?;
+    let (root, mut path) = at(asked, None)?;
+    if cfg!(target_os = "android") && !root.lead.is_empty() {
+        path = home().unwrap_or_default().join(bring_home(&path)?);
+    }
     let kind = path
         .extension()
         .map(|end| end.to_string_lossy().to_lowercase());
@@ -538,29 +515,4 @@ pub fn wanted(prompt: &str) -> bool {
     !teaching
         && (has(THINGS) && has(ACTIONS)
             || has(DEVICES) && has(&["access", "browse", "explore", "search"]))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn undo_restores_the_old_file_but_never_newer_edits() {
-        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
-        let folder = root.join("older");
-        std::fs::create_dir_all(&root).unwrap();
-        let path = root.join("a.txt");
-        assert_eq!(keep(&path, &folder).unwrap(), None);
-        std::fs::write(&path, "old").unwrap();
-        let name = keep(&path, &folder).unwrap().unwrap();
-        std::fs::write(&path, "new").unwrap();
-        let (old, written) = (folder.join(name), mark(b"new"));
-        assert!(put_back(&path, "a.txt", &mark(b"other"), Some(&old)).is_err());
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "new");
-        put_back(&path, "a.txt", &written, Some(&old)).unwrap();
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "old");
-        put_back(&path, "a.txt", &mark(b"old"), None).unwrap();
-        assert!(!path.exists());
-        std::fs::remove_dir_all(root).unwrap();
-    }
 }

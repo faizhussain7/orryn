@@ -279,8 +279,10 @@ fn question(live: &Live, ask: &Approval) -> Question {
         text.push_str("\n\n");
         text.push_str(note);
     }
-    let whole = text.chars().count() <= SHORT;
-    if !whole {
+    let whole = text.chars().count() <= SHORT && ask.choices.is_empty();
+    if !ask.choices.is_empty() {
+        text = format!("{}\n\n{}\n\nOpen Orryn to answer.", ask.text.trim(), ask.choices.join("\n"));
+    } else if !whole {
         text = text.chars().take(SHORT).collect();
         text.push_str("…\n\nOpen Orryn to read all of it.");
     }

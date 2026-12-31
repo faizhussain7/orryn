@@ -20,6 +20,7 @@ use crate::personal::Personal;
 use crate::notes::Meeting;
 use crate::projects::Project;
 use crate::screen::{learned::Task, steps::Step};
+use crate::skills::limits::{Limits, Power};
 use crate::skills::{Origin, Skill, served};
 use crate::storage;
 use crate::ahead::Ahead;
@@ -60,6 +61,14 @@ pub struct AppSettings {
     #[serde(default = "enabled")]
     pub helpers: bool,
     #[serde(default)]
+    pub plan_first: bool,
+    #[serde(default)]
+    pub house: crate::house::House,
+    #[serde(default = "enabled")]
+    pub lock_commands: bool,
+    #[serde(default)]
+    pub command_memory: crate::bounds::Memory,
+    #[serde(default)]
     pub helper_model: Option<ModelId>,
     #[serde(default)]
     pub local_model: Option<ModelId>,
@@ -93,6 +102,8 @@ pub struct AppSettings {
     pub slim_sidebar: bool,
     #[serde(default)]
     pub keep_logins: bool,
+    #[serde(default = "enabled")]
+    pub second_search: bool,
     #[serde(default)]
     pub tool_ratings: HashMap<ModelId, bool>,
     #[serde(default)]
@@ -111,8 +122,12 @@ pub struct AppSettings {
     pub languages: Vec<String>,
     #[serde(default)]
     pub routines: Vec<crate::routines::Routine>,
+    #[serde(default = "enabled")]
+    pub run_closed: bool,
     #[serde(default)]
     pub skills: BTreeMap<String, bool>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub skill_limits: BTreeMap<String, Limits>,
     #[serde(default)]
     pub set_up: bool,
     #[serde(default = "full_size")]
@@ -172,6 +187,10 @@ impl Default for AppSettings {
             show_cards: true,
             learn_tasks: true,
             helpers: true,
+            plan_first: false,
+            house: Default::default(),
+            lock_commands: true,
+            command_memory: Default::default(),
             helper_model: None,
             local_model: None,
             cloud: cloud::Rules::default(),
@@ -189,6 +208,7 @@ impl Default for AppSettings {
             download_resume: false,
             slim_sidebar: false,
             keep_logins: false,
+            second_search: true,
             tool_ratings: HashMap::new(),
             hey_orryn: false,
             voice_reminders: false,
@@ -198,7 +218,9 @@ impl Default for AppSettings {
             voice_pace: 0,
             languages: Vec::new(),
             routines: Vec::new(),
+            run_closed: true,
             skills: BTreeMap::new(),
+            skill_limits: BTreeMap::new(),
             set_up: false,
             size: full_size(),
             go_easy: true,
@@ -246,6 +268,7 @@ impl AppSettings {
         self.tool_ratings = mine.tool_ratings;
         self.access = mine.access;
         self.skills = mine.skills;
+        self.skill_limits = mine.skill_limits;
         self.graphics = mine.graphics;
         self.share = mine.share;
         self.own_id = mine.own_id;
@@ -297,6 +320,8 @@ pub struct SavedMessage {
     pub heard: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub learned: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recap: Option<crate::agent::Recap>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -324,6 +349,15 @@ pub struct ChatSession {
     pub pinned: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parted: Option<Parted>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Parted {
+    pub chat: String,
+    pub title: String,
+    pub at: u64,
 }
 
 const KEPT_CHATS: usize = 200;
@@ -784,6 +818,27 @@ impl OrrynState {
         self.save_settings();
     }
 
+    pub fn limit_skill(&mut self, name: &str, power: Power, may: bool) {
+        let limits = self.settings.skill_limits.entry(name.to_string()).or_default();
+        let changed = if may { limits.remove(&power) } else { limits.insert(power) };
+        if limits.is_empty() {
+            self.settings.skill_limits.remove(name);
+        }
+        if changed {
+            self.save_settings();
+        }
+    }
+
+    pub fn move_limits(&mut self, from: &str, to: Option<&str>) {
+        let Some(limits) = self.settings.skill_limits.remove(from) else {
+            return;
+        };
+        if let Some(to) = to {
+            self.settings.skill_limits.insert(to.to_string(), limits);
+        }
+        self.save_settings();
+    }
+
     pub fn server(&self, id: &str) -> Option<&Server> {
         self.servers.iter().find(|server| server.id == id)
     }
@@ -1170,6 +1225,10 @@ impl OrrynState {
     }
 
     pub fn delete_session(&mut self, id: &str) {
+        if !self.ephemeral {
+            let chat = id.to_string();
+            std::thread::spawn(move || crate::bench::clear(&chat));
+        }
         self.lose(&Key::new(Kind::Chat, id));
         self.save_sessions();
     }
@@ -1279,13 +1338,17 @@ pub fn shared_state() -> SharedState {
         .clone()
 }
 
-fn load_json<T: for<'de> Deserialize<'de>>(name: &str) -> Option<T> {
+pub fn saved_settings() -> Option<AppSettings> {
+    load_json("settings.json")
+}
+
+pub(crate) fn load_json<T: for<'de> Deserialize<'de>>(name: &str) -> Option<T> {
     let path = paths::data_dir().join(name);
     let bytes = std::fs::read(path).ok()?;
     serde_json::from_slice(&bytes).ok()
 }
 
-fn save_json<T: Serialize>(name: &str, value: &T) -> Result<(), String> {
+pub(crate) fn save_json<T: Serialize>(name: &str, value: &T) -> Result<(), String> {
     let path = paths::data_dir().join(name);
     let bytes = serde_json::to_vec_pretty(value).map_err(|e| e.to_string())?;
     storage::write_atomic(&path, &bytes).map_err(|e| e.to_string())

@@ -1,13 +1,6 @@
-use std::io::Read;
-use std::process::{Command, Stdio};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::path::Path;
+use std::process::Command;
 
-use parking_lot::Mutex;
-
-const RUN_TIME: Duration = Duration::from_secs(120);
-const KEPT: usize = 1 << 20;
 const SHOWN: usize = if cfg!(target_os = "android") {
     2_000
 } else {
@@ -61,7 +54,7 @@ fn looks_with(command: &str, allowed: &[&str]) -> bool {
         })
 }
 
-fn shell(command: &str) -> Command {
+pub(super) fn shell(command: &str) -> Command {
     #[cfg(target_os = "windows")]
     {
         super::windows::powershell(command)
@@ -76,36 +69,14 @@ fn shell(command: &str) -> Command {
     {
         let mut shell = Command::new("/bin/zsh");
         shell.args(["-lc", command]).env("LC_CTYPE", "UTF-8");
+        if let Ok(path) = std::env::join_paths(crate::mcp::program_folders()) {
+            shell.env("PATH", path);
+        }
         shell
     }
 }
 
-#[derive(Default)]
-struct Output {
-    bytes: Mutex<Vec<u8>>,
-    done: AtomicBool,
-}
-
-fn gather(stream: Option<impl Read + Send + 'static>) -> Arc<Output> {
-    let output: Arc<Output> = Arc::default();
-    let shared = output.clone();
-    std::thread::spawn(move || {
-        let mut chunk = [0u8; 8192];
-        if let Some(mut stream) = stream {
-            while let Ok(size @ 1..) = stream.read(&mut chunk) {
-                let mut bytes = shared.bytes.lock();
-                bytes.extend_from_slice(&chunk[..size]);
-                if bytes.len() > KEPT {
-                    bytes.drain(KEPT / 4..KEPT / 2);
-                }
-            }
-        }
-        shared.done.store(true, Ordering::Release);
-    });
-    output
-}
-
-fn shortened(text: &str) -> String {
+pub fn shortened(text: &str, how: &str) -> String {
     let count = text.chars().count();
     if count <= SHOWN * 2 {
         return text.to_string();
@@ -113,7 +84,7 @@ fn shortened(text: &str) -> String {
     let start: String = text.chars().take(SHOWN).collect();
     let end: String = text.chars().skip(count - SHOWN).collect();
     format!(
-        "{start}\n[{} characters left out]\n{end}",
+        "{start}\n[{} characters left out{how}]\n{end}",
         count - SHOWN * 2
     )
 }
@@ -327,6 +298,17 @@ pub fn risky(command: &str) -> bool {
         || hides(command, &heads) && any(&words)
 }
 
+pub fn only_uses(command: &str, programs: &[&str]) -> bool {
+    let heads = heads(command);
+    !command.contains(['$', '`', '<', '>'])
+        && heads.iter().any(|head| programs.contains(&head.as_str()))
+        && heads.iter().all(|head| head == "cd" || programs.contains(&head.as_str()))
+}
+
+pub fn uses_apps(command: &str) -> bool {
+    only_uses(command, &["open", "osascript", "shortcuts", "echo", "sleep"])
+}
+
 pub fn runs_code(command: &str) -> bool {
     let heads = heads(command);
     hides(command, &heads)
@@ -431,7 +413,7 @@ pub fn ruins(command: &str) -> bool {
         })
 }
 
-fn missing(command: &str) -> Option<String> {
+pub fn missing(command: &str, folder: &Path) -> Option<String> {
     const SPECIAL: &[char] = &[
         '|', ';', '&', '$', '`', '*', '?', '[', '{', '\\', '\'', '"', '<', '>', '\n',
     ];
@@ -442,7 +424,7 @@ fn missing(command: &str) -> Option<String> {
     let home = crate::files::home()?;
     let gone = words
         .filter(|word| !word.starts_with('-'))
-        .map(|name| home.join(name.strip_prefix("~/").unwrap_or(name)))
+        .map(|name| name.strip_prefix("~/").map_or_else(|| folder.join(name), |name| home.join(name)))
         .find(|path| path.symlink_metadata().is_err())?;
     let parts: Vec<_> = gone.iter().skip(1).collect();
     let near = (0..parts.len())
@@ -458,7 +440,7 @@ fn missing(command: &str) -> Option<String> {
     ))
 }
 
-fn linux_only(text: &str) -> bool {
+pub fn linux_only(text: &str) -> bool {
     cfg!(target_os = "macos")
         && [
             "illegal option",
@@ -469,64 +451,6 @@ fn linux_only(text: &str) -> bool {
         ]
         .iter()
         .any(|sign| text.contains(sign))
-}
-
-pub fn run(command: &str, stop: &AtomicBool) -> Result<String, String> {
-    if let Some(problem) = missing(command) {
-        return Err(problem);
-    }
-    let mut process = shell(command);
-    if let Some(home) = crate::files::home().filter(|home| std::fs::read_dir(home).is_ok()) {
-        process.current_dir(home);
-    }
-    let mut child = process
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("The command could not start: {e}"))?;
-    let (output, errors) = (gather(child.stdout.take()), gather(child.stderr.take()));
-    let started = Instant::now();
-    let ended = loop {
-        match child.try_wait() {
-            Ok(Some(status)) if status.success() => break "finished".to_string(),
-            Ok(Some(status)) => break format!("failed ({status})"),
-            Ok(None) if started.elapsed() < RUN_TIME && !stop.load(Ordering::Relaxed) => {
-                std::thread::sleep(Duration::from_millis(80));
-            }
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                break if stop.load(Ordering::Relaxed) {
-                    "was stopped by the user".to_string()
-                } else {
-                    "was stopped after two minutes".to_string()
-                };
-            }
-        }
-    };
-    let mut text = String::new();
-    let waited = Instant::now();
-    for stream in [output, errors] {
-        while !stream.done.load(Ordering::Acquire) && waited.elapsed() < Duration::from_secs(2) {
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        text.push_str(&String::from_utf8_lossy(&stream.bytes.lock()));
-    }
-    let text = shortened(text.trim());
-    Ok(if text.is_empty() {
-        format!("It {ended} and printed nothing.")
-    } else {
-        format!(
-            "It {ended} and printed:\n```\n{}\n```{}",
-            text.replace("```", "'''"),
-            if linux_only(&text) {
-                "\nThat option is from Linux. Use the BSD form that macOS has."
-            } else {
-                ""
-            }
-        )
-    })
 }
 
 #[cfg(test)]

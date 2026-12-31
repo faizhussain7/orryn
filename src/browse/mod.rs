@@ -5,7 +5,13 @@ pub mod host;
 #[path = "phone.rs"]
 pub mod host;
 
+pub mod asked;
+mod hand;
+mod marks;
 mod more;
+mod paper;
+mod parts;
+mod tabs;
 
 use std::time::{Duration, Instant};
 
@@ -14,28 +20,61 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::screen::Screen;
+use crate::web::{Search, Since};
 
 #[cfg(not(any(target_os = "android", target_os = "macos", target_os = "windows")))]
 pub mod host {
     use std::time::Duration;
 
+    use super::Touch;
+
+    const NONE: &str = "There is no built-in browser on this device";
+
     pub fn go(_: &str) -> Result<(), String> {
-        Err("There is no built-in browser on this device".into())
+        Err(NONE.into())
     }
 
     pub fn run(_: &str, _: Duration) -> Result<String, String> {
-        Err("There is no built-in browser on this device".into())
+        Err(NONE.into())
+    }
+
+    pub fn ask(_: u64, _: &serde_json::Value, _: Duration) -> Result<String, String> {
+        Err(NONE.into())
+    }
+
+    pub fn ask_parts(_: &serde_json::Value) -> Vec<(u64, String)> {
+        Vec::new()
+    }
+
+    pub fn touch(_: &Touch) -> bool {
+        false
+    }
+
+    pub fn tab(_: u64) {}
+
+    pub fn drop_tab(_: u64) {}
+
+    pub fn paper() -> Option<String> {
+        None
     }
 
     pub fn wipe() {}
 
     pub fn shot() -> Result<Vec<u8>, String> {
-        Err("There is no built-in browser on this device".into())
+        Err(NONE.into())
     }
 
     pub fn download(_: &str) -> Result<String, String> {
-        Err("There is no built-in browser on this device".into())
+        Err(NONE.into())
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Touch {
+    Click(hand::Spot),
+    Move(hand::Spot),
+    Drag(hand::Spot, hand::Spot),
+    Enter,
 }
 
 pub const READY: bool = cfg!(any(
@@ -51,6 +90,7 @@ const SETTLE: Duration = Duration::from_secs(if PHONE { 8 } else { 6 });
 const SCRIPT: Duration = Duration::from_secs(4);
 const SEARCH: &str = "https://duckduckgo.com/?q=";
 const PAUSE: Duration = Duration::from_millis(250);
+const QUICK: Duration = Duration::from_millis(120);
 
 #[derive(Debug, Clone, Default)]
 pub struct View {
@@ -70,6 +110,7 @@ static VIEW: Mutex<View> = Mutex::new(View {
     title: String::new(),
     doing: String::new(),
 });
+static PAPER: Mutex<Option<String>> = Mutex::new(None);
 static WAKE: Mutex<Option<crate::agent::Wake>> = Mutex::new(None);
 
 pub fn view() -> View {
@@ -101,9 +142,12 @@ struct State {
     size: u64,
 }
 
-fn script(request: &Value) -> Result<Value, String> {
-    let reply = host::run(&format!("({EXPLORE})({request})"), SCRIPT)?;
-    let mut value: Value = serde_json::from_str(&reply).unwrap_or(Value::Null);
+pub fn page_script(request: &Value) -> String {
+    format!("({EXPLORE})({request})")
+}
+
+fn parsed(reply: &str) -> Result<Value, String> {
+    let mut value: Value = serde_json::from_str(reply).unwrap_or(Value::Null);
     if let Some(inner) = value.as_str() {
         value = serde_json::from_str(inner).unwrap_or(Value::Null);
     }
@@ -114,9 +158,26 @@ fn script(request: &Value) -> Result<Value, String> {
     }
 }
 
+fn ask(part: u64, request: &Value) -> Result<Value, String> {
+    parsed(&host::ask(part, request, SCRIPT)?)
+}
+
+fn script(request: &Value) -> Result<Value, String> {
+    ask(0, request)
+}
+
 fn state() -> Result<State, String> {
     let value = script(&json!({ "op": "state" }))?;
     serde_json::from_value(value).map_err(|e| e.to_string())
+}
+
+fn short(text: &str, most: usize) -> String {
+    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if line.chars().count() > most {
+        format!("{}…", line.chars().take(most).collect::<String>())
+    } else {
+        line
+    }
 }
 
 fn settle(leaving: bool, most: Duration) -> Option<State> {
@@ -126,6 +187,10 @@ fn settle(leaving: bool, most: Duration) -> Option<State> {
     let mut size = u64::MAX;
     while started.elapsed() < most {
         std::thread::sleep(PAUSE);
+        if let Some(url) = host::paper() {
+            *PAPER.lock() = Some(url);
+            break;
+        }
         let Ok(now) = state() else {
             calm = 0;
             continue;
@@ -163,8 +228,11 @@ fn limits(op: &str, find: &str) -> Value {
 }
 
 fn read(op: &str, find: &str) -> Result<Screen, String> {
-    let value = script(&limits(op, find))?;
-    let screen: Screen = serde_json::from_value(value).map_err(|e| e.to_string())?;
+    let paper = PAPER.lock().take();
+    let screen = match paper {
+        Some(url) => paper::read(&url, find)?,
+        None => parts::read(op, find)?,
+    };
     change(|view| {
         view.url.clone_from(&screen.url);
         view.title.clone_from(&screen.title);
@@ -248,13 +316,16 @@ pub fn named_in(prompt: &str, url: &str) -> bool {
             .any(|word| word == site)
 }
 
-pub fn search_for(query: &str) -> String {
-    format!("{SEARCH}{}", crate::web::url_encode(query.trim()))
+pub fn search_for(search: &Search) -> String {
+    let date = search.since.letter().map(|letter| format!("&df={letter}")).unwrap_or_default();
+    format!("{SEARCH}{}{date}", crate::web::url_encode(search.words.trim()))
 }
 
-pub fn searched(url: &str) -> Option<String> {
-    let words = url.strip_prefix(SEARCH)?;
-    Some(crate::web::url_decode(words.split('&').next()?))
+pub fn searched(url: &str) -> Option<Search> {
+    let mut asked = url.strip_prefix(SEARCH)?.split('&');
+    let words = crate::web::url_decode(asked.next()?);
+    let since = asked.find_map(|part| part.strip_prefix("df=")).map(Since::named).unwrap_or_default();
+    Some(Search { words, since })
 }
 
 pub fn open(url: &str, find: &str) -> Result<Screen, String> {
@@ -263,19 +334,35 @@ pub fn open(url: &str, find: &str) -> Result<Screen, String> {
     }
     let _busy = Busy::new(&searched(url).map_or_else(
         || format!("Opening {}", host_of(url)),
-        |words| format!("Searching for {words}"),
+        |search| format!("Searching for {}", search.words),
     ));
-    let old = VIEW.lock().live;
+    if VIEW.lock().live {
+        let _ = script(&json!({ "op": "leave" }));
+    } else {
+        tabs::forget();
+    }
+    load(url, find)
+}
+
+fn open_fresh(url: &str, find: &str) -> Result<Screen, String> {
+    let _busy = Busy::new(&format!("Opening {}", host_of(url)));
+    load(url, find)
+}
+
+fn load(url: &str, find: &str) -> Result<Screen, String> {
     change(|view| {
         view.live = true;
         view.url = url.to_string();
         view.title.clear();
     });
-    if old {
-        let _ = script(&json!({ "op": "leave" }));
-    }
+    asked::forget();
+    hand::forget();
     host::go(url)?;
-    let state = settle(true, LOAD).ok_or("The page did not load")?;
+    let state = settle(true, LOAD);
+    if PAPER.lock().is_some() {
+        return read("open", find);
+    }
+    let state = state.ok_or("The page did not load")?;
     let same = state.url.split('#').next() == url.split('#').next();
     if !state.url.starts_with("http") || state.left && !same {
         return Err("The page did not load".into());
@@ -288,6 +375,7 @@ pub use more::{ACTIONS, Request, asks_first, reads_only, run as extra, take_shot
 pub use more::{downloaded, downloading};
 
 pub fn wipe() {
+    tabs::rest();
     host::wipe();
 }
 
@@ -295,41 +383,50 @@ pub fn look() -> Result<Screen, String> {
     read("look", "")
 }
 
-fn act(request: &Value, doing: &str) -> Result<Screen, String> {
+fn act(doing: &str, most: Duration, work: impl FnOnce() -> Result<(), String>) -> Result<Screen, String> {
     if !VIEW.lock().live {
         return Err("The browser is closed. Use browse to open a page".into());
     }
     let _busy = Busy::new(doing);
-    script(request)?;
-    settle(false, SETTLE);
+    work()?;
+    if most.is_zero() {
+        std::thread::sleep(QUICK);
+    } else {
+        settle(false, most);
+    }
     look()
 }
 
 pub fn tap(item: usize) -> Result<Screen, String> {
-    act(&json!({ "op": "tap", "item": item }), "Pressing")
+    let mark = marks::find(item)?;
+    act("Pressing", SETTLE, || hand::press(&mark))
 }
 
-pub fn type_text(item: usize, text: &str) -> Result<Screen, String> {
-    act(
-        &json!({ "op": "type", "item": item, "text": text }),
-        "Typing",
-    )
+pub fn tap_at(x: u16, y: u16) -> Result<Screen, String> {
+    act("Pressing", SETTLE, || hand::press_at(x, y))
+}
+
+pub fn type_text(item: usize, text: &str, more: bool) -> Result<Screen, String> {
+    let mark = marks::find(item)?;
+    act("Typing", if more { Duration::ZERO } else { SETTLE }, || hand::write(&mark, text))
+}
+
+pub fn drag(from: usize, to: usize) -> Result<Screen, String> {
+    let (from, to) = (marks::find(from)?, marks::find(to)?);
+    act("Dragging", SETTLE, || hand::drag(&from, &to))
 }
 
 pub fn press(key: &str) -> Result<Screen, String> {
-    act(
-        &json!({ "op": key, "screens": 2 }),
-        if key.starts_with("scroll") {
-            "Scrolling"
-        } else {
-            "Pressing"
-        },
-    )
+    if key == "enter" {
+        return act("Pressing", SETTLE, hand::enter);
+    }
+    let doing = if key.starts_with("scroll") { "Scrolling" } else { "Pressing" };
+    act(doing, SETTLE, || script(&json!({ "op": key, "screens": 2 })).map(|_| ()))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{address, host_of, named_in, search_for, searched};
+    use super::{Search, Since, address, host_of, named_in, search_for, searched};
 
     #[test]
     fn addresses_are_told_from_words() {
@@ -352,8 +449,10 @@ mod tests {
 
     #[test]
     fn searches_are_read_back() {
-        let url = search_for("running shoes & socks");
-        assert_eq!(searched(&url).as_deref(), Some("running shoes & socks"));
+        for since in [Since::Any, Since::Week] {
+            let search = Search { words: "running shoes & socks".into(), since };
+            assert_eq!(searched(&search_for(&search)), Some(search));
+        }
         assert_eq!(searched("https://wikipedia.org"), None);
     }
 

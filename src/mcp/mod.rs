@@ -1,5 +1,6 @@
 pub mod add;
 mod http;
+pub mod shares;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod local;
 pub mod signin;
@@ -20,7 +21,10 @@ use serde_json::{Value, json};
 use crate::agent::Wake;
 use crate::skills::served::Served;
 use crate::state::SharedState;
+use shares::Share;
 use signin::{Client, Pass};
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub use local::{find as find_program, folders as program_folders};
 pub use wire::plain;
 
 pub const LOCAL: bool = cfg!(any(target_os = "macos", target_os = "windows", target_os = "linux"));
@@ -95,6 +99,8 @@ pub struct Server {
     pub rules: BTreeMap<String, Rule>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skills: Vec<Served>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shares: Vec<Share>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub trusted: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -113,6 +119,7 @@ impl Server {
             tools: Vec::new(),
             rules: BTreeMap::new(),
             skills: Vec::new(),
+            shares: Vec::new(),
             trusted: BTreeMap::new(),
             client: None,
             pass: None,
@@ -186,6 +193,7 @@ impl Server {
                 env.values_mut().for_each(String::clear);
                 bare.tools.clear();
                 bare.skills.clear();
+                bare.shares.clear();
             }
         }
         bare
@@ -260,7 +268,7 @@ pub struct Answer {
 trait Link: Send + Sync {
     fn ask(&self, method: &str, params: Value, extra: &[(String, String)], stop: &AtomicBool) -> Result<Value, Fault>;
     fn mirrors(&self) -> bool;
-    fn skills(&self) -> bool;
+    fn can(&self) -> wire::Can;
 }
 
 struct Line {
@@ -422,40 +430,50 @@ fn through<T>(
     }
 }
 
-fn listed(link: &dyn Link, stop: &AtomicBool) -> Result<Vec<Tool>, Fault> {
-    let mut tools: Vec<Tool> = Vec::new();
+fn pages(link: &dyn Link, method: &str, stop: &AtomicBool, mut more: impl FnMut(&Value) -> bool) -> Result<(), Fault> {
     let mut params = json!({});
     for _ in 0..MOST_PAGES {
-        let page = link.ask("tools/list", params, &[], stop)?;
-        for tool in wire::tools(&page, link.mirrors()) {
+        let page = link.ask(method, params, &[], stop)?;
+        let wanted = more(&page);
+        match page["nextCursor"].as_str().filter(|_| wanted) {
+            Some(cursor) => params = json!({ "cursor": cursor }),
+            None => break,
+        }
+    }
+    Ok(())
+}
+
+fn listed(link: &dyn Link, stop: &AtomicBool) -> Result<Vec<Tool>, Fault> {
+    let mut tools: Vec<Tool> = Vec::new();
+    let outcome = pages(link, "tools/list", stop, |page| {
+        for tool in wire::tools(page, link.mirrors()) {
             if tools.len() < MOST_TOOLS && !tools.iter().any(|known| known.name == tool.name) {
                 tools.push(tool);
             }
         }
-        match page["nextCursor"].as_str().filter(|_| tools.len() < MOST_TOOLS) {
-            Some(cursor) => params = json!({ "cursor": cursor }),
-            None => break,
-        }
+        tools.len() < MOST_TOOLS
+    });
+    match outcome {
+        Err(Fault::Rpc { code: wire::NO_METHOD, .. }) if link.can().prompts || link.can().files => {}
+        outcome => outcome?,
     }
     Ok(tools)
 }
 
 fn taught(link: &dyn Link, stop: &AtomicBool) -> Option<Vec<Served>> {
     let mut skills: Vec<Served> = Vec::new();
-    let mut params = json!({});
-    for _ in 0..if link.skills() { MOST_PAGES } else { 0 } {
-        let page = link.ask("skills/list", params, &[], stop).ok()?;
-        for skill in page["skills"].as_array()?.iter().filter_map(Served::of) {
+    if !link.can().skills {
+        return Some(skills);
+    }
+    let outcome = pages(link, "skills/list", stop, |page| {
+        for skill in page["skills"].as_array().into_iter().flatten().filter_map(Served::of) {
             if skills.len() < MOST_SKILLS && !skills.iter().any(|known| known.uri == skill.uri) {
                 skills.push(skill);
             }
         }
-        match page["nextCursor"].as_str().filter(|_| skills.len() < MOST_SKILLS) {
-            Some(cursor) => params = json!({ "cursor": cursor }),
-            None => break,
-        }
-    }
-    Some(skills)
+        skills.len() < MOST_SKILLS
+    });
+    outcome.ok().map(|()| skills)
 }
 
 pub fn ask(id: &str, method: &str, params: Value, state: &SharedState) -> Result<Value, String> {
@@ -480,12 +498,15 @@ pub fn connect(id: &str, state: &SharedState, asked: bool) {
 fn join(id: &str, state: &SharedState, stop: &Arc<AtomicBool>, asked: bool) -> Phase {
     let mut entered = false;
     loop {
-        match through(id, state, stop, |link, _| Ok((listed(link, stop)?, taught(link, stop)))) {
-            Ok((tools, skills)) => {
+        match through(id, state, stop, |link, _| Ok((listed(link, stop)?, taught(link, stop), shares::listed(link, stop)))) {
+            Ok((tools, skills, shares)) => {
                 state.write().change_server(id, |server| {
                     server.learn(tools);
                     if let Some(skills) = skills {
                         server.skills = skills;
+                    }
+                    if let Some(shares) = shares {
+                        server.shares = shares;
                     }
                 });
                 return Phase::Ready;

@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use super::pointer::{Area, Look, Picture, Pointer, Spot};
 use super::spot::Share;
-use crate::agent::Stop;
+use crate::agent::{Answer, Stop};
 use crate::files::{self, Saved};
 use crate::state::shared_state;
 use crate::tools::Approval;
@@ -65,12 +65,25 @@ pub enum Mode {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Button {
+    pub title: String,
+    pub code: i64,
+    pub main: bool,
+}
+
+impl From<crate::tools::Button> for Button {
+    fn from(button: crate::tools::Button) -> Self {
+        Self { title: button.title, code: button.answer.code(), main: button.main }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Card {
     pub id: u64,
     pub title: String,
     pub text: String,
     pub note: String,
-    pub accept: String,
+    pub buttons: Vec<Button>,
     pub beside: Option<Area>,
 }
 
@@ -112,7 +125,7 @@ impl Shown {
     }
 }
 
-type Reply = Box<dyn FnOnce(bool) + Send>;
+type Reply = Box<dyn FnOnce(Answer) + Send>;
 
 #[derive(Default)]
 struct Show {
@@ -225,7 +238,7 @@ impl Show {
         }
         self.yours(false);
         self.shown.mode = Mode::Work;
-        self.shown.title = "Waiting for your OK".into();
+        self.shown.title = if approval.choices.is_empty() { "Waiting for your OK" } else { "Waiting for your answer" }.into();
         self.shown.sub.clear();
         self.pointer.look = Look::Full;
         let mut lines = approval.text.lines().map(|line| cut(line, SUB)).filter(|line| !line.is_empty());
@@ -235,7 +248,7 @@ impl Show {
             title: step.map_or_else(|| approval.title.to_string(), |step| format!("{step}?")),
             text: lines.collect::<Vec<_>>().join("\n"),
             note: approval.note.clone().unwrap_or_default(),
-            accept: approval.accept.into(),
+            buttons: approval.buttons("Not now").into_iter().map(Button::from).collect(),
             beside: self.pointer.holding(),
         });
         self.reply = Some(reply);
@@ -336,14 +349,7 @@ impl Show {
         if self.shown.mode != Mode::Done {
             return;
         }
-        let failed: Vec<&String> = outcomes.iter().filter_map(|outcome| outcome.as_ref().err()).collect();
-        let well: Vec<&String> = outcomes.iter().flatten().collect();
-        let (title, sub) = match (well.as_slice(), failed.as_slice()) {
-            ([only], []) => ((*only).clone(), String::new()),
-            (all, []) => (format!("{} files are as they were before", all.len()), String::new()),
-            ([], [first, ..]) => ("That was not undone".into(), (*first).clone()),
-            (_, [first, ..]) => ("Not all of it was undone".into(), (*first).clone()),
-        };
+        let (title, sub) = files::told(outcomes);
         self.tell(now, &title, &sub);
     }
 
@@ -558,7 +564,7 @@ pub fn lost(problem: &str) {
     change(|show| show.lost(problem));
 }
 
-pub fn ask(stop: &Stop, approval: &Approval, reply: impl FnOnce(bool) + Send + 'static) {
+pub fn ask(stop: &Stop, approval: &Approval, reply: impl FnOnce(Answer) + Send + 'static) {
     change(|show| show.ask(stop, approval, Box::new(reply)));
 }
 
@@ -566,9 +572,9 @@ pub fn answered(id: u64) {
     change(|show| show.answered(now(), id));
 }
 
-pub fn answer(id: u64, yes: bool) {
+pub fn answer(id: u64, code: i64) {
     if let Some(reply) = change(|show| show.answer(now(), id)) {
-        reply(yes);
+        reply(Answer::from_code(code));
     }
 }
 
@@ -594,9 +600,8 @@ pub fn close() {
 
 pub fn undo() {
     let saved = change(|show| show.undo(now()));
-    let outcomes: Vec<_> =
-        saved.iter().map(|one| files::undo(&one.path, &one.written, one.before.as_deref())).collect();
-    if !outcomes.is_empty() {
+    if !saved.is_empty() {
+        let outcomes = files::undo(&saved);
         change(|show| show.undone(now(), &outcomes));
     }
 }
@@ -671,7 +676,7 @@ mod tests {
     const PLACE: Place = Place { display: 1, area: [900.0, 600.0, 96.0, 32.0], room: [1440.0, 900.0] };
 
     fn asking(id: u64) -> Approval {
-        Approval { id, title: "Press “Send”?", text: "In Mail".into(), note: None, accept: "Send", always: None, rest: true }
+        Approval { id, title: "Press “Send”?", text: "In Mail".into(), note: None, accept: "Send", always: None, rest: true, choices: Vec::new() }
     }
 
     fn working() -> (Show, Stop) {
@@ -740,16 +745,23 @@ mod tests {
         show.aim(1.0, &PLACE);
         let said = std::sync::Arc::new(Mutex::new(Vec::new()));
         let heard = said.clone();
-        show.ask(&stop, &asking(7), Box::new(move |yes| heard.lock().push(yes)));
+        show.ask(&stop, &asking(7), Box::new(move |answer| heard.lock().push(answer)));
         let card = show.view(1.2).0.card.unwrap();
-        assert_eq!((card.id, card.beside, card.accept.as_str()), (7, Some(PLACE.area), "Send"));
+        let buttons: Vec<(&str, i64)> = card.buttons.iter().map(|one| (one.title.as_str(), one.code)).collect();
+        assert_eq!((card.id, card.beside), (7, Some(PLACE.area)));
+        assert_eq!(buttons, [("Send", 1), ("Not now", 0)]);
         assert!(show.answer(1.2, 6).is_none());
         assert!(!show.agrees(1.2));
-        show.answer(1.2, 7).unwrap()(true);
+        show.answer(1.2, 7).unwrap()(Answer::Yes);
         assert!(show.answer(1.2, 7).is_none());
         assert!(show.agrees(1.5) && !show.agrees(9.0));
-        assert_eq!(*said.lock(), [true]);
+        assert_eq!(*said.lock(), [Answer::Yes]);
         assert!(show.view(1.3).0.card.is_none());
+        show.ask(&stop, &Approval::question(9, "Which one?", &["Red".into(), "Blue".into()]), Box::new(|_| {}));
+        let card = show.view(1.4).0.card.unwrap();
+        let codes: Vec<Answer> = card.buttons.iter().map(|one| Answer::from_code(one.code)).collect();
+        assert_eq!(codes, [Answer::Pick(0), Answer::Pick(1), Answer::Yes]);
+        show.answered(1.4, 9);
         show.ask(&Stop::default(), &asking(8), Box::new(|_| {}));
         assert!(show.view(1.4).0.card.is_none());
     }

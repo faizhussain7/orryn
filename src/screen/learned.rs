@@ -48,7 +48,7 @@ fn one_of_many(item: &Item, all: &[Item]) -> bool {
 
 fn settled(on: &mut Target, all: &[Item], changing: &mut Vec<String>) -> Option<()> {
     if let Target::Item(number) = *on {
-        let item = all.get(number.checked_sub(1)?)?;
+        let item = &all[super::position(all, number)?];
         if item.label.is_empty() || named(&item.label, all) != Ok(number) {
             return None;
         }
@@ -175,11 +175,9 @@ mod tests {
         let item = |label: &str, place: [i32; 4]| Item {
             kind: "button".into(),
             label: label.into(),
-            value: String::new(),
             tap: true,
-            edit: false,
-            tag: String::new(),
             place: Some(place),
+            ..Item::default()
         };
         let all = [
             item("Ana", [0, 100, 1000, 80]),

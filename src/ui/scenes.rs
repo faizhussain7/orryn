@@ -39,6 +39,22 @@ pub const SCENES: &[Scene] = &[
         app.composer = rune::TextEdit::new("/");
         app.composer.focused = true;
     }),
+    ("input-files", |app| {
+        conversation(app);
+        services(app);
+        app.composer = rune::TextEdit::new("Compare it with @");
+        app.composer.focused = true;
+    }),
+    ("shares", |app| {
+        conversation(app);
+        services(app);
+        app.sheet = Some(Sheet::Shares);
+    }),
+    ("share-fill", |app| {
+        conversation(app);
+        services(app);
+        super::shares::sample(app, "notion", "weekly_review");
+    }),
     ("input-set", |app| {
         conversation(app);
         app.chat.attachment = Some(("lease.pdf".into(), "A lease".into()));
@@ -119,6 +135,7 @@ pub const SCENES: &[Scene] = &[
         app.rewriting = rune::TextEdit::new("How is my device doing, and what should I do next week?");
     }),
     ("chat-versions", versions),
+    ("chat-branch", parted),
     ("chat-lesson", lesson),
     ("chat-app", service_page),
     ("chat-largest", |app| {
@@ -167,6 +184,14 @@ pub const SCENES: &[Scene] = &[
     ("set-routine-new", |app| {
         setting(app, Page::Routines);
         app.draft = Some(super::settings::Draft::sample());
+    }),
+    ("set-routine-change", |app| {
+        use crate::routines::{Routine, Start, Watch};
+
+        clouds(app);
+        setting(app, Page::Routines);
+        let start = Start::Change(Watch::Page("https://example.com/jobs".into()));
+        app.draft = Some(super::settings::Draft::new(&Routine::new("New jobs", "Tell me which of these suit me", start)));
     }),
     ("set-cloud", |app| setting(app, Page::Cloud)),
     ("set-cloud-key", |app| {
@@ -312,8 +337,97 @@ pub const SCENES: &[Scene] = &[
                 accept: "Send",
                 always: Some(crate::tools::Always::Cloud(crate::cloud::Kind::Memories)),
                 rest: false,
+                choices: Vec::new(),
             });
         }
+    }),
+    ("chat-choices", |app| {
+        asks(app, crate::tools::Approval::question(1, "Which photos should I put in the album?", &["Only the ones from Rome", "The whole trip", "The best twenty"].map(String::from)));
+    }),
+    ("chat-plan-first", |app| {
+        asks(app, crate::tools::Approval {
+            id: 1,
+            title: crate::agent::first::TITLE,
+            text: "1. Make the folder Documents/Trips/Rome\n2. Move the 14 tickets and bookings from Downloads into it\n3. Write a list of them in Rome.md".into(),
+            note: Some("Nothing has changed yet. To change the plan, say or type what should be different.".into()),
+            accept: "Start",
+            always: None,
+            rest: false,
+            choices: Vec::new(),
+        });
+    }),
+    ("chat-changed", |app| {
+        conversation(app);
+        let saved = |path: &str, written: Option<&str>, before: Option<&str>| crate::files::Saved {
+            path: path.into(),
+            written: written.unwrap_or_default().into(),
+            before: before.map(String::from),
+        };
+        let message = &mut app.chat.messages[1];
+        message.body = "The tickets are in Documents/Trips/Rome, and Rome.md lists them.".into();
+        message.blocks = vec![
+            UiBlock::Changed {
+                command: "mv Downloads/*.pdf Documents/Trips/Rome/".into(),
+                files: vec![
+                    saved("Documents/Trips/Rome/train.pdf", Some("a"), None),
+                    saved("Documents/Trips/Rome/hotel.pdf", Some("b"), None),
+                    saved("Downloads/train.pdf", None, Some("c")),
+                    saved("Downloads/hotel.pdf", None, Some("d")),
+                    saved("Documents/Trips/list.txt", Some("e"), Some("f")),
+                ],
+                left: 0,
+            },
+            UiBlock::Changed { command: "write Rome.md".into(), files: vec![saved("Documents/Trips/Rome/Rome.md", Some("g"), None)], left: 0 },
+        ];
+    }),
+    ("chat-trial", |app| {
+        conversation(app);
+        tried(app);
+    }),
+    ("bench", |app| {
+        conversation(app);
+        tried(app);
+        app.sheet = Some(Sheet::Bench);
+    }),
+    ("notebook", |app| {
+        use crate::files::Piece;
+        conversation(app);
+        let bars = [30, 55, 42, 88, 71, 96, 64].iter().enumerate();
+        let chart = image::RgbImage::from_fn(560, 240, |x, y| {
+            let inside = bars.clone().any(|(at, tall)| (x / 80) as usize == at && x % 80 > 14 && y > 236 - tall * 2);
+            image::Rgb(if inside { [214, 150, 58] } else { [250, 249, 246] })
+        });
+        let mut png = Vec::new();
+        let _ = chart.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png);
+        app.book.name = "Rain in June".into();
+        app.book.pieces = Some(Ok(vec![
+            Piece::Text("## Rain in June\nHow much fell each day, in millimetres.".into()),
+            Piece::Code { language: "python".into(), source: "days = [3, 5, 4, 9, 7, 10, 6]\nprint(sum(days), max(days))".into() },
+            Piece::Output("44 10".into()),
+            Piece::Code { language: "python".into(), source: "plot(days)".into() },
+            Piece::Picture(png.into()),
+        ]));
+        app.sheet = Some(Sheet::Book);
+    }),
+    ("bench-empty", |app| {
+        conversation(app);
+        app.sheet = Some(Sheet::Bench);
+    }),
+    ("set-rules", |app| {
+        use crate::house::{About, HouseRule};
+        {
+            let mut state = app.state.write();
+            for (about, name, allow) in [
+                (About::Folder, "Documents/Work", true),
+                (About::Site, "example.com", false),
+                (About::App, "Calendar", true),
+            ] {
+                state.settings.house.set(HouseRule { about, name: name.into(), allow });
+            }
+            state.settings.plan_first = true;
+        }
+        setting(app, Page::Assistant);
+        app.rule = Some(super::settings::RuleForm::typed(About::Site, true, "news.example.org"));
     }),
     ("set-mcp", |app| setting(app, Page::Mcp)),
     ("set-mcp-open", |app| {
@@ -369,6 +483,13 @@ pub const SCENES: &[Scene] = &[
         setting(app, Page::Skills);
         app.shelf.open = Some("weekly-report".into());
     }),
+    ("set-skill-limits", |app| {
+        skills(app);
+        app.state.write().limit_skill("weekly-report", crate::skills::limits::Power::Web, false);
+        setting(app, Page::Skills);
+        app.shelf.open = Some("weekly-report".into());
+        app.shelf.limiting = true;
+    }),
     ("set-skills-served", |app| {
         skills(app);
         services(app);
@@ -391,14 +512,49 @@ pub const SCENES: &[Scene] = &[
     }),
     ("set-skill-add", |app| {
         setting(app, Page::Skills);
-        app.shelf = super::settings::Shelf::sample(vec![crate::skills::Draft {
+        let skills = vec![crate::skills::Draft {
             name: "meeting-notes".into(),
             about: "Turns rough meeting notes into decisions, owners and dates. Use when the user pastes notes from a meeting.".into(),
             source: "github.com/example/skills".into(),
             own: false,
             warnings: vec!["It has 1 script. Add it only if you trust who made it".into()],
             files: vec![("SKILL.md".into(), Vec::new()), ("scripts/tidy.py".into(), Vec::new())],
-        }]);
+        }];
+        app.shelf = super::settings::Shelf::sample(crate::bundle::Bundle { skills, ..Default::default() });
+    }),
+    ("set-bundle", |app| {
+        use crate::skills::limits::{Limits, Power};
+        setting(app, Page::Skills);
+        let skill = |name: &str, about: &str| crate::skills::Draft {
+            name: name.into(),
+            about: about.into(),
+            source: "github.com/example/team-starter".into(),
+            own: false,
+            warnings: Vec::new(),
+            files: vec![("SKILL.md".into(), Vec::new())],
+        };
+        let way = crate::mcp::Way::Link { url: "https://mcp.linear.app/mcp".into(), headers: Default::default() };
+        let start = crate::routines::Start::Time;
+        let mut morning = crate::routines::Routine::new("Monday plan", "Look at my open tasks in Linear and write a short plan for the week.", start);
+        (morning.at, morning.days, morning.on) = (Some(8 * 60 + 30), 1, false);
+        app.shelf = super::settings::Shelf::sample(crate::bundle::Bundle {
+            name: "team-starter".into(),
+            about: "What a new colleague needs on the first day".into(),
+            maker: "Example Team".into(),
+            source: "github.com/example/team-starter".into(),
+            skills: vec![skill("meeting-notes", "Turns rough meeting notes into decisions, owners and dates")],
+            services: vec![crate::mcp::Server::new("Linear", way)],
+            routines: vec![morning],
+            limits: [("meeting-notes".to_string(), Limits::from([Power::Web]))].into(),
+            notes: Vec::new(),
+        });
+    }),
+    ("set-bundle-make", |app| {
+        services(app);
+        skills(app);
+        routines(app);
+        setting(app, Page::Skills);
+        app.shelf.making = Some(super::settings::Making::sample("team-starter", "weekly-report", "notion"));
     }),
     ("set-activity", |app| {
         done(app);
@@ -573,6 +729,7 @@ pub const SCENES: &[Scene] = &[
     ("set-permissions", |app| setting(app, Page::Permissions)),
     ("set-storage", |app| {
         app.disk = super::Disk { models: 5_900_000_000, partial: 420_000_000, update: 96_000_000 };
+        app.bench.measured(38_400_000);
         app.unfolded = Some("Speed limit");
         setting(app, Page::Storage);
     }),
@@ -657,6 +814,7 @@ pub const SCENES: &[Scene] = &[
             accept: "Send",
             always: None,
             rest: false,
+            choices: Vec::new(),
         };
         show::ask(&work.0, &ask, |_| {});
         std::mem::forget(work);
@@ -733,6 +891,7 @@ pub const SCENES: &[Scene] = &[
                 accept: "Send",
                 always: None,
                 rest: false,
+                choices: Vec::new(),
             });
         }
     }),
@@ -866,6 +1025,7 @@ fn shelf(app: &mut App) {
         one("5", "Spanish phrases for the trip", 4, false, Some("Travel")),
         one("6", "Why is the sky blue?", 20, false, None),
     ];
+    app.state.write().sessions[2].parted = Some(crate::state::Parted { chat: "6".into(), ..Default::default() });
 }
 
 fn work(app: &mut App) {
@@ -953,7 +1113,16 @@ fn versions(app: &mut App) {
     app.chat.edited_sample();
 }
 
+fn parted(app: &mut App) {
+    conversation(app);
+    app.chat.persist(&app.state);
+    let reply = app.chat.messages.iter().find(|message| !message.user).map_or(0, |message| message.id);
+    app.chat.branch(reply, &app.state);
+}
+
 fn routines(app: &mut App) {
+    use crate::routines::{Start, Watch};
+
     let one = |name: &str, ask: &str, at, days, on| crate::routines::Routine {
         id: name.into(),
         name: name.into(),
@@ -961,11 +1130,15 @@ fn routines(app: &mut App) {
         at,
         days,
         on,
-        ran: 0,
+        ..Default::default()
     };
+    let start = |name: &str, ask: &str, start| crate::routines::Routine { id: name.into(), ..crate::routines::Routine::new(name, ask, start) };
     app.state.write().settings.routines = vec![
         one("Good morning", "What is on my calendar today, and how much battery do I have?", Some(450), 0b001_1111, true),
         one("Leaving home", "What is my next event, and where is it?", None, 0, true),
+        start("Drink some water", "", Start::Every(120)),
+        start("New jobs", "Tell me which of these suit me", Start::Change(Watch::Page("https://example.com/jobs".into()))),
+        start("Check my changes", "Run the tests of the project I changed and fix what fails", Start::Work(String::new())),
     ];
 }
 
@@ -1112,10 +1285,26 @@ fn services(app: &mut App) {
     notion.set_rule("search", Rule::Allow);
     notion.set_rule("fetch", Rule::Allow);
     notion.set_rule("move_pages", Rule::Off);
+    notion.shares = shared();
     let linear = one("linear", "Linear", "https://mcp.linear.app/mcp", Vec::new());
     set("notion", Phase::Ready);
     set("linear", Phase::SignIn);
     app.state.write().servers = vec![notion, linear];
+}
+
+fn shared() -> Vec<crate::mcp::shares::Share> {
+    use crate::mcp::shares::{Field, Kind, Share};
+    let one = |kind, key: &str, title: &str, about: &str| Share { kind, key: key.into(), title: title.into(), about: about.into(), ..Share::default() };
+    let field = |name: &str, about: &str, needed| Field { name: name.into(), about: about.into(), needed };
+    let mut review = one(Kind::Prompt, "weekly_review", "Weekly review", "Looks back at the week of one team and says what is next");
+    review.fields = vec![field("team", "Whose week it is", true), field("tone", "Short, friendly or formal", false)];
+    vec![
+        review,
+        one(Kind::Prompt, "tidy_notes", "Tidy my notes", "Turns rough notes into a clean page"),
+        one(Kind::File, "notion://plans/launch", "Launch plan", "Who does what until the launch"),
+        one(Kind::File, "notion://notes/budget", "Budget 2027.md", ""),
+        one(Kind::File, "notion://notes/team", "Team handbook", "How the team works together"),
+    ]
 }
 
 fn skills(app: &mut App) {
@@ -1403,6 +1592,16 @@ fn page(shown: Option<bool>) {
     });
 }
 
+fn asks(app: &mut App, ask: crate::tools::Approval) {
+    conversation(app);
+    if let Some(message) = app.chat.messages.last_mut() {
+        message.streaming = true;
+        message.body.clear();
+        message.blocks.clear();
+        message.ask = Some(ask);
+    }
+}
+
 fn steered(app: &mut App) {
     conversation(app);
     let step = |label: &str, detail: &str| AgentStep::finished(StepKind::Tool, label, Some(detail.into()), true, Some(1_400));
@@ -1416,6 +1615,28 @@ fn steered(app: &mut App) {
         AgentStep::finished(StepKind::Said, "No, to Omar. Sara has it already", None, true, None),
         step("Changed the address to Omar", "Mail"),
     ];
+}
+
+fn tried(app: &mut App) {
+    use crate::files::{Copied, Differs, What};
+    let one = |path: &str, what, clash| Differs { path: path.into(), what, clash };
+    let files = vec![
+        one("css/site.css", What::Changed, false),
+        one("index.html", What::Changed, true),
+        one("menu/winter.html", What::Made, false),
+        one("old/summer.html", What::Removed, false),
+    ];
+    let message = &mut app.chat.messages[1];
+    message.body = "The winter menu works in a copy of your site, and every link opens. Nothing in the real folder has changed yet.".into();
+    message.blocks = vec![UiBlock::Trial { name: "Website".into(), from: "Documents/Website".into(), files: files.clone(), over: false }];
+    app.bench.differs.insert("Website".into(), files);
+    app.bench.shelf = crate::bench::Shelf {
+        notes: "Found: the menu is built from menu/*.html\nDecided: keep the old colours, only add a winter page\nDid not work: the slideshow, it needs a newer browser".into(),
+        files: vec![("drafts".into(), true, 18_400), ("winter-menu.txt".into(), false, 2_130)],
+        copies: vec![Copied { name: "Website".into(), from: "Documents/Website".into(), ..Copied::default() }],
+        results: 3,
+        size: 4_820_000,
+    };
 }
 
 fn conversation(app: &mut App) {

@@ -167,8 +167,7 @@ fn every_service_gets_a_request_it_accepts() {
         assert_eq!(post.link, link);
         assert_eq!(post.body["reasoning_effort"], "low", "{service:?}");
         assert_eq!(post.body["stream_options"].is_null(), service == Service::Mistral, "{service:?}");
-        let one_by_one = matches!(service, Service::DeepSeek | Service::Kimi);
-        assert_eq!(post.body["parallel_tool_calls"].is_null(), one_by_one, "{service:?}");
+        assert!(post.body["parallel_tool_calls"].is_null(), "{service:?}");
         let (call, result) = (&post.body["messages"][2]["tool_calls"][0]["id"], &post.body["messages"][3]["tool_call_id"]);
         assert!(call == result && call.is_string(), "{service:?}: {}", post.body);
         assert_eq!(call.as_str().unwrap().len() == 9, service == Service::Mistral, "{service:?}");

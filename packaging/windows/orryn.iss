@@ -74,6 +74,9 @@ Name: "{autodesktop}\Orryn"; Filename: "{app}\orryn.exe"; Check: OnDesktop
 [Run]
 Filename: "{app}\orryn.exe"; Description: "Open Orryn"; Flags: nowait postinstall skipifsilent
 
+[UninstallRun]
+Filename: "{sys}\schtasks.exe"; Parameters: "/Delete /TN ""Orryn routines"" /F"; Flags: runhidden; RunOnceId: "Routines"
+
 [UninstallDelete]
 Type: files; Name: "{app}\*.dll"
 Type: files; Name: "{app}\*.orryn-old"

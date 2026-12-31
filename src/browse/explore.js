@@ -1,5 +1,12 @@
 (request => {
-  const kept = window.__orryn || (window.__orryn = { items: [], next: null });
+  const kept = window.__orryn || (window.__orryn = {
+    items: new Map(),
+    ids: new WeakMap(),
+    count: 0,
+    doc: Math.random().toString(36).slice(2) + Date.now().toString(36),
+    next: null,
+  });
+  const main = window === window.top;
   const flat = text => String(text || "").replace(/\s+/g, " ").trim();
   const short = (text, most) => {
     const line = flat(text);
@@ -72,7 +79,7 @@
     };
   }
 
-  const SKIP = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "TEMPLATE", "SVG", "IFRAME", "CANVAS", "HEAD", "META", "LINK"]);
+  const SKIP = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "TEMPLATE", "SVG", "CANVAS", "HEAD", "META", "LINK"]);
   const INLINE = new Set(["A", "ABBR", "B", "BDI", "BDO", "CITE", "CODE", "EM", "FONT", "I", "KBD", "MARK", "Q", "S", "SMALL", "SPAN", "STRONG", "SUB", "SUP", "TIME", "U", "VAR"]);
   const ROLES = new Set(["button", "link", "tab", "menuitem", "checkbox", "radio", "switch", "option", "combobox", "textbox", "searchbox"]);
   const TYPED = new Set(["text", "search", "email", "tel", "url", "number", "password", "date", "time", "datetime-local", "month", "week", ""]);
@@ -145,6 +152,21 @@
     }
     return item;
   };
+  const CHECKS = /recaptcha|hcaptcha|challenges\.cloudflare\.com/;
+  const ADS = /doubleclick|googlesyndication|amazon-adsystem|adservice\.google|taboola|outbrain|criteo/;
+  const inner = el => {
+    for (let at = 0; at < window.length; at += 1) {
+      if (window[at] === el.contentWindow) return at;
+    }
+    return -1;
+  };
+  const embedded = el => {
+    const size = box(el);
+    const from = el.getAttribute("src") || "";
+    if (size.width < 60 || size.height < 24 || CHECKS.test(from) || ADS.test(from)) return null;
+    const at = inner(el);
+    return at < 0 ? null : { kind: "frame", label: short(el.title || el.getAttribute("aria-label") || el.name, 80), value: "", tap: false, edit: false, tag: String(at) };
+  };
   const block = el => {
     while (el && INLINE.has(el.tagName)) el = el.parentElement;
     return el;
@@ -193,6 +215,12 @@
       if (node.nodeType === Node.ELEMENT_NODE) {
         if (SKIP.has(node.tagName.toUpperCase()) || node.getAttribute("aria-hidden") === "true" && !node.contains(document.activeElement)) return;
         if (getComputedStyle(node).display !== "contents" && !seen(node)) return;
+        if (node.tagName === "IFRAME" || node.tagName === "FRAME") {
+          const item = embedded(node);
+          flush();
+          if (item) found.push({ el: node, item });
+          return;
+        }
         if (control(node)) {
           if (prose(node)) {
             text += node.textContent;
@@ -237,11 +265,17 @@
     let left = request.chars || 5000;
     const longest = request.longest || 500;
     const items = [];
-    const chosen = [];
+    const gone = [];
+    for (const [id, el] of kept.items) {
+      if (el.isConnected) continue;
+      kept.items.delete(id);
+      gone.push(id);
+    }
     const add = (one, plain) => {
       const item = Object.assign({}, one.item, { label: short(one.item.label, plain ? 160 : longest) });
+      if (item.tap || item.edit) item.no = known(one.el);
+      item.place = where(one.el);
       items.push(item);
-      chosen.push(one.el);
       left -= item.label.length + item.value.length + 12;
     };
     let best = null;
@@ -288,9 +322,9 @@
       used.add(one.el);
       add(one, one.item.tap);
     }
-    kept.items = chosen;
     kept.next = next;
     const root = page();
+    const asked = window.__orrynAsked;
     return answer({
       id: "web",
       name: location.hostname.replace(/^www\./, ""),
@@ -299,13 +333,34 @@
       items,
       more: more || root.scrollTop + root.clientHeight * 1.2 < root.scrollHeight,
       missing: wanted.length > 0 && !best,
-      challenge: challenged(),
+      challenge: main && challenged(),
+      paper: document.contentType === "application/pdf" || !!document.querySelector("body > embed[type='application/pdf']"),
+      doc: kept.doc,
+      gone,
+      asked: asked ? asked.said.splice(0) : [],
       at: root.scrollHeight > root.clientHeight ? Math.round(100 * root.scrollTop / Math.max(1, root.scrollHeight - root.clientHeight)) : 100,
     });
   };
 
-  const pick = () => {
-    const el = kept.items[request.item - 1];
+  const known = el => {
+    let id = kept.ids.get(el);
+    if (!id) {
+      kept.count += 1;
+      id = kept.count;
+      kept.ids.set(el, id);
+    }
+    kept.items.set(id, el);
+    return id;
+  };
+  const where = el => {
+    const at = box(el);
+    const wide = window.innerWidth || 1;
+    const high = window.innerHeight || 1;
+    if (at.width < 1 || at.height < 1 || at.bottom < 0 || at.top > high || at.right < 0 || at.left > wide) return null;
+    return [at.left / wide, at.top / high, at.width / wide, at.height / high].map(part => Math.round(part * 1000));
+  };
+  const pick = (id = request.item) => {
+    const el = kept.items.get(id);
     if (!el || !el.isConnected) throw new Error("The page changed. Read it again.");
     return el;
   };
@@ -377,7 +432,155 @@
     }
   };
 
+  const OWN = new Set(["file", "date", "time", "datetime-local", "month", "week", "color"]);
+  const windowed = el => el.tagName === "SELECT" || el.tagName === "INPUT" && OWN.has(el.type);
+  const stay = el => {
+    if (el.tagName === "INPUT" && el.type === "file") throw new Error("That opens a file chooser. Use upload with this item and the file's path.");
+    kept.until = Date.now() + 4000;
+    if (!kept.files) {
+      kept.files = true;
+      const click = HTMLInputElement.prototype.click;
+      HTMLInputElement.prototype.click = function () {
+        if (this.type !== "file" || Date.now() > kept.until) return click.call(this);
+        kept.chooser = this;
+        if (window.__orrynAsked) window.__orrynAsked.said.push({ kind: "file", text: "" });
+      };
+    }
+    const link = el.closest("a[target]");
+    if (link) link.target = "_self";
+    window.open = url => {
+      if (url) location.href = new URL(url, location.href).href;
+      return null;
+    };
+  };
+  const topmost = (x, y) => {
+    let hit = document.elementFromPoint(x, y);
+    while (hit && hit.shadowRoot) {
+      const deeper = hit.shadowRoot.elementFromPoint(x, y);
+      if (!deeper || deeper === hit) break;
+      hit = deeper;
+    }
+    return hit;
+  };
+  const within = (el, whole) => {
+    for (let up = el; up; up = up.parentNode || up.host) {
+      if (up === whole) return true;
+    }
+    return false;
+  };
+  const middle = el => {
+    const boxes = Array.from(el.getClientRects()).filter(one => one.width > 1 && one.height > 1);
+    const at = boxes[0] || box(el);
+    return { x: at.left + at.width / 2, y: at.top + at.height / 2 };
+  };
+  const spot = (x, y, clear, more) => {
+    const view = window.visualViewport;
+    const scale = main && view ? view.scale : 1;
+    const from = main && view ? [view.offsetLeft, view.offsetTop] : [0, 0];
+    return answer(Object.assign({ x: (x - from[0]) * scale, y: (y - from[1]) * scale, dots: window.devicePixelRatio || 1, clear }, more || {}));
+  };
+  const listen = types => {
+    if (kept.unlisten) kept.unlisten();
+    kept.hit = false;
+    const hear = event => {
+      if (event.isTrusted) kept.hit = true;
+    };
+    for (const type of types) addEventListener(type, hear, true);
+    kept.unlisten = () => {
+      for (const type of types) removeEventListener(type, hear, true);
+      kept.unlisten = null;
+    };
+  };
+  const PLAIN = new Set(["text", "search", "email", "tel", "url", "number", ""]);
+  const written = el => (el.isContentEditable ? el.innerText : el.value);
+  const insert = (el, text) => {
+    const plain = el.tagName === "TEXTAREA" || el.tagName === "INPUT" && PLAIN.has(el.type);
+    if (!plain && !el.isContentEditable) return false;
+    const before = written(el);
+    if (plain) el.select();
+    else document.getSelection().selectAllChildren(el);
+    if (!text && !flat(before)) return true;
+    const done = text ? document.execCommand("insertText", false, text) : document.execCommand("delete");
+    const now = written(el);
+    return done && (text ? !!flat(now) && (now !== before || flat(now) === flat(text)) : !flat(now));
+  };
+  const stroke = (el, type, text) => {
+    const key = Array.from(text).pop() || "Backspace";
+    el.dispatchEvent(new KeyboardEvent(type, { key, bubbles: true, cancelable: true, composed: true }));
+  };
+
   const acts = {
+    where: () => {
+      const path = [];
+      for (let from = window; from !== from.parent; from = from.parent) {
+        let at = 0;
+        while (at < from.parent.length && from.parent[at] !== from) at += 1;
+        path.unshift(at);
+      }
+      return answer({ path, doc: kept.doc, url: location.href });
+    },
+    aim: () => {
+      const el = pick();
+      if (!request.still) el.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });
+      stay(el);
+      const { x, y } = middle(el);
+      listen(request.moves ? ["pointermove", "mousemove", "pointerover", "mouseover"] : ["pointerdown", "mousedown", "touchstart"]);
+      return spot(x, y, !windowed(el) && within(topmost(x, y), el), { drags: !!el.closest("[draggable=true]") });
+    },
+    edge: () => {
+      const el = Array.from(document.querySelectorAll("iframe, frame")).find(one => one.contentWindow === window[request.frame]);
+      if (!el) throw new Error("That part of the page is gone.");
+      const style = getComputedStyle(el);
+      const place = () => {
+        const at = box(el);
+        const grow = el.offsetWidth ? at.width / el.offsetWidth : 1;
+        return [
+          at.left + (el.clientLeft + parseFloat(style.paddingLeft) + request.x) * grow,
+          at.top + (el.clientTop + parseFloat(style.paddingTop) + request.y) * grow,
+        ];
+      };
+      const shown = place();
+      if (shown[0] < 8 || shown[0] > window.innerWidth - 8 || shown[1] < 8 || shown[1] > window.innerHeight - 8) {
+        window.scrollBy({ left: Math.min(0, shown[0] - 8) || Math.max(0, shown[0] - window.innerWidth + 8), top: shown[1] - window.innerHeight / 2, behavior: "instant" });
+      }
+      const [x, y] = place();
+      return spot(x, y, topmost(x, y) === el);
+    },
+    point: () => {
+      const x = request.x / 1000 * window.innerWidth;
+      const y = request.y / 1000 * window.innerHeight;
+      const hit = topmost(x, y);
+      if (hit) stay(hit);
+      listen(["pointerdown", "mousedown", "touchstart"]);
+      return spot(x, y, !!hit);
+    },
+    poke: () => {
+      const hit = topmost(request.x / 1000 * window.innerWidth, request.y / 1000 * window.innerHeight);
+      if (!hit) throw new Error("There is nothing at that place.");
+      fire(hit, [[PointerEvent, "pointerdown"], [MouseEvent, "mousedown"], [PointerEvent, "pointerup"], [MouseEvent, "mouseup"]]);
+      if (hit.click) hit.click();
+      return answer({});
+    },
+    keyed: () => {
+      const el = kept.field && kept.field.isConnected ? kept.field : document.activeElement;
+      if (el && el.focus) el.focus({ preventScroll: true });
+      listen(["keydown"]);
+      return answer({ clear: !!el && el !== document.body, doc: kept.doc });
+    },
+    landed: () => {
+      const hit = !!kept.hit;
+      if (hit && kept.unlisten) kept.unlisten();
+      return answer({ hit, doc: kept.doc });
+    },
+    unlisten: () => {
+      if (kept.unlisten) kept.unlisten();
+      return answer({});
+    },
+    ready: () => {
+      if (!window.__orrynAsked) throw new Error("The question cannot be answered on this page.");
+      window.__orrynAsked.ready = { kind: request.kind, text: request.text, value: request.value };
+      return answer({});
+    },
     exists: () => answer({ found: found(request) }),
     idle: () => answer({ idle: document.readyState === "complete" && kept.busy === 0 && Date.now() - kept.last > 700 }),
     storage: () => {
@@ -418,8 +621,7 @@
     },
     drag: () => {
       const from = pick();
-      const to = kept.items[request.to - 1];
-      if (!to || !to.isConnected) throw new Error("There is no item to drag to.");
+      const to = pick(request.to);
       from.scrollIntoView({ block: "center", behavior: "instant" });
       const data = typeof DataTransfer === "function" ? new DataTransfer() : null;
       fire(from, [[PointerEvent, "pointerdown"], [MouseEvent, "mousedown"]]);
@@ -429,8 +631,10 @@
       return answer({});
     },
     upload: () => {
-      const el = pick();
-      if (el.tagName !== "INPUT" || el.type !== "file") throw new Error("That item is not a file chooser.");
+      const named = pick();
+      const files = one => one && one.tagName === "INPUT" && one.type === "file";
+      const el = [named, named.control, kept.chooser, named.querySelector("input[type=file]"), named.parentElement && named.parentElement.querySelector("input[type=file]")].find(files);
+      if (!el || !el.isConnected) throw new Error("That item is not a file chooser.");
       const bytes = Uint8Array.from(atob(request.data), c => c.charCodeAt(0));
       const file = new File([bytes], request.name, { type: request.mime || "application/octet-stream" });
       const list = new DataTransfer();
@@ -450,17 +654,8 @@
     tap: () => {
       const el = pick();
       el.scrollIntoView({ block: "center", behavior: "instant" });
-      const link = el.closest("a[target]");
-      if (link) link.target = "_self";
-      window.open = url => {
-        if (url) location.href = new URL(url, location.href).href;
-        return null;
-      };
-      const at = box(el);
-      const point = { bubbles: true, cancelable: true, composed: true, view: window, button: 0, clientX: at.left + at.width / 2, clientY: at.top + at.height / 2 };
-      for (const [Kind, type] of [[PointerEvent, "pointerover"], [MouseEvent, "mouseover"], [PointerEvent, "pointerdown"], [MouseEvent, "mousedown"], [PointerEvent, "pointerup"], [MouseEvent, "mouseup"]]) {
-        el.dispatchEvent(new Kind(type, Object.assign({ pointerId: 1, isPrimary: true, pointerType: "mouse" }, point)));
-      }
+      stay(el);
+      fire(el, [[PointerEvent, "pointerover"], [MouseEvent, "mouseover"], [PointerEvent, "pointerdown"], [MouseEvent, "mousedown"], [PointerEvent, "pointerup"], [MouseEvent, "mouseup"]]);
       if (el.focus) el.focus({ preventScroll: true });
       el.click();
       return answer({});
@@ -468,8 +663,19 @@
     type: () => {
       const el = pick();
       const text = request.text;
+      if (el.tagName === "INPUT" && el.type === "file") throw new Error("That is a file chooser. Use upload with the file's path.");
       el.scrollIntoView({ block: "center", behavior: "instant" });
       el.focus({ preventScroll: true });
+      kept.field = el;
+      if (el.tagName !== "SELECT") {
+        stroke(el, "keydown", text);
+        const typed = insert(el, text);
+        stroke(el, "keyup", text);
+        if (typed) {
+          el.dispatchEvent(new Event("change", { bubbles: true }));
+          return answer({});
+        }
+      }
       if (el.tagName === "SELECT") {
         const asked = flat(text).toLowerCase();
         const option = Array.from(el.options).find(one => flat(one.text).toLowerCase() === asked) ||
@@ -481,12 +687,10 @@
         if (set && set.set) set.set.call(el, text);
         else el.value = text;
       } else {
-        document.getSelection().selectAllChildren(el);
-        if (!document.execCommand("insertText", false, text)) el.textContent = text;
+        el.textContent = text;
       }
       el.dispatchEvent(new InputEvent("input", { bubbles: true, composed: true, data: text, inputType: "insertText" }));
       el.dispatchEvent(new Event("change", { bubbles: true }));
-      kept.field = el;
       return answer({});
     },
     enter: () => {

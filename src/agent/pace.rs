@@ -2,11 +2,13 @@ use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use super::PHONE;
+use crate::bench::kept_at;
 use crate::llm::{ChatMsg, ToolCallRecord};
 use crate::tools::added::SKILL;
 
 const SAME: usize = 3;
 const CIRCLES: usize = 3;
+const WAITS: usize = 200;
 const MISSES: usize = if PHONE { 6 } else { 8 };
 const WHOLE: usize = 4;
 const LINE: usize = 160;
@@ -17,6 +19,7 @@ pub(super) struct Pace {
     seen: HashMap<u64, usize>,
     circles: usize,
     misses: usize,
+    waits: usize,
     asked: Option<String>,
     done: Vec<String>,
     said: Vec<String>,
@@ -60,6 +63,13 @@ impl Pace {
         }
         self.circles = if new { 0 } else { self.circles + 1 };
         self.misses = if well { 0 } else { self.misses + 1 };
+    }
+
+    pub fn waited(&mut self) {
+        self.waits += 1;
+        if self.waits <= WAITS {
+            self.circles = 0;
+        }
     }
 
     pub fn heard(&mut self, words: &str) {
@@ -112,7 +122,8 @@ impl Pace {
             for (call, result) in tool_calls.iter().zip(&results) {
                 if let ChatMsg::Tool { content, .. } = result {
                     let asked = line(&call.arguments.to_string());
-                    self.done.push(format!("- {} {asked}: {}", call.name, line(content)));
+                    let whole = kept_at(content).map_or_else(String::new, |path| format!(" [all of it: {path}]"));
+                    self.done.push(format!("- {} {asked}: {}{whole}", call.name, line(content)));
                 }
             }
         }

@@ -18,7 +18,7 @@ pub struct DeviceProfile {
 impl DeviceProfile {
     pub fn detect() -> Self {
         let model = title_case_device(&device_name());
-        let ram_bytes = read_mem_total().unwrap_or(6 * GB);
+        let ram_bytes = all_memory().unwrap_or(6 * GB);
         let ram_tier_gb = snap_ram_tier_gb(ram_bytes);
         let (free_disk_bytes, total_disk_bytes) = disk_space_best().unwrap_or((8 * GB, 64 * GB));
         let arch = std::env::consts::ARCH.to_string();
@@ -104,7 +104,7 @@ fn limit_of(ram_bytes: u64) -> u64 {
 
 #[cfg_attr(not(feature = "llm"), allow(dead_code))]
 pub fn model_memory() -> u64 {
-    read_mem_total().unwrap_or(6 * GB) / 100 * if PHONE { 38 } else { 75 }
+    all_memory().unwrap_or(6 * GB) / 100 * if PHONE { 38 } else { 75 }
 }
 
 fn snap_ram_tier_gb(bytes: u64) -> u64 {
@@ -189,14 +189,14 @@ fn device_name() -> String {
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-fn read_mem_total() -> Option<u64> {
+pub fn all_memory() -> Option<u64> {
     let mut system = sysinfo::System::new();
     system.refresh_memory();
     Some(system.total_memory()).filter(|bytes| *bytes > 0)
 }
 
 #[cfg(any(target_os = "android", target_os = "ios"))]
-fn read_mem_total() -> Option<u64> {
+pub fn all_memory() -> Option<u64> {
     let text = std::fs::read_to_string("/proc/meminfo").ok()?;
     for line in text.lines() {
         if let Some(rest) = line.strip_prefix("MemTotal:") {

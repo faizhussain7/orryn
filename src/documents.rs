@@ -287,6 +287,14 @@ pub fn passages(text: &str) -> Vec<String> {
     found
 }
 
+pub fn paper(path: &Path) -> bool {
+    const KINDS: &[&str] = &[
+        "pdf", "docx", "docm", "dotx", "pptx", "pptm", "ppsx", "xlsx", "xlsm", "odt", "ods", "odp", "doc", "dot",
+        "ppt", "pps", "xls", "xlsb", "rtf", "epub",
+    ];
+    path.extension().is_some_and(|kind| KINDS.contains(&kind.to_string_lossy().to_lowercase().as_str()))
+}
+
 pub fn text(path: &Path, limit: usize) -> Option<Result<(String, bool), String>> {
     let kind = path.extension()?.to_string_lossy().to_lowercase();
     let read: fn(&Path, usize) -> Result<String, String> = match kind.as_str() {
@@ -299,6 +307,7 @@ pub fn text(path: &Path, limit: usize) -> Option<Result<(String, bool), String>>
         "rtf" => legacy::rich,
         "epub" => book,
         "html" | "htm" | "xhtml" => page,
+        "ipynb" => crate::files::notebook,
         "zip" => bundle,
         _ => return None,
     };

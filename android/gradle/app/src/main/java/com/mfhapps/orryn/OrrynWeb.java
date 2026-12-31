@@ -7,6 +7,7 @@ import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.os.Environment;
 import android.webkit.URLUtil;
+import org.json.JSONArray;
 import org.json.JSONObject;
 import java.io.File;
 import java.io.FileOutputStream;
@@ -30,15 +31,21 @@ import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
 
+import java.util.HashMap;
 import java.util.Locale;
+import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
 final class OrrynWeb {
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
-    private static WebView web;
+    private static final Map<Integer, WebView> TABS = new HashMap<>();
+    private static int now;
+    private static volatile WebView web;
     private static String guard = "";
+    private static String part = "";
+    private static volatile String paper = "";
     private static boolean fresh = true;
     private static boolean shown;
     private static float[] frame = {0, 0, 0, 0};
@@ -77,9 +84,11 @@ final class OrrynWeb {
         return reply.get();
     }
 
-    static String go(Activity activity, String url, String rules, boolean keepLogins) throws Exception {
+    static String go(Activity activity, String url, String rules, String inside, boolean keepLogins) throws Exception {
         return onMain(() -> {
             guard = rules;
+            part = inside;
+            paper = "";
             keep = keepLogins;
             if (web == null) {
                 if (activity == null || activity.isFinishing()) {
@@ -109,6 +118,46 @@ final class OrrynWeb {
             throw new IllegalStateException("The page did not answer");
         }
         return reply.get();
+    }
+
+    static String part(long part, String request, long wait) throws Exception {
+        return OrrynWebParts.one(web, part, request, wait);
+    }
+
+    static String parts(String request, long wait) throws Exception {
+        return OrrynWebParts.every(web, request, wait);
+    }
+
+    static String touch(String kind, JSONArray points) throws Exception {
+        return OrrynWebHand.touch(web, kind, points);
+    }
+
+    static String tab(int id) throws Exception {
+        return onMain(() -> {
+            if (web != null && id != now) {
+                web.setVisibility(View.INVISIBLE);
+                web.onPause();
+            }
+            now = id;
+            web = TABS.get(id);
+            if (web != null) {
+                web.setVisibility(View.VISIBLE);
+                web.onResume();
+                arrange();
+            }
+            return "";
+        });
+    }
+
+    static String drop(int id) {
+        MAIN.post(() -> stop(TABS.get(id)));
+        return "";
+    }
+
+    static String paper() {
+        String found = paper;
+        paper = "";
+        return found;
     }
 
     static String shot() throws Exception {
@@ -194,13 +243,13 @@ final class OrrynWeb {
     }
 
     static String close() {
-        MAIN.post(OrrynWeb::stop);
+        MAIN.post(OrrynWeb::stopAll);
         return "";
     }
 
     static void gone(Activity activity) {
-        if (web != null && web.getContext() == activity) {
-            stop();
+        if (TABS.values().stream().anyMatch(tab -> tab.getContext() == activity)) {
+            stopAll();
         }
     }
 
@@ -238,17 +287,27 @@ final class OrrynWeb {
         }
     }
 
-    private static void stop() {
-        if (web == null) {
+    private static void stopAll() {
+        for (WebView tab : TABS.values().toArray(new WebView[0])) {
+            stop(tab);
+        }
+        now = 0;
+    }
+
+    private static void stop(WebView tab) {
+        if (tab == null) {
             return;
         }
-        ViewGroup parent = (ViewGroup) web.getParent();
+        TABS.values().remove(tab);
+        ViewGroup parent = (ViewGroup) tab.getParent();
         if (parent != null) {
-            parent.removeView(web);
+            parent.removeView(tab);
         }
-        web.stopLoading();
-        web.destroy();
-        web = null;
+        tab.stopLoading();
+        tab.destroy();
+        if (tab == web) {
+            web = null;
+        }
     }
 
     private static boolean allowed(Uri url) {
@@ -284,7 +343,10 @@ final class OrrynWeb {
 
     @SuppressLint("SetJavaScriptEnabled")
     private static void start(Activity activity) {
-        web = new WebView(activity);
+        WebView web = new WebView(activity);
+        OrrynWeb.web = web;
+        TABS.put(now, web);
+        boolean guarded = OrrynWebParts.watch(web, guard, part);
         CookieManager cookies = CookieManager.getInstance();
         if (fresh) {
             fresh = false;
@@ -313,7 +375,11 @@ final class OrrynWeb {
         settings.setUserAgentString(WebSettings.getDefaultUserAgent(activity)
                 .replace("; wv)", ")").replaceFirst("Version/\\S+ ", ""));
         web.setDownloadListener((url, agent, disposition, type, length) -> {
-            if (System.currentTimeMillis() > armedUntil || !allowed(Uri.parse(url))) {
+            if (!allowed(Uri.parse(url))) {
+                return;
+            }
+            if (System.currentTimeMillis() > armedUntil) {
+                paper = "application/pdf".equalsIgnoreCase(type) ? url : "";
                 return;
             }
             armedUntil = 0;
@@ -342,12 +408,15 @@ final class OrrynWeb {
 
             @Override
             public void onPageStarted(WebView from, String url, Bitmap icon) {
-                from.evaluateJavascript(guard, null);
+                OrrynWebParts.clear(from);
+                if (!guarded) {
+                    from.evaluateJavascript(guard, null);
+                }
             }
 
             @Override
             public boolean onRenderProcessGone(WebView from, RenderProcessGoneDetail detail) {
-                stop();
+                stop(from);
                 return true;
             }
         });

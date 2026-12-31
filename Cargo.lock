@@ -3550,7 +3550,7 @@ dependencies = [
 
 [[package]]
 name = "orryn"
-version = "7.5.0"
+version = "8.0.0"
 dependencies = [
  "argon2",
  "base64 0.22.1",
@@ -3608,6 +3608,7 @@ dependencies = [
  "ureq",
  "url",
  "uuid",
+ "webview2-com",
  "whatlang",
  "windows 0.62.2",
  "windows-sys 0.61.2",

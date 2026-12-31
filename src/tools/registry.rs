@@ -1,6 +1,7 @@
 use serde_json::Value;
 
-use super::{DevicePerm, ToolCall};
+use super::trial::Act;
+use super::{DevicePerm, Run, ToolCall};
 
 pub struct ToolSpec {
     pub name: &'static str,
@@ -54,6 +55,11 @@ pub(super) const TOOLS: &[ToolSpec] = &[
         "Read a text, PDF, Word, Excel or PowerPoint file",
     ),
     tool(
+        "find_in_files",
+        Some(DevicePerm::Files),
+        "Find files by the words inside them",
+    ),
+    tool(
         "open_file",
         Some(DevicePerm::Files),
         "Open a file or folder on the screen",
@@ -63,6 +69,13 @@ pub(super) const TOOLS: &[ToolSpec] = &[
         Some(DevicePerm::Files),
         "Create or replace a text file. For text in an app, use use_app",
     ),
+    tool(
+        "edit_file",
+        Some(DevicePerm::Files),
+        "Change a part of a text file you have read",
+    ),
+    tool("check_code", Some(DevicePerm::Files), "Find the errors in code you changed. With name, find where that function, type or value is made and used"),
+    tool("workbench", Some(DevicePerm::Files), "Try changes in a copy of a folder: copy makes it, changes shows the user what differs, keep puts it in place"),
     tool(
         "use_app",
         None,
@@ -81,15 +94,26 @@ pub(super) const TOOLS: &[ToolSpec] = &[
     tool("open_maps", None, "Show a place in Maps"),
     tool("run_command", None, COMMANDS),
     tool(
+        "command_output",
+        None,
+        "Read, wait for or stop a command you ran",
+    ),
+    tool(
         "plan",
         None,
         "Show progress as a checklist, for three or more steps",
     ),
     tool(
+        "ask_user",
+        None,
+        "Ask one question with two to four choices, only if you cannot find it out or decide it",
+    ),
+    tool(
         "ask_helper",
         None,
-        "Give one separate job to a helper that looks things up in files or on the web and returns a short result, such as reading a long file or comparing several pages. Not for steps that need each other",
+        "Give a separate job, such as reading a long file, to a helper with files, commands and the web. Several in one reply run side by side",
     ),
+    tool("routine", None, "Do a task later or again by itself, or when something changes. Also lists and ends routines"),
     tool("save_memory", None, "Remember a fact about the user"),
     tool("search_chats", None, "Search the user's earlier chats"),
     tool("browse", None, "Search the web, or read a site or link, in your own browser. For the user's Chrome, Safari or Edge call use_app"),
@@ -99,12 +123,14 @@ pub(super) const TOOLS: &[ToolSpec] = &[
 ];
 
 pub(super) const ONLINE: &[&str] = &["browse", "browser", "find_pictures"];
+const WORKS: &[&str] = &["write_file", "edit_file", "check_code", "workbench", "run_command", "command_output"];
 const LOOKS: &[&str] = &[
     "device_info",
     "find_contacts",
     "list_events",
     "find_files",
     "list_folder",
+    "find_in_files",
     "read_file",
     "search_chats",
     "browse",
@@ -130,7 +156,7 @@ const DEVICE: &str = if cfg!(target_os = "android") {
     "Mac"
 };
 
-const PAGE_GUIDE: &str = "Browser actions for this page: extract with text links, table, list, headings, text or section:Name; wait with text; wait_idle; wait_url with text; select with item and text; check with item, text off to untick; hover with item; drag with item and to; tab_open with text; tab_switch and tab_close with item; tab_list; download with item; upload with item and a file path in text; run_script with code in text that returns its result; screenshot; console; network; storage. To read further down, use control with scroll down.";
+const PAGE_GUIDE: &str = "Browser actions for this page: extract with text links, table, list, headings, text or section:Name; wait with text; wait_idle; wait_url with text; select with item and text; check with item, text off to untick; hover with item; drag with item and to; tab_open with text; tab_switch and tab_close with item; tab_list; download with item; upload with item and a file path in text; run_script with code in text that returns its result; screenshot; console; network; storage; answer with text yes, no or the words when the page asks in a pop-up. In one control call you can fill a whole form: a type step for each field, also for a list to choose from, a tap for each tick box, then the button. To read further down, use control with scroll down.";
 
 pub fn page_guide(told: impl Fn(&str) -> bool) -> Option<&'static str> {
     (offered_here("browser") && !told(PAGE_GUIDE)).then_some(PAGE_GUIDE)
@@ -144,7 +170,7 @@ card "Title"
 Leave out on for a file on this device. Call a file checked or verified only if you have read it."#;
 
 pub fn file_guide(call: &ToolCall, found: &str, told: impl Fn(&str) -> bool) -> Option<&'static str> {
-    let finds = matches!(call, ToolCall::FindFiles { .. } | ToolCall::ListFolder { .. } | ToolCall::AskDevice { .. });
+    let finds = matches!(call, ToolCall::FindFiles { .. } | ToolCall::ListFolder { .. } | ToolCall::SearchText { .. } | ToolCall::AskDevice { .. });
     (finds && found.contains('/') && !told(FILE_GUIDE)).then_some(FILE_GUIDE)
 }
 
@@ -201,7 +227,7 @@ pub fn example(prompt: &str) -> Option<&'static str> {
 pub fn guide(device: bool, web: bool, shapes: bool) -> String {
     let mut guide = format!("You run in Orryn on the user's {DEVICE}.");
     if device {
-        guide.push_str(" Your tools reach their files, apps and device. When a request needs one, call it instead of saying you cannot, even if an earlier reply said so. Take a bigger task one step at a time, reading each result, until it is done. If a step fails, read the error and try another way. When they name an app, work in that one, not in your own browser. In an app, pick only a name that matches what the user said, and tell them if there is none. Orryn asks for permission by itself, so just do what was asked.");
+        guide.push_str(" Your tools reach their files, apps and device. When a request needs one, call it instead of saying you cannot, even if an earlier reply said so. Take a bigger task one step at a time, reading each result, until it is done. If a step fails, read the error and try another way. When they name an app, work in that one, not in your own browser. In an app, pick only a name that matches what the user said, and tell them if there is none. Orryn asks for permission by itself, so just do what was asked. @bench is your own folder in this chat, for drafts, downloads and tests. In long work, write what you found, decided and what failed in @bench/notes.md.");
     }
     if web {
         guide.push_str(" Answer lasting facts from what you know. That ends long before today, so use browse for anything that changes, such as results, news, prices or new products, and to read any site they name. If one page does not settle it, try another. If a page shows a CAPTCHA or a block, ask the user to complete it in the browser.");
@@ -221,11 +247,11 @@ pub fn guide(device: bool, web: bool, shapes: bool) -> String {
 }
 
 const COMMANDS: &str = if cfg!(target_os = "android") {
-    "Run one sh command on the phone, for anything the other tools cannot do. Starts in /storage/emulated/0 without root"
+    "Run one sh command on the phone, for what no other tool does. Starts in /storage/emulated/0 without root"
 } else if cfg!(target_os = "windows") {
-    "Run one PowerShell command, for anything the other tools cannot do, such as moving files. Starts in the home folder"
+    "Run one PowerShell command, for what no other tool does, such as moving files. Starts in the home folder"
 } else {
-    "Run one zsh command on the Mac, for anything the other tools cannot do, such as moving files. Starts in the home folder, with BSD ps, sed, date and stat"
+    "Run one zsh command on the Mac, for what no other tool does, such as moving files. Starts in the home folder, with BSD tools"
 };
 
 pub(super) const PHONE_FACTS: &[&str] = &["sim", "sensors", "camera_and_microphone"];
@@ -261,9 +287,7 @@ pub(super) fn fact(about: &str) -> Option<ToolCall> {
     let has = |words: &[&str]| words.iter().any(|word| about.contains(word));
     if COMPUTER_FACTS.contains(&about.as_str()) {
         let command = LISTS[usize::from(!about.ends_with("memory"))];
-        return Some(ToolCall::RunCommand {
-            command: command.into(),
-        });
+        return Some(ToolCall::RunCommand(Run::plain(command)));
     }
     Some(if has(&["permission"]) {
         ToolCall::ListPermissions
@@ -356,11 +380,12 @@ pub fn about_device(prompt: &str) -> bool {
     file || shot || crate::files::wanted(prompt) || (mine && named) || request
 }
 
-pub fn helper_schemas(device: bool, web: bool, attached: bool) -> Vec<Value> {
+pub fn helper_schemas((device, works): (bool, bool), web: bool, attached: bool) -> Vec<Value> {
     let mut tools = openai_tool_schemas(true, web, false);
     tools.retain(|tool| {
         let name = tool["function"]["name"].as_str().unwrap_or_default();
         LOOKS.contains(&name) && (device || ONLINE.contains(&name) || attached && name == "read_file")
+            || WORKS.contains(&name) && device && works
     });
     for tool in &mut tools {
         let tool = &mut tool["function"];
@@ -383,7 +408,7 @@ pub fn openai_tool_schemas(device: bool, web: bool, helper: bool) -> Vec<Value> 
                 web
             } else if spec.name == "control" {
                 device || web && crate::browse::READY
-            } else if spec.name == "plan" {
+            } else if ["plan", "ask_user"].contains(&spec.name) {
                 device || web
             } else if spec.name == "ask_helper" {
                 helper && (device || web)
@@ -449,16 +474,53 @@ pub(super) fn tool_parameters_schema(name: &str) -> Value {
             vec!["title", "body"],
         ),
         "find_files" => (
-            serde_json::json!({ "query": text("Words from the name, or empty for the newest") }),
+            serde_json::json!({ "query": text("Words from the name, a pattern such as Work/**/*.pdf, or empty for the newest") }),
             vec!["query"],
         ),
         "list_folder" => (
             serde_json::json!({ "path": text("Such as Downloads, or empty for the top") }),
             vec!["path"],
         ),
-        "read_file" | "open_file" => (
+        "open_file" => (
             serde_json::json!({ "path": text("Path or name") }),
             vec!["path"],
+        ),
+        "read_file" => (
+            serde_json::json!({
+                "path": text("Path or name"),
+                "part": { "type": "integer", "description": "For a long file, from 1" },
+            }),
+            vec!["path"],
+        ),
+        "find_in_files" => (
+            serde_json::json!({
+                "text": { "type": "string" },
+                "folder": text("Folder, file or pattern, or empty for all"),
+            }),
+            vec!["text"],
+        ),
+        "edit_file" => (
+            serde_json::json!({
+                "path": { "type": "string" },
+                "old": text("The exact text to replace, long enough to be there once"),
+                "new": { "type": "string" },
+                "all": { "type": "boolean" },
+            }),
+            vec!["path", "old", "new"],
+        ),
+        "check_code" => (
+            serde_json::json!({
+                "path": text("The changed file, or the project's folder"),
+                "name": { "type": "string" },
+            }),
+            vec!["path"],
+        ),
+        "workbench" => (
+            serde_json::json!({
+                "do": { "type": "string", "enum": Act::NAMES },
+                "folder": text("The user's folder, or the copy"),
+            }),
+            vec!["do", "folder"],
         ),
         "write_file" => (
             serde_json::json!({
@@ -505,8 +567,9 @@ pub(super) fn tool_parameters_schema(name: &str) -> Value {
         ),
         "browse" => (
             serde_json::json!({
-                "target": text("Search words without private details, or a site or link"),
+                "target": text("Search words without private details (site:name.com keeps to one site), or one or more links"),
                 "find": text("What you need from it"),
+                "since": { "type": "string", "enum": crate::web::Since::NAMES, "description": "Only newer results" },
                 "new_tab": { "type": "boolean", "description": "Keep the open page too" },
             }),
             vec!["target"],
@@ -522,13 +585,43 @@ pub(super) fn tool_parameters_schema(name: &str) -> Value {
             }),
             vec!["done"],
         ),
+        "ask_user" => (
+            serde_json::json!({
+                "question": { "type": "string" },
+                "choices": { "type": "array", "items": { "type": "string" } },
+            }),
+            vec!["question", "choices"],
+        ),
         "ask_helper" => (
-            serde_json::json!({ "job": text("All it needs to know, as it cannot see this chat: the file, link or subject, and what to return") }),
+            serde_json::json!({ "job": text("All it needs, as it cannot see this chat: the file, link or subject, and what to return") }),
             vec!["job"],
         ),
         "run_command" => (
-            serde_json::json!({ "command": { "type": "string" } }),
+            serde_json::json!({
+                "command": { "type": "string" },
+                "folder": { "type": "string" },
+                "background": { "type": "boolean", "description": "For a server or a long job" },
+                "unlocked": { "type": "boolean" },
+            }),
             vec!["command"],
+        ),
+        "command_output" => (
+            serde_json::json!({
+                "command": { "type": "integer" },
+                "wait": { "type": "integer", "description": "Seconds, up to 600" },
+                "until": text("Wait until it prints this"),
+                "part": { "type": "integer", "description": "All it printed, from 1" },
+                "stop": { "type": "boolean" },
+            }),
+            vec!["command"],
+        ),
+        "routine" => (
+            serde_json::json!({
+                "name": { "type": "string" },
+                "task": text("What to do then. Empty only notifies"),
+                "when": text(&format!("list, off or {}", crate::routines::said::FORMS)),
+            }),
+            vec!["when"],
         ),
         "search_chats" => (
             serde_json::json!({ "about": { "type": "string" } }),
@@ -555,7 +648,7 @@ pub(super) fn offered_here(name: &str) -> bool {
     match name {
         "find_contacts" | "list_events" | "add_event" => HAS_PEOPLE,
         "use_app" | "screenshot" | "control" | "browser" | "change_setting" => HAS_SCREENS,
-        "open_file" | "run_command" | "open_app" | "show_notification" => ON_PHONE || ON_COMPUTER,
+        "open_file" | "run_command" | "command_output" | "open_app" | "show_notification" => ON_PHONE || ON_COMPUTER,
         _ => true,
     }
 }
@@ -574,7 +667,7 @@ pub(super) fn works_here(call: &ToolCall) -> bool {
         | ToolCall::Step(_)
         | ToolCall::Browser { .. } => HAS_SCREENS,
         ToolCall::OpenFile { .. }
-        | ToolCall::RunCommand { .. }
+        | ToolCall::RunCommand(_)
         | ToolCall::OpenApp { .. }
         | ToolCall::SendReminder { .. }
         | ToolCall::GetLocation

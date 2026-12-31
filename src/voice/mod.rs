@@ -569,8 +569,9 @@ impl Voice {
         }
     }
 
-    pub fn ask_for_tap(&mut self) {
-        self.say(router::tap(&self.language));
+    pub fn ask_out_loud(&mut self, question: Option<&str>) {
+        let tap = router::tap(&self.language);
+        self.say(question.unwrap_or(tap));
     }
 
     pub fn answer(&self, quick: &Quick) -> Option<String> {

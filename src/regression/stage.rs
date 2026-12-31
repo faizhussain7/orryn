@@ -5,7 +5,7 @@ use std::time::Duration;
 use parking_lot::{Mutex, MutexGuard};
 use serde_json::{Value, json};
 
-use crate::browse::{self, host::Order};
+use crate::browse::{self, Touch, host::Order};
 
 const APPS: &[(&str, &str)] = &[
     ("com.google.Chrome", "Google Chrome"),
@@ -83,6 +83,53 @@ fn login(address: &str, typed: &str) -> Vec<Value> {
     }
 }
 
+fn on_the_web(address: &str, typed: &str) -> Vec<Value> {
+    let mut items = login(address, typed);
+    for (at, item) in items.iter_mut().enumerate() {
+        if item["tap"] == true || item["edit"] == true {
+            item["no"] = json!(at + 1);
+        }
+    }
+    items
+}
+
+fn answer(desk: &mut Desk, request: &Value) -> Value {
+    let title = browse::host_of(&desk.page);
+    match request["op"].as_str().unwrap_or_default() {
+        "state" => json!({ "url": desk.page, "title": title, "ready": "complete", "left": false, "size": 9 }),
+        "aim" => json!({ "x": 10, "y": request["item"], "dots": 1, "clear": true }),
+        "landed" => json!({ "hit": true, "doc": desk.page }),
+        "keyed" => json!({ "clear": true, "doc": desk.page }),
+        "type" => {
+            desk.field = request["text"].as_str().unwrap_or_default().into();
+            desk.log.push(format!("orryn's browser, typed: {}", desk.field));
+            json!({})
+        }
+        _ => json!({
+            "id": browse::ID,
+            "name": title,
+            "title": title,
+            "url": desk.page,
+            "doc": desk.page,
+            "items": on_the_web(&desk.page, &desk.field),
+        }),
+    }
+}
+
+fn touched(desk: &mut Desk, touch: Touch) {
+    let done = match touch {
+        Touch::Click(at) => {
+            let items = on_the_web(&desk.page, &desk.field);
+            let item = items.iter().find(|item| item["no"].as_f64() == Some(at.y));
+            format!("clicked: {}", item.and_then(|item| item["label"].as_str()).unwrap_or("nothing"))
+        }
+        Touch::Enter => "pressed: Enter".into(),
+        Touch::Move(_) => "pointed".into(),
+        Touch::Drag(..) => "dragged".into(),
+    };
+    desk.log.push(format!("orryn's browser, {done}"));
+}
+
 fn serve(order: Order) {
     let mut desk = DESK.lock();
     let Some(desk) = desk.as_mut() else { return };
@@ -92,22 +139,14 @@ fn serve(order: Order) {
             desk.page = url;
             desk.field.clear();
         }
-        Order::Run(script, reply) => {
+        Order::Run(_, script, reply) => {
             let request = script.rsplit_once(")(").map_or("", |(_, last)| last.trim_end_matches(')'));
             let request: Value = serde_json::from_str(request).unwrap_or_default();
-            if request["op"] == "type" {
-                desk.field = request["text"].as_str().unwrap_or_default().into();
-                desk.log.push(format!("orryn's browser, typed: {}", desk.field));
-            }
-            let title = browse::host_of(&desk.page);
-            let _ = reply.send(
-                if request["op"] == "state" {
-                    json!({ "url": desk.page, "title": title, "ready": "complete", "left": false, "size": 9 })
-                } else {
-                    json!({ "id": browse::ID, "name": title, "title": title, "url": desk.page, "items": login(&desk.page, &desk.field) })
-                }
-                .to_string(),
-            );
+            let _ = reply.send(answer(desk, &request).to_string());
+        }
+        Order::Touch(touch, reply) => {
+            touched(desk, touch);
+            let _ = reply.send(true);
         }
         _ => {}
     }
@@ -163,7 +202,7 @@ pub fn reply(method: &str, args: &Value) -> Option<Result<Value, String>> {
     let desk = desk.as_mut()?;
     let text = |key: &str| args[key].as_str().unwrap_or_default();
     Some(Ok(match method {
-        "checkPermission" | "requestPermission" if text("key") == "control" => json!(true),
+        "checkPermission" | "requestPermission" if ["control", "files"].contains(&text("key")) => json!(true),
         "screenWatch" => json!(true),
         "screenAim" => {
             let share = |at: usize| args["place"][at].as_f64().unwrap_or_default() / 1000.0;

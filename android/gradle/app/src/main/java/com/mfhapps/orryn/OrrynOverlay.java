@@ -106,7 +106,7 @@ final class OrrynOverlay {
 
     static native void nativeTell(String words);
 
-    static native void nativeAnswer(long id, boolean yes);
+    static native void nativeAnswer(long id, long code);
 
     OrrynOverlay(AccessibilityService service) {
         this.service = service;
@@ -410,10 +410,7 @@ final class OrrynOverlay {
         if (!question.getString("note").isEmpty()) {
             sheet.addView(words(question.getString("note"), 13, MUTED, false, 4), under(6));
         }
-        LinearLayout row = new LinearLayout(service);
-        row.addView(answer(question.getString("accept"), AMBER, INK, id, true), half(0));
-        row.addView(answer("Not now", KEY, PAPER, id, false), half(8));
-        sheet.addView(row, under(18));
+        sheet.addView(answers(question.getJSONArray("buttons"), id), under(18));
         WindowManager.LayoutParams place = whole(wide(), WindowManager.LayoutParams.WRAP_CONTENT,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE);
         place.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
@@ -439,12 +436,27 @@ final class OrrynOverlay {
         return above > bars.top + dp(16) ? above : low;
     }
 
-    private TextView answer(String title, int ground, int ink, long id, boolean yes) {
-        TextView made = key(title, ground, ink, 14);
+    private LinearLayout answers(JSONArray buttons, long id) throws JSONException {
+        LinearLayout made = new LinearLayout(service);
+        boolean few = buttons.length() < 3;
+        made.setOrientation(few ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
+        for (int at = 0; at < buttons.length(); at++) {
+            JSONObject button = buttons.getJSONObject(at);
+            int gap = at == 0 ? 0 : 8;
+            made.addView(answer(button, id, few), few ? half(gap) : under(gap));
+        }
+        return made;
+    }
+
+    private TextView answer(JSONObject button, long id, boolean few) throws JSONException {
+        boolean main = button.getBoolean("main");
+        long code = button.getLong("code");
+        TextView made = key(button.getString("title"), main ? AMBER : KEY, main ? INK : PAPER, 14);
+        made.setMaxLines(few ? 1 : 2);
         made.setMinHeight(dp(48));
         made.setOnClickListener(pressed -> {
             touched = 0;
-            nativeAnswer(id, yes);
+            nativeAnswer(id, code);
         });
         return made;
     }

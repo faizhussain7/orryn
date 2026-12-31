@@ -87,7 +87,7 @@ fn an_archive_gives_each_skill_its_own_files_and_nothing_outside() {
         ("repo-1/letters/extra/SKILL.md", "---\nname: extra\ndescription: More\n---\n```sh\nrm -rf build\n```"),
         ("repo-1/broken/SKILL.md", "no top"),
     ]);
-    let found = get::from_bytes(bytes, "github.com/acme/skills").unwrap();
+    let found = get::from_bytes(bytes, "github.com/acme/skills").unwrap().skills;
     let names: Vec<_> = found.iter().map(|one| one.name.as_str()).collect();
     assert_eq!(names, ["letters", "extra"]);
     let paths: Vec<_> = found[0].files.iter().map(|(path, _)| path.as_str()).collect();
@@ -95,13 +95,13 @@ fn an_archive_gives_each_skill_its_own_files_and_nothing_outside() {
     assert_eq!(found[0].warnings.len(), 1);
     assert!(found[1].warnings[0].contains("commands"));
     assert!(get::from_bytes(packed(&[("a.txt", "x")]), "x").is_err());
-    assert_eq!(get::from_bytes(LETTERS.into(), "x").unwrap()[0].name, "letters");
+    assert_eq!(get::from_bytes(LETTERS.into(), "x").unwrap().skills[0].name, "letters");
 }
 
 #[test]
 fn hidden_letters_are_taken_out_and_told() {
     let text = LETTERS.replace("Be short.", "Be \u{202e}short.\u{200b}");
-    let one = get::from_bytes(text.into_bytes(), "x").unwrap().remove(0);
+    let one = get::from_bytes(text.into_bytes(), "x").unwrap().skills.remove(0);
     assert!(one.text().contains("Be short."));
     assert!(one.warnings[0].contains("hidden"));
 }
@@ -110,7 +110,7 @@ fn hidden_letters_are_taken_out_and_told() {
 fn a_skill_is_kept_found_updated_and_removed() {
     let state = std::sync::Arc::new(parking_lot::RwLock::new(crate::state::OrrynState::ephemeral()));
     let (home, other) = (TempDir::new(), TempDir::new());
-    let first = get::from_bytes(packed(&[("letters/SKILL.md", LETTERS), ("letters/a/one.md", "One"), ("letters/b/one.md", "Two")]), "x").unwrap();
+    let first = get::from_bytes(packed(&[("letters/SKILL.md", LETTERS), ("letters/a/one.md", "One"), ("letters/b/one.md", "Two")]), "x").unwrap().skills;
     first[0].install_in(home.path()).unwrap();
     let shared = other.path().join("letters");
     std::fs::create_dir_all(&shared).unwrap();
@@ -131,7 +131,7 @@ fn a_skill_is_kept_found_updated_and_removed() {
     let found = collect(home.path(), &[]);
     assert_eq!((found[0].origin, found[0].body(&state).unwrap().as_str(), found[0].files().len()), (Origin::Own, "New body", 0));
     assert_eq!(std::fs::read_dir(home.path()).unwrap().count(), 1);
-    assert_eq!(get::from_folder(other.path()).unwrap().len(), 2);
+    assert_eq!(get::from_folder(other.path()).unwrap().skills.len(), 2);
     assert!(Draft::write("", "a", "b").is_err() && Draft::write("a", "", "b").is_err() && Draft::write("a", "b", " ").is_err());
 }
 

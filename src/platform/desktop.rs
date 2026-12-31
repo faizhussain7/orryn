@@ -43,7 +43,7 @@ fn asked_files() -> std::path::PathBuf {
 }
 
 fn files() -> Status {
-    if cfg!(target_os = "windows") {
+    if cfg!(any(target_os = "windows", test)) {
         Status::Allowed
     } else if !asked_files().exists() {
         Status::Unasked

@@ -10,8 +10,8 @@ android {
         applicationId = "com.mfhapps.orryn"
         minSdk = 31
         targetSdk = 36
-        versionCode = 49
-        versionName = "7.5.0"
+        versionCode = 50
+        versionName = "8.0.0"
 
         ndk {
             abiFilters += listOf("arm64-v8a")
@@ -54,6 +54,7 @@ android {
 
 dependencies {
     implementation("com.google.mlkit:text-recognition:16.0.1")
+    implementation("androidx.webkit:webkit:1.14.0")
 }
 
 tasks.matching { it.name == "minifyReleaseWithR8" }.configureEach {
