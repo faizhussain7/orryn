@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
-pub use page::{Head, name_of, read, written};
+pub use page::{name_of, read, written};
 use served::Source;
 
 use crate::state::SharedState;

@@ -1269,11 +1269,6 @@ impl OrrynState {
         }
     }
 
-    pub fn delete_session(&mut self, id: &str) {
-        self.take_session(id);
-        self.clear_bench(id);
-    }
-
     pub fn clear_bench(&self, id: &str) {
         if !self.ephemeral {
             let chat = id.to_string();
@@ -1286,13 +1281,6 @@ impl OrrynState {
             return;
         }
         let _ = save_json("catalog_cache.json", &self.catalog);
-    }
-
-    pub fn set_catalog(&mut self, catalog: Vec<ModelInfo>) {
-        self.catalog = catalog;
-        self.reindex_local_models();
-        self.sync_engine_label();
-        self.save_catalog_cache();
     }
 
     pub fn merge_catalog_page(
@@ -1351,19 +1339,6 @@ impl OrrynState {
             self.catalog.push(model);
         }
         self.reindex_local_models();
-    }
-
-    pub fn visible_catalog(&self) -> Vec<ModelInfo> {
-        crate::models::query_catalog(
-            &self.catalog,
-            &self.model_status,
-            crate::models::CatalogQuery {
-                fit: self.settings.filter(),
-                series: crate::models::ModelSeries::All,
-                category: crate::models::ModelCategory::All,
-                saved_only: false,
-            },
-        )
     }
 
     pub fn helper_model(&self) -> Option<ModelInfo> {

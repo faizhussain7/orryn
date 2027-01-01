@@ -84,8 +84,6 @@ pub struct Screen {
     #[serde(default)]
     pub missing: bool,
     #[serde(default)]
-    pub at: u32,
-    #[serde(default)]
     pub challenge: bool,
     #[serde(default)]
     pub whole: bool,

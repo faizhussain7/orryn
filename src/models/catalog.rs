@@ -298,10 +298,6 @@ fn build_agent() -> ureq::Agent {
     crate::net::shared(10, 25)
 }
 
-pub fn fetch_catalog(device: &DeviceProfile) -> Result<Vec<ModelInfo>, String> {
-    fetch_catalog_page(device, "", CatalogSort::Downloads, None).map(|p| p.models)
-}
-
 pub fn fetch_catalog_page(
     device: &DeviceProfile,
     search: &str,
@@ -1040,8 +1036,4 @@ fn linked_size(agent: &ureq::Agent, url: &str) -> Option<u64> {
         }
     }
     None
-}
-
-pub fn find_in(list: &[ModelInfo], id: &ModelId) -> Option<ModelInfo> {
-    list.iter().find(|m| &m.id == id).cloned()
 }

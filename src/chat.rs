@@ -449,13 +449,6 @@ impl Chat {
         }
     }
 
-    pub fn delete_session(&mut self, id: &str, state: &SharedState) {
-        state.write().delete_session(id);
-        if self.session_id == id {
-            self.leave();
-        }
-    }
-
     pub fn leave(&mut self) {
         self.stop();
         self.clear();
@@ -1442,7 +1435,8 @@ mod tests {
         chat.open_session(&first, &state);
         assert_eq!(chat.messages[0].body, "first question");
 
-        chat.delete_session(&first, &state);
+        state.write().take_session(&first);
+        chat.leave();
         assert!(chat.messages.is_empty() && state.read().sessions.is_empty());
     }
 

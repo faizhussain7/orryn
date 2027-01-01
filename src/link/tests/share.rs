@@ -113,8 +113,8 @@ fn later_changes_and_deletions_go_the_right_way() {
     both.settled();
     edit(both.desk(), "a", &["Hello", "Hi", "More", "Sure"], 10);
     both.phone().write().rename_session("b", "Named here");
-    both.phone().write().delete_session("c");
-    both.desk().write().delete_session("d");
+    both.phone().write().take_session("c");
+    both.desk().write().take_session("d");
     both.desk().write().forget_memory("m").unwrap();
     both.settled();
     assert_eq!(bodies(both.phone(), "a").len(), 4);
@@ -129,9 +129,9 @@ fn a_change_wins_over_a_deletion_on_the_other_side() {
     let both = both();
     both.desk().write().sessions.extend([chat("a", &["Hello", "Hi"], 1), chat("b", &["Hello", "Hi"], 1)]);
     both.settled();
-    both.desk().write().delete_session("a");
+    both.desk().write().take_session("a");
     edit(both.phone(), "a", &["Hello", "Hi", "More"], 5);
-    both.phone().write().delete_session("b");
+    both.phone().write().take_session("b");
     edit(both.desk(), "b", &["Hello", "Hi", "More"], 5);
     both.settled();
     assert!([both.desk(), both.phone()].iter().all(|side| ["a", "b"].iter().all(|id| bodies(side, id).len() == 3)));
@@ -184,7 +184,7 @@ fn turning_it_off_and_on_again_deletes_nothing() {
     both.settled();
     let id = both.desk.account.id.clone();
     both.phone().write().change_cloud(&id, |account| account.sync = false);
-    both.phone().write().delete_session("a");
+    both.phone().write().take_session("a");
     both.phone().write().change_cloud(&id, |account| account.sync = true);
     both.settled();
     assert_eq!(bodies(both.phone(), "a").len(), 2);
@@ -223,7 +223,7 @@ fn an_open_chat_follows_the_other_device() {
     both.sync();
     assert!(both.phone.chat.catch_up(&both.phone.state));
     assert_eq!(both.phone.chat.messages[1].body, "Hi there");
-    both.desk().write().delete_session("a");
+    both.desk().write().take_session("a");
     both.sync();
     assert!(both.phone.chat.catch_up(&both.phone.state));
     both.phone.chat.new_session(&both.phone.state);

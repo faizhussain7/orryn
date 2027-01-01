@@ -373,10 +373,6 @@ impl Shelf {
     pub fn is_empty(&self) -> bool {
         self.notes.is_empty() && self.files.is_empty() && self.copies.is_empty()
     }
-
-    pub fn count(&self) -> usize {
-        self.files.len() + self.copies.len() + usize::from(!self.notes.is_empty())
-    }
 }
 
 pub fn look(chat: &str) -> Shelf {

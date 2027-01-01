@@ -38,21 +38,21 @@ It thinks with an open model that you download once and that runs on your device
   </tr>
 </table>
 
-### How it works
+### The features video
 
-A second video explains the features one by one: why answers start fast, the 30 built-in tools, the browser and how it fills in a form, web answers, how it works in your apps, trying things in a copy first, what it may do and how you undo it, routines that run while Orryn is closed, how to connect your phone and computer, local and cloud models, services and sharing your setup, voice, answers you can use, chats that branch, and memory.
+A second video shows the main things Orryn does for you. It books a visit on a website and asks before it confirms. It answers a mail in your own app with its own pointer. Your phone and computer do things for each other, and Orryn keeps watch on a page while it is closed. It tries a big change in a copy first, talks with you in 36 languages, and turns answers into charts, sliders and quizzes you can use. It runs on your device or with a cloud model you connect, and it remembers how you like things done.
 
 <table>
   <tr>
     <td width="68%" align="center" valign="middle">
-      <a href="docs/media/orryn-features.mp4"><img src="docs/media/preview-features.webp" alt="Preview of the features video: each feature is explained on the left and shown working on the right, from filling in a form and trying changes in a copy to a phone and a Mac working together"></a>
+      <a href="docs/media/orryn-features.mp4"><img src="docs/media/preview-features.webp" alt="Preview of the features video: Orryn books a visit on a website, answers a mail with its own pointer, watches a page overnight, tries a new site design in a copy, and answers with charts, sliders and a quiz"></a>
     </td>
     <td width="32%" align="center" valign="middle">
       <a href="docs/media/orryn-features-4x5.mp4"><img src="docs/media/preview-features-4x5.webp" alt="Preview of the vertical features video"></a>
     </td>
   </tr>
   <tr>
-    <td align="center"><a href="docs/media/orryn-features.mp4"><b>Features video with sound</b></a> (2 min 40 s)</td>
+    <td align="center"><a href="docs/media/orryn-features.mp4"><b>Features video with sound</b></a> (1 min 36 s)</td>
     <td align="center"><a href="docs/media/orryn-features-4x5.mp4"><b>Vertical cut</b></a></td>
   </tr>
 </table>

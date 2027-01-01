@@ -213,7 +213,6 @@ fn parse_news(xml: &str, max: usize) -> Vec<WebResult> {
             Some(WebResult {
                 snippet: format!("Published {date} by {source}: {title}"),
                 title,
-                domain: source,
                 url: tag_text(item, "link")?,
             })
         })
@@ -302,10 +301,8 @@ fn duckduckgo(
         let snippet = extract_class_inner(window, "result__snippet").unwrap_or_default();
 
         if !title.is_empty() && !resolved.is_empty() && !resolved.contains("duckduckgo.com/y.js") {
-            let domain = extract_domain(&resolved);
             out.push(WebResult {
                 title,
-                domain,
                 url: resolved,
                 snippet: truncate_chars(&snippet, 220),
             });
@@ -331,7 +328,6 @@ fn marginalia(agent: &ureq::Agent, query: &str, max: usize) -> Vec<WebResult> {
             let url = item["url"].as_str()?.to_string();
             Some(WebResult {
                 title: clean_html(item["title"].as_str()?),
-                domain: extract_domain(&url),
                 snippet: truncate_chars(&clean_html(item["description"].as_str().unwrap_or_default()), 220),
                 url,
             })
@@ -356,7 +352,6 @@ fn wikipedia(agent: &ureq::Agent, language: &str, query: &str, max: usize) -> Ve
             let title = item["title"].as_str()?;
             Some(WebResult {
                 title: title.to_string(),
-                domain: format!("{language}.wikipedia.org"),
                 url: format!(
                     "https://{language}.wikipedia.org/wiki/{}",
                     url_encode(&title.replace(' ', "_")).replace('+', "_")
@@ -400,14 +395,6 @@ fn unwrap_ddg_url(href: &str) -> String {
     trimmed.to_string()
 }
 
-fn extract_domain(url: &str) -> String {
-    let stripped = url
-        .trim_start_matches("https://")
-        .trim_start_matches("http://")
-        .trim_start_matches("www.");
-    stripped.split('/').next().unwrap_or(stripped).to_string()
-}
-
 #[cfg(test)]
 mod tests {
     use super::{Place, Search, Since, decode_entities, parse_news};
@@ -421,7 +408,7 @@ mod tests {
         let xml = "<rss><item><title>Rain &amp; wind - Daily</title><link>https://n.example/a</link><pubDate>Wed, 09 Dec 2026 10:18:43 GMT</pubDate><source url=\"x\">Daily</source></item></rss>";
         let items = parse_news(xml, 3);
         assert_eq!(items[0].title, "Rain & wind");
-        assert_eq!(items[0].domain, "Daily");
+        assert!(items[0].snippet.contains("by Daily"));
         assert_eq!(decode_entities("a &#39;b&#x27; & c"), "a 'b' & c");
     }
 

@@ -291,7 +291,7 @@ impl Library {
                 .insert(info.id.clone(), ModelStatus::Downloading);
             guard.downloads.insert(
                 info.id.clone(),
-                progress(&info.id, 0, info.size_bytes.unwrap_or(0), 0),
+                progress(0, info.size_bytes.unwrap_or(0), 0),
             );
         }
         self.status.clear();
@@ -606,7 +606,7 @@ impl Download {
         }
         let speed = download.speed as u64;
         let waiting = download.handle.waiting.load(Ordering::Relaxed);
-        let mut current = progress(&download.info.id, done, total, speed);
+        let mut current = progress(done, total, speed);
         current.waiting = waiting;
         current.connections = download.handle.connections.load(Ordering::Relaxed);
         state
@@ -616,7 +616,7 @@ impl Download {
 
         if announce && download.last_report.elapsed() >= Duration::from_millis(450) {
             download.last_report = Instant::now();
-            let percent = progress(&download.info.id, done, total, speed).percent();
+            let percent = progress(done, total, speed).percent();
             let rate = if speed > 0 {
                 format!(" · {}/s", human_bytes(speed))
             } else {
@@ -634,15 +634,12 @@ impl Download {
     }
 }
 
-fn progress(id: &ModelId, downloaded: u64, total: u64, speed_bps: u64) -> DownloadProgress {
+fn progress(downloaded: u64, total: u64, speed_bps: u64) -> DownloadProgress {
     DownloadProgress {
-        model: id.clone(),
         downloaded,
         total,
         done: false,
-        error: None,
         speed_bps,
-        cancelled: false,
         waiting: false,
         connections: 0,
     }
