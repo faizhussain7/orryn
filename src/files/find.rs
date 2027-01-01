@@ -8,6 +8,7 @@ use super::{Entry, Root, entry, near, private, resolve, root_of};
 
 const SEARCH_TIME: Duration = Duration::from_secs(5);
 const MAX_VISITED: usize = 250_000;
+const CLOSE: usize = 20;
 
 enum Wanted {
     Newest,
@@ -48,7 +49,7 @@ impl Wanted {
     }
 }
 
-fn look(root: &Root, start: PathBuf, wanted: &Wanted, most: usize) -> Vec<Entry> {
+fn look(root: &Root, start: PathBuf, wanted: &Wanted) -> Vec<Entry> {
     let started = Instant::now();
     let rules = Ignored::above(start.parent().unwrap_or(&start), &root.path);
     let mut folders = VecDeque::from([(start.clone(), rules, false)]);
@@ -78,7 +79,7 @@ fn look(root: &Root, start: PathBuf, wanted: &Wanted, most: usize) -> Vec<Entry>
             }
             match wanted.fits(&start, &item, kind.is_dir()) {
                 Fit::Yes if !ignored => found.extend(entry(root, &item)),
-                Fit::Yes | Fit::Near if similar.len() < super::MAX_FOUND => similar.extend(entry(root, &item)),
+                Fit::Yes | Fit::Near if similar.len() < CLOSE => similar.extend(entry(root, &item)),
                 _ => {}
             }
         }
@@ -87,11 +88,10 @@ fn look(root: &Root, start: PathBuf, wanted: &Wanted, most: usize) -> Vec<Entry>
         found = similar;
     }
     found.sort_by_key(|hit| std::cmp::Reverse(hit.changed));
-    found.truncate(most);
     found
 }
 
-pub fn find(query: &str, most: usize) -> Result<Vec<Entry>, String> {
+pub fn find(query: &str) -> Result<Vec<Entry>, String> {
     let (start, wanted) = if pattern::is(query) {
         let (folder, rest) = pattern::split(query.trim());
         (folder, Wanted::Pattern(Pattern::new(&rest, false).anywhere()))
@@ -101,7 +101,7 @@ pub fn find(query: &str, most: usize) -> Result<Vec<Entry>, String> {
     let (root, rest) = root_of(&start)?;
     let start = if rest.is_empty() { root.path.clone() } else { resolve(&root, &rest, Some(true))? };
     std::fs::read_dir(&start).map_err(|e| format!("Could not open your files: {e}"))?;
-    Ok(look(&root, start, &wanted, most))
+    Ok(look(&root, start, &wanted))
 }
 
 #[cfg(test)]
@@ -112,7 +112,7 @@ mod tests {
     fn found(folder: &Path, query: &str) -> Vec<String> {
         let root = Root::plain(folder.canonicalize().unwrap());
         let wanted = if pattern::is(query) { Wanted::Pattern(Pattern::new(query, false).anywhere()) } else { Wanted::new(query) };
-        let mut names: Vec<String> = look(&root, root.path.clone(), &wanted, 20).into_iter().map(|hit| hit.path).collect();
+        let mut names: Vec<String> = look(&root, root.path.clone(), &wanted).into_iter().map(|hit| hit.path).collect();
         names.sort();
         names
     }

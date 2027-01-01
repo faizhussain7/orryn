@@ -82,6 +82,19 @@ fn one_cell_of_a_notebook_changes_and_the_rest_stays() {
 }
 
 #[test]
+fn a_full_folder_is_listed_in_parts_and_nothing_is_left_out() {
+    let names: Vec<String> = (1..=70).map(|at| format!("many/note-{at:02}.txt")).collect();
+    let files: Vec<(&str, &str)> = names.iter().map(|name| (name.as_str(), "x")).collect();
+    let list = |part: usize| call("list_folder", json!({ "path": "@bench/many", "part": part }));
+    let mut desk = desk(&files, &[&list(1), &list(2), &list(3), "Done."]);
+    desk.run.ask("What is in many?");
+    let results = results(&desk, 3);
+    assert!(results[0].contains("There are 70 in all. This is part 1 of 2. Call list_folder again with part 2"), "{results:?}");
+    assert!(names.iter().all(|name| results[..2].iter().any(|part| part.contains(name.as_str()))), "{results:?}");
+    assert!(results[2].contains("There is no part 3"), "{results:?}");
+}
+
+#[test]
 fn a_file_that_breaks_is_told_at_once() {
     let change = call("edit_file", json!({ "path": "@bench/set.json", "old": "1", "new": "1," }));
     let mut desk = desk(&[("set.json", "{\n  \"a\": 1\n}")], &[&read("@bench/set.json"), &change, "Changed."]);

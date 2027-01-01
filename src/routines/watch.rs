@@ -11,10 +11,6 @@ const MOST_CHARS: usize = 400_000;
 const LINE: usize = 300;
 const SHOWN: usize = 5;
 const TOLD: usize = 6_000;
-const FILES: &[&str] = &[
-    "txt", "md", "csv", "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "rtf", "json", "xml", "yml", "yaml", "toml", "log", "html", "htm", "zip", "png", "jpg",
-    "jpeg", "gif", "mp3", "mp4", "mov", "py", "js", "ts", "rs", "java", "kt", "swift", "go", "sh",
-];
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Watch {
@@ -130,8 +126,7 @@ impl Watch {
             let command = command.trim_matches('`').trim();
             return (!command.is_empty()).then(|| Self::Command(command.into()));
         }
-        let ending = text.rsplit('.').next().unwrap_or_default().to_lowercase();
-        let named = text.contains("://") || !FILES.contains(&ending.as_str()) && !crate::files::exact(text).is_ok_and(|path| path.exists());
+        let named = text.contains("://") || !crate::files::ends_like_a_file(text) && !crate::files::exact(text).is_ok_and(|path| path.exists());
         if let Some(url) = crate::browse::address(text).filter(|_| named) {
             return Some(Self::Page(url));
         }

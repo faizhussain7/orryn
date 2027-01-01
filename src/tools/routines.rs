@@ -3,6 +3,7 @@ use chrono::Local;
 use super::{Access, Approval, Check, Run, ToolOutput, commands, plain_output};
 use crate::routines::{Routine, Start, Watch, keep, put, said};
 use crate::state::{AppSettings, SharedState};
+use crate::{browse, reader};
 
 const LONGEST_NAME: usize = 40;
 
@@ -28,6 +29,13 @@ fn told(routine: &Routine) -> String {
     format!("- {}{}: {}: {task}", routine.name, if routine.on { "" } else { " (off)" }, routine.when())
 }
 
+fn forgets(routine: &Routine) -> Option<String> {
+    let timed = !matches!(routine.start, Start::Change(_) | Start::Work(_));
+    let page = reader::urls_in(&routine.ask).into_iter().next().or_else(|| routine.ask.split_whitespace().find_map(browse::site_named).map(str::to_string));
+    let page = page.filter(|_| timed)?;
+    Some(format!(" Each run starts new and does not know how {page} was before. If the user wants to hear when it changes, set “{}” again with when “change: {page}”.", routine.name))
+}
+
 impl Wish {
     pub fn lists(&self) -> bool {
         ["list", "show", ""].contains(&self.when.trim().to_ascii_lowercase().as_str()) && self.task.trim().is_empty()
@@ -41,14 +49,21 @@ impl Wish {
         if self.lists() {
             "Looking at your routines…".into()
         } else if self.ends() {
-            format!("Turning off “{}”…", self.name)
+            format!("Turning off “{}”…", self.title())
         } else {
-            format!("Setting “{}”…", self.name)
+            format!("Setting “{}”…", self.title())
+        }
+    }
+
+    fn title(&self) -> String {
+        match self.name.trim() {
+            "" => self.task.trim().chars().take(LONGEST_NAME).collect(),
+            name => name.into(),
         }
     }
 
     fn known<'a>(&self, routines: &'a [Routine]) -> Option<&'a Routine> {
-        let name = self.name.trim().to_lowercase();
+        let name = self.title().trim().to_lowercase();
         routines.iter().find(|one| one.name.trim().to_lowercase() == name)
     }
 
@@ -62,8 +77,7 @@ impl Wish {
             return known.cloned().map(Act::Off).ok_or_else(|| format!("There is no routine with that name. There are: {}", names.join(", ")));
         }
         let read = said::read(&self.when, Local::now())?;
-        let (name, task) = (self.name.trim(), self.task.trim());
-        let name: String = if name.is_empty() { task.chars().take(LONGEST_NAME).collect() } else { name.into() };
+        let (name, task) = (self.title(), self.task.trim());
         if name.is_empty() {
             return Err("Give the routine a name".into());
         }
@@ -86,7 +100,7 @@ impl Wish {
         let free = access == Access::Full && !outside;
         let note = outside.then(|| "This reply has read a file or web page, so check that this is what you want.".to_string());
         let ask = |title, text, accept, note| {
-            Check::Ask(Approval { id: 0, title, text, note, accept, always: None, rest: true, choices: Vec::new() })
+            Check::Ask(Approval { id: 0, title, text, note, accept, always: None, rest: true, choices: Vec::new(), steps: Vec::new() })
         };
         match act {
             Act::List => Check::Go,
@@ -138,6 +152,7 @@ impl Wish {
             }
             Act::Set(routine) => {
                 let (name, when) = (routine.name.clone(), routine.when());
+                let forgets = forgets(&routine).unwrap_or_default();
                 let closed = {
                     let mut state = state.write();
                     put(&mut state.settings.routines, routine);
@@ -146,7 +161,7 @@ impl Wish {
                 };
                 keep::hurry();
                 let closed = if closed { "" } else { " It runs only while Orryn is open." };
-                plain_output(&format!("Set “{name}”"), true, format!("The routine “{name}” is set. {when}.{closed} It can be changed in Settings, Routines."))
+                plain_output(&format!("Set “{name}”"), true, format!("The routine “{name}” is set. {when}.{closed} It can be changed in Settings, Routines.{forgets}"))
             }
         }
     }

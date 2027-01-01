@@ -94,6 +94,17 @@ fn nothing_changes_before_the_plan_is_agreed() {
 }
 
 #[test]
+fn a_plan_that_is_only_told_is_shown_with_a_start_button() {
+    let told = format!("Here is what I would do:\n{}", "1. Make the folder, then look at it again.\n".repeat(25));
+    let mut job = Job::new(|make, plan| vec![told, plan.into(), make.into(), "The folder is there.".into()]);
+    job.run.model.script.judge(&[true]);
+    job.run.answers = vec![Answer::Yes];
+    assert_eq!(job.run.ask("Make a folder"), "The folder is there.");
+    assert_eq!(job.run.asked.len(), 1);
+    assert!(job.made());
+}
+
+#[test]
 fn a_plan_that_is_not_agreed_changes_nothing_and_the_next_words_plan_again() {
     let mut job = Job::new(|make, plan| {
         vec![plan.into(), "What should be different?".into(), make.into(), "I will wait.".into()]

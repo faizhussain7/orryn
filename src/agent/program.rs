@@ -4,7 +4,6 @@ use super::errand::{Errand, paper};
 use super::*;
 use crate::sandbox::{self, Answer as Given, Tool};
 
-const CALLS: usize = 300;
 const PAUSED: &str = "It was stopped";
 
 pub(super) struct Program<'a> {
@@ -16,7 +15,6 @@ pub(super) struct Program<'a> {
 struct Bench<'a> {
     program: &'a Program<'a>,
     held: BTreeSet<Kind>,
-    calls: usize,
     changed: bool,
     turned_down: &'a mut HashSet<String>,
     read: &'a mut Read,
@@ -35,7 +33,7 @@ impl Worker {
     ) -> (ToolOutput, bool) {
         let start = Instant::now();
         let detail = self.begin_part(StepKind::Code, "Running a small program…".into(), program.errand.job);
-        let mut bench = Bench { program, held: BTreeSet::new(), calls: 0, changed: false, turned_down, read, cited, asked };
+        let mut bench = Bench { program, held: BTreeSet::new(), changed: false, turned_down, read, cited, asked };
         let stop = self.turn.stop.clone();
         let ran = sandbox::run(program.code, program.tools, move || stop.now(), |name, given| self.serve(name, &given, &mut bench));
         let Bench { held, changed, .. } = bench;
@@ -64,10 +62,6 @@ impl Worker {
     fn serve(&self, name: &str, given: &Value, bench: &mut Bench<'_>) -> Given {
         if self.turn.stop.now() {
             return Err(PAUSED.into());
-        }
-        bench.calls += 1;
-        if bench.calls > CALLS {
-            return Err(format!("A program can use tools {CALLS} times"));
         }
         let call = tools::code::call(name, given)?;
         let errand = &bench.program.errand;

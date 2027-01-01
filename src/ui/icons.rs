@@ -80,6 +80,7 @@ icon!(
 );
 icon!(NOTES, "o-notes", r#"<path d="M4 6h12M4 11h8M4 16h5M20 10l-7.500 7.500-3 .700.700-3L17.700 7.700z"/>"#);
 icon!(PLUS, "o-plus", r#"<path d="M12 5v14M5 12h14"/>"#);
+icon!(MINUS, "o-minus", r#"<path d="M5 12h14"/>"#);
 icon!(
     HISTORY,
     "o-history",
@@ -138,7 +139,6 @@ icon!(
     "o-screen",
     r#"<rect x="4" y="5" width="16" height="11" rx="2"/><path d="M9 20h6"/>"#
 );
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
 icon!(
     SOUND,
     "o-sound",

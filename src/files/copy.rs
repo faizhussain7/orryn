@@ -242,6 +242,13 @@ pub fn differs(chat: &str, name: &str) -> Result<(Copied, Vec<Differs>), String>
     Ok((copy, all))
 }
 
+pub fn difference(chat: &str, name: &str, path: &str) -> Option<Vec<super::Line>> {
+    let (copy, place) = known(chat, name).ok()?;
+    let inner = Path::new(path);
+    let plain = inner.components().all(|part| matches!(part, std::path::Component::Normal(_)));
+    plain.then(|| super::lines::files(&root().ok()?.join(&copy.from).join(inner), &place.join(inner))).flatten()
+}
+
 fn moved(copy: &mut Copied, (place, home, older): (&Path, &Path, &Path), picked: &[Differs]) -> Result<Changes, String> {
     let mut changes = Changes::default();
     for one in picked {
@@ -264,7 +271,7 @@ fn moved(copy: &mut Copied, (place, home, older): (&Path, &Path, &Path), picked:
             kept::mark_of(&old).map_err(failed)?
         };
         let path = shown(home, &old);
-        if allowed(home, &old) { changes.files.push(Saved { path, written, before }) } else { changes.left += 1 }
+        if allowed(home, &old) { changes.files.push(Saved { path, written, before, from: None }) } else { changes.left += 1 }
     }
     Ok(changes)
 }
@@ -373,7 +380,7 @@ mod tests {
         let read = |name: &str| std::fs::read_to_string(desk.home.join("app").join(name)).unwrap_or_else(|_| "gone".into());
         assert_eq!((read("src/main.rs"), read("src/new.rs"), read("notes.md"), read("old.txt")), ("two!".into(), "new".into(), "mine now".into(), "gone soon".into()));
         assert_eq!(told(&compared(&copy, &place, &desk.home)).len(), 2);
-        kept::undo_in(&desk.home, &changes.files, &desk.older).into_iter().for_each(|(_, outcome)| assert!(outcome.is_ok()));
+        kept::undo_in(&desk.home, &changes.files, &desk.older).into_iter().for_each(|one| assert!(one.outcome.is_ok()));
         assert_eq!((read("src/main.rs"), read("src/new.rs")), ("one".into(), "gone".into()));
     }
 

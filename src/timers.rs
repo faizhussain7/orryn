@@ -1,10 +1,18 @@
 use std::time::Duration;
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct Part {
+    pub id: String,
+    pub name: String,
+    pub total: Duration,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct Timer {
     pub id: String,
     pub name: String,
     pub total: Duration,
+    pub then: Vec<Part>,
     ends: Option<i64>,
     left: Duration,
 }
@@ -33,14 +41,17 @@ impl Timer {
 
 impl Timers {
     pub fn start(&mut self, id: &str, name: &str, total: Duration, now: i64) {
-        self.cancel(id);
-        self.all.push(Timer {
-            id: id.to_string(),
-            name: name.to_string(),
-            total,
-            ends: Some(now + total.as_millis() as i64),
-            left: total,
-        });
+        self.run(vec![Part { id: id.to_string(), name: name.to_string(), total }], now);
+    }
+
+    pub fn run(&mut self, parts: Vec<Part>, now: i64) {
+        let mut parts = parts.into_iter();
+        let Some(Part { id, name, total }) = parts.next() else {
+            return;
+        };
+        self.cancel(&id);
+        let ends = Some(now + total.as_millis() as i64);
+        self.all.push(Timer { id, name, total, then: parts.collect(), ends, left: total });
     }
 
     pub fn get(&self, id: &str) -> Option<&Timer> {
@@ -62,10 +73,13 @@ impl Timers {
     }
 
     pub fn due(&mut self, now: i64) -> Vec<Timer> {
-        let (done, rest) = std::mem::take(&mut self.all)
+        let (done, rest): (Vec<Timer>, Vec<Timer>) = std::mem::take(&mut self.all)
             .into_iter()
             .partition(|timer| timer.running() && timer.left(now).is_zero());
         self.all = rest;
+        for timer in &done {
+            self.run(timer.then.clone(), timer.ends.unwrap_or(now));
+        }
         done
     }
 
@@ -133,6 +147,19 @@ mod tests {
         timers.toggle("tea", 500_000);
         assert_eq!(timers.due(551_000).len(), 1);
         assert!(timers.due(552_000).is_empty());
+    }
+
+    #[test]
+    fn work_goes_into_its_break_by_itself() {
+        let part = |id: &str, seconds: u64| Part { id: id.into(), name: id.into(), total: Duration::from_secs(seconds) };
+        let mut timers = Timers::default();
+        timers.run(vec![part("work", 60), part("break", 30)], 0);
+        assert!(timers.get("break").is_none());
+        let done = timers.due(61_000);
+        assert_eq!((done.len(), done[0].then[0].name.as_str()), (1, "break"));
+        assert_eq!(clock(timers.get("break").unwrap().left(61_000)), "0:29");
+        assert!(timers.due(90_000)[0].then.is_empty());
+        assert!(timers.all.is_empty());
     }
 
     #[test]

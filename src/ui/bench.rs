@@ -4,6 +4,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use parking_lot::Mutex;
 use rune::{El, Tx, col, icon, row};
+use rune_kit::Kit;
 
 use super::cards::{changed, trial};
 use super::motion::arrive;
@@ -295,14 +296,14 @@ fn file(pal: &Pal, name: &str, folder: bool, bytes: u64) -> El {
     }))
 }
 
-fn copy(app: &App, pal: &Pal, copy: &Copied) -> El {
+fn copy(app: &App, pal: &Pal, kit: &Kit, copy: &Copied, width: f32) -> El {
     let key = format!("bench-copy-{}", copy.name);
     let inside = match app.bench.differs.get(&copy.name) {
-        Some(all) if !all.is_empty() => trial::view(app, pal, (&copy.name, &copy.from, all, false), &key),
+        Some(all) if !all.is_empty() => trial::view(app, pal, kit, (&copy.name, &copy.from, all, false), &key, width - 32.0),
         known => {
             let note = if known.is_some() { "Nothing in it differs from your folder" } else { "Looking at what differs…" };
             let (name, from) = (copy.name.clone(), copy.from.clone());
-            trial::head(pal, &icons::BENCH, format!("A copy of {}", copy.from), note.into()).child(
+            trial::head(pal, format!("A copy of {}", copy.from), note.into()).child(
                 button(pal, format!("{key}-clear"), "Clear", Kind::Ghost)
                     .shrink()
                     .on_press(move |app: &mut App, tx: &mut Tx| app.clear_trial(name.clone(), from.clone(), tx)),
@@ -312,7 +313,7 @@ fn copy(app: &App, pal: &Pal, copy: &Copied) -> El {
     col().w_full().padding(16.0).child(inside)
 }
 
-pub fn view(app: &App, pal: &Pal) -> El {
+pub fn view(app: &App, pal: &Pal, kit: &Kit, width: f32) -> El {
     let shelf = &app.bench.shelf;
     let mut page = col().w_full().gap(20.0);
     if shelf.is_empty() {
@@ -332,7 +333,7 @@ pub fn view(app: &App, pal: &Pal) -> El {
         page = page.child(group(pal, "Notes", "", [col().w_full().padding(16.0).child(text)]));
     }
     if !shelf.copies.is_empty() {
-        page = page.child(group(pal, "Copies", "", shelf.copies.iter().map(|one| copy(app, pal, one))));
+        page = page.child(group(pal, "Copies", "", shelf.copies.iter().map(|one| copy(app, pal, kit, one, width))));
     }
     if !shelf.files.is_empty() {
         let note = if MOBILE { "Keep a file to open it with other apps." } else { "" };

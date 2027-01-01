@@ -5,8 +5,7 @@ use serde_json::Value;
 
 use super::{PHONE, Press, words};
 
-pub const MOST: usize = 12;
-const LONGEST_WAIT: u8 = 10;
+const WAIT_FOR: u32 = 10;
 const FEW: u8 = 5;
 const WHOLE: u8 = 10;
 
@@ -239,6 +238,7 @@ pub enum Step {
     Open(String),
     Tap { on: Target, how: Press },
     Type { into: Target, text: String, enter: bool },
+    Pick { from: Target, text: String },
     Key(Keys),
     Go(Place),
     Scroll { way: Way, on: Target, times: u8 },
@@ -251,7 +251,7 @@ pub enum Step {
     },
     Zoom { closer: bool, on: Target },
     Find(String),
-    Wait { seconds: u8, until: String },
+    Wait { seconds: u32, until: String },
     Point { on: Target, say: String },
 }
 
@@ -259,6 +259,7 @@ impl Step {
     pub fn targets(&self) -> Vec<&Target> {
         match self {
             Self::Tap { on, .. }
+            | Self::Pick { from: on, .. }
             | Self::Type { into: on, .. }
             | Self::Scroll { on, .. }
             | Self::Swipe { on, .. }
@@ -275,6 +276,7 @@ impl Step {
     pub fn targets_mut(&mut self) -> Vec<&mut Target> {
         match self {
             Self::Tap { on, .. }
+            | Self::Pick { from: on, .. }
             | Self::Type { into: on, .. }
             | Self::Scroll { on, .. }
             | Self::Swipe { on, .. }
@@ -322,6 +324,7 @@ impl fmt::Display for Step {
                 let into = if *into == Target::Focus { String::new() } else { format!(" {into}") };
                 write!(out, "type{into} '{text}'{}", if *enter { " enter" } else { "" })
             }
+            Self::Pick { from, text } => write!(out, "choose {from} '{text}'"),
             Self::Key(keys) => write!(out, "key {keys}"),
             Self::Go(to) => out.write_str(to.name()),
             Self::Scroll { way, on, times } => {
@@ -427,6 +430,26 @@ const TWICE: &[&str] = &["twice", "double"];
 
 fn spot(x: usize, y: usize) -> Target {
     Target::At(x.min(1000) as u16, y.min(1000) as u16)
+}
+
+fn picked(parts: &[Part]) -> Option<(Target, String)> {
+    let mut numbers = Vec::new();
+    let mut names = Vec::new();
+    let mut from_last = false;
+    for part in parts {
+        match &part.token {
+            Token::Word(word) if names.len() == 1 && ["from", "in", "of"].contains(&word.as_str()) => from_last = true,
+            Token::Number(number) => numbers.push(*number),
+            Token::Quoted(name) if !name.trim().is_empty() => names.push(name.trim().to_string()),
+            _ => {}
+        }
+    }
+    match (&numbers[..], &names[..]) {
+        ([number], [text]) => Some((Target::Item(*number), text.clone())),
+        ([], [text, from]) if from_last => Some((Target::Named(from.clone()), text.clone())),
+        ([], [from, text]) => Some((Target::Named(from.clone()), text.clone())),
+        _ => None,
+    }
 }
 
 fn target(line: &str, parts: &[Part]) -> Option<Target> {
@@ -595,7 +618,8 @@ pub fn read(line: &str) -> Option<Step> {
             let name = raw.trim_start_matches("to ").trim_matches(['"', '\'', '“', '”', '‘', '’', '`']).trim();
             (!name.is_empty()).then(|| Step::Open(name.to_string()))
         }
-        "tap" | "click" | "choose" | "select" | "toggle" | "check" => {
+        "choose" | "select" | "pick" if let Some((from, text)) = picked(rest) => Some(Step::Pick { from, text }),
+        "tap" | "click" | "choose" | "select" | "pick" | "toggle" | "check" => {
             let twice = rest.iter().any(|part| is(part, TWICE));
             whole(if twice { Press::Double } else { Press::Once })
         }
@@ -696,7 +720,7 @@ pub fn read(line: &str) -> Option<Step> {
         }
         "wait" | "pause" | "sleep" => {
             let number = rest.iter().find_map(|part| match part.token {
-                Token::Number(number) => Some(number.clamp(1, usize::from(LONGEST_WAIT)) as u8),
+                Token::Number(number) => u32::try_from(number.max(1)).ok(),
                 _ => None,
             });
             let until = rest.iter().find_map(|part| match &part.token {
@@ -705,7 +729,7 @@ pub fn read(line: &str) -> Option<Step> {
             });
             let waits = until.is_some();
             Some(Step::Wait {
-                seconds: number.unwrap_or(if waits { LONGEST_WAIT } else { 2 }),
+                seconds: number.unwrap_or(if waits { WAIT_FOR } else { 2 }),
                 until: until.unwrap_or_default(),
             })
         }
@@ -844,9 +868,6 @@ pub fn read_all(value: &Value) -> (Vec<Step>, String) {
             _ => vec![value.to_string()],
         };
         for line in lines {
-            if steps.len() == MOST {
-                return (steps, format!("Only the first {MOST} steps were read. Give the rest in the next call."));
-            }
             match read(&line) {
                 Some(step) => steps.push(step),
                 None => return (steps, format!("“{}” is not a step. {}", super::short(&line, 80), help(false))),
@@ -896,6 +917,11 @@ mod tests {
             ("type \"I'll be late\" in 5", "type 5 'I'll be late'"),
             ("type 'milk' into 'Search' and press enter", "type 'Search' 'milk' enter"),
             ("type नमस्ते", "type 'नमस्ते'"),
+            ("select 4 'Eye test' enter", "choose 4 'Eye test'"),
+            ("choose 'Eye test' in 4", "choose 4 'Eye test'"),
+            ("pick 'Eye test' from 'Visit'", "choose 'Visit' 'Eye test'"),
+            ("select 'Inbox'", "tap 'Inbox'"),
+            ("select 4", "tap 4"),
             ("press enter", "key enter"),
             ("press shift+tab", "key shift+tab"),
             ("press “enter”", "tap 'enter'"),
@@ -963,9 +989,9 @@ mod tests {
         let (steps, problem) = read_all(&json!(["tap 2", "dance", "tap 3"]));
         assert_eq!(steps.len(), 1);
         assert!(problem.contains("dance"), "{problem}");
-        let (steps, problem) = read_all(&json!(vec!["tap 1"; MOST + 3]));
-        assert_eq!(steps.len(), MOST);
-        assert!(!problem.is_empty());
+        let (steps, problem) = read_all(&json!(vec!["tap 1"; 40]));
+        assert_eq!((steps.len(), problem.as_str()), (40, ""));
+        assert_eq!(read("wait 45"), Some(Step::Wait { seconds: 45, until: String::new() }));
         assert!(!read_all(&Value::Null).1.is_empty());
     }
 

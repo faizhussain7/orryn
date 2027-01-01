@@ -56,6 +56,7 @@ fn meet(id: &str, name: &str, access: Access, outside: bool, work: &mut Work) ->
         always: (!outside).then(|| Always::allow(About::App, name)),
         rest: true,
         choices: Vec::new(),
+        steps: Vec::new(),
     })
 }
 
@@ -203,6 +204,10 @@ pub fn guarded(item: &Item) -> bool {
         .any(|word| GUARDED.contains(&word.as_str()))
 }
 
+fn unread(item: &Item) -> bool {
+    !item.label.chars().any(|c| c.is_ascii_alphanumeric()) || item.tag.split(' ').any(|word| word == "foreign")
+}
+
 fn commits(item: &Item) -> bool {
     const ACTS: &[&str] = &[
         "send",
@@ -273,7 +278,7 @@ fn commits(item: &Item) -> bool {
         3
     };
     let tag = item.tag.rsplit(['/', '.', ':']).next().unwrap_or_default();
-    let unread = !item.label.chars().any(|c| c.is_ascii_alphanumeric());
+    let unread = unread(item);
     unread
         || label.iter().take(most).any(|word| {
             ACTS.contains(&word.as_str()) && (button || !CASUAL.contains(&word.as_str()))
@@ -310,7 +315,7 @@ fn matters(item: &Item, screen: &Screen) -> bool {
         "ok", "yes", "done", "save", "join", "answer", "decline", "log", "logout", "follow",
         "unfollow", "update", "install", "accept", "agree", "allow", "clear",
     ];
-    if !item.label.chars().any(|c| c.is_ascii_alphanumeric()) {
+    if unread(item) {
         return written(screen);
     }
     let label = words(&item.label);
@@ -430,11 +435,69 @@ pub fn check(call: &ToolCall, access: Access, outside: bool, work: &mut Work) ->
         return Desk { screen: &screen, work, access, outside, web, settings: false }.ask(what);
     }
     let desk = Desk { screen: &screen, work, access, outside, web, settings: !web && settings(&screen) };
-    match call {
+    let check = match call {
         ToolCall::Step(step) => desk.step(step),
-        ToolCall::Browser { action, text, item: number, .. } => desk.browser(action, text, *number),
+        ToolCall::Browser { action, text, item: number, fields, .. } => desk.browser(action, text, *number, fields),
         _ => refuse("Nothing was done."),
+    };
+    let strange = if web && access != Access::Full && gives(call, &screen) { elsewhere(&screen, work) } else { None };
+    let Some(site) = strange else {
+        return check;
+    };
+    let check = match check {
+        Check::Refuse(out) => return Check::Refuse(out),
+        Check::Ask(approval) => Check::Ask(Approval { note: Some(format!("{site} is not a site you named. {}", approval.note.unwrap_or_default())), ..approval }),
+        Check::Go => strange_site(&site, call, outside),
+    };
+    work.entering = Some(site);
+    check
+}
+
+fn gives(call: &ToolCall, screen: &Screen) -> bool {
+    let typed = |number: usize, text: &str| item(number).is_some_and(|field| field.kind == "field" && !plain_search(&field, text));
+    match call {
+        ToolCall::Step(Step::Type { into: Target::Item(number), text, .. }) => typed(*number, text),
+        ToolCall::Step(Step::Tap { on: Target::Item(number), .. }) => written(screen) && item(*number).is_some_and(|one| one.tag.split(' ').any(|word| word == "submit")),
+        ToolCall::Browser { action, fields, .. } => match action.as_str() {
+            "fill" => fields.iter().any(|(on, text)| on.parse().is_ok_and(|number| typed(number, text))),
+            "upload" | "page_tool" => true,
+            _ => false,
+        },
+        _ => false,
     }
+}
+
+fn elsewhere(screen: &Screen, work: &Work) -> Option<String> {
+    let site = browse::site_of(&screen.url);
+    let known = work.sites.contains(&site) || browse::named_in(&work.goal, &screen.url) || work.house.site(&screen.url) == Some(true);
+    (!known && !site.is_empty()).then_some(site)
+}
+
+fn strange_site(site: &str, call: &ToolCall, outside: bool) -> Check {
+    let what = match call {
+        ToolCall::Step(Step::Type { text, .. }) => format!("“{}”", short(text, 200)),
+        ToolCall::Browser { fields, .. } => listed(fields),
+        _ => String::new(),
+    };
+    Check::Ask(Approval {
+        id: 0,
+        title: "Give this to another site?",
+        text: format!("{site}\n{what}").trim().to_string(),
+        note: Some("You did not name this site, and a page led here. Check that it should get this.".into()),
+        accept: "Allow",
+        always: (!outside).then(|| Always::allow(About::Site, site)),
+        rest: true,
+        choices: Vec::new(),
+        steps: Vec::new(),
+    })
+}
+
+fn listed(fields: &[(String, String)]) -> String {
+    let line = |(on, text): &(String, String)| {
+        let name = on.parse().ok().and_then(item).map_or_else(|| on.clone(), |field| short(field.label.split(" (").next().unwrap_or_default(), 60));
+        format!("{name}: {}", short(text, 200))
+    };
+    fields.iter().map(line).collect::<Vec<_>>().join("\n")
 }
 
 fn sites(call: &ToolCall) -> Vec<String> {
@@ -483,6 +546,7 @@ impl Desk<'_> {
             always: None,
             rest: true,
             choices: Vec::new(),
+            steps: Vec::new(),
         })
     }
 
@@ -498,6 +562,7 @@ impl Desk<'_> {
         match step {
             Step::Tap { on, .. } => self.tap(on),
             Step::Type { into, text, enter } => self.typing(into, text, *enter),
+            Step::Pick { from, text } => self.typing(from, text, false),
             Step::Key(keys) => self.keys(keys),
             Step::Drag { from: Target::Item(_), to: Target::Item(_), app } if self.web && app.is_empty() => Check::Go,
             Step::Zoom { .. } | Step::Swipe { .. } | Step::Drag { .. } if self.web => {
@@ -541,6 +606,7 @@ impl Desk<'_> {
             return self.ask(format!("Press a place in {name} that has no name"));
         };
         match item(number) {
+            Some(found) if self.web && found.kind == "choice" && found.edit => refuse(&format!("That is a list. Write choose {number} 'one of its entries'.")),
             Some(found) if self.web && !found.tap && matches!(on, Target::Item(_)) => refuse("That item is only text and cannot be tapped."),
             Some(found) if self.settings && guarded(&found) => refuse(
                 "Orryn does not change security, privacy, password, account or permission settings. The user has to do that.",
@@ -624,7 +690,37 @@ impl Desk<'_> {
         }
     }
 
-    fn browser(&self, action: &str, text: &str, number: usize) -> Check {
+    fn fill(&self, number: usize, fields: &[(String, String)]) -> Check {
+        for (on, text) in fields {
+            let Some(field) = on.parse().ok().and_then(item) else {
+                return refuse(format!("There is no field {on} on this page. {}.", super::fields(&self.screen.items)));
+            };
+            if field.kind == "password" {
+                return refuse("Orryn does not type into password fields. Leave it out, and tell the user to fill it in.");
+            }
+            if field.edit
+                && let Check::Refuse(out) = self.typing(&Target::Item(field.no), text, false)
+            {
+                return Check::Refuse(out);
+            }
+        }
+        if number == 0 {
+            return Check::Go;
+        }
+        let name = &self.screen.name;
+        match item(number) {
+            Some(button) if button.kind == "field" || button.kind == "choice" => refuse("The item for fill is the button to press after it, not a field."),
+            Some(button) if risky(&button, true) => {
+                let typed = Screen { items: Vec::new(), ..self.screen.clone() };
+                let what = format!("Fill in this form on {name}, then press {}\n{}", called(&button), listed(fields));
+                Desk { screen: &typed, ..*self }.ask(what)
+            }
+            Some(_) => Check::Go,
+            None => missing(),
+        }
+    }
+
+    fn browser(&self, action: &str, text: &str, number: usize, fields: &[(String, String)]) -> Check {
         if !self.web {
             return refuse(format!(
                 "Not done: that tool is only for your own browser, and you are in {}, the user's own app. Go on there with control.",
@@ -633,6 +729,18 @@ impl Desk<'_> {
         }
         if !browse::ACTIONS.contains(&action) {
             return refuse("Unknown browser action.");
+        }
+        if action == "fill" {
+            return self.fill(number, fields);
+        }
+        if action == "page_tool" {
+            let Some(tool) = self.screen.tools.iter().find(|tool| tool.name == text) else {
+                return refuse("This page offers no tool with that name.");
+            };
+            if tool.reads {
+                return Check::Go;
+            }
+            return self.ask(format!("Use “{}” of {name}: {}\n{}", tool.name, tool.about, listed(fields), name = self.screen.name));
         }
         let found = item(number);
         let needs = ["select", "check", "hover", "drag", "upload", "download"].contains(&action);

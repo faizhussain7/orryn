@@ -211,6 +211,15 @@ impl OrrynState {
         self.write_graves();
     }
 
+    pub(super) fn unbury(&mut self, kind: Kind, id: &str) {
+        let key = Key::new(kind, id);
+        let before = self.graves.len();
+        self.graves.retain(|grave| grave.key != key);
+        if self.graves.len() < before {
+            self.write_graves();
+        }
+    }
+
     pub fn ties_with(&self, with: &str) -> Vec<Tie> {
         self.ties.iter().filter(|tie| tie.with == with).cloned().collect()
     }

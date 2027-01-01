@@ -13,6 +13,7 @@ pub const MOST: usize = 4;
 const LONGEST: u32 = 1280;
 const LARGE: u32 = 2400;
 const FACE: u32 = 720;
+const THUMB: u32 = 480;
 const QUALITY: u8 = 88;
 const APPLE: &[&[u8]] = &[b"heic", b"heix", b"hevc", b"heim", b"heis", b"mif1", b"msf1", b"avif"];
 
@@ -38,6 +39,10 @@ pub fn prepare(bytes: &[u8]) -> Result<Arc<[u8]>, String> {
 
 pub fn large(bytes: &[u8]) -> Result<Arc<[u8]>, String> {
     sized(bytes, LARGE)
+}
+
+pub fn thumb(bytes: &[u8]) -> Result<Arc<[u8]>, String> {
+    sized(bytes, THUMB)
 }
 
 pub fn portrait(bytes: &[u8]) -> Result<Arc<[u8]>, String> {

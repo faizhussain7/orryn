@@ -1,5 +1,6 @@
 mod apps;
 mod bench;
+mod bits;
 mod book;
 mod browse;
 mod cards;
@@ -10,6 +11,7 @@ mod composer;
 mod desktop;
 #[cfg(test)]
 mod fits;
+mod glimpse;
 mod home;
 mod icons;
 mod marks;
@@ -52,7 +54,7 @@ use rune::{
     AppSpec, ColorScheme, Cx, El, Haptic, Image, ImageCache, Key, KeyEvent, ScrollSpec, TextEdit,
     Transition, Tx, Waker, col, el, icon, row,
 };
-use rune_kit::{Sheet as BottomSheet, SheetDesktopPresentation, SheetState, SwipeState};
+use rune_kit::{Sheet as BottomSheet, SheetConfig, SheetDesktopPresentation, SheetState, SwipeState};
 
 use crate::agent::Wake;
 use crate::chat::Chat;
@@ -184,6 +186,7 @@ pub struct App {
     pub tab: Tab,
     pub composer: TextEdit,
     pub extras: composer::Extras,
+    later: composer::Later,
     pub compare: crate::compare::Compare,
     pub versus: TextEdit,
     pub search: TextEdit,
@@ -195,10 +198,12 @@ pub struct App {
     pub history_swipe: SwipeState<String>,
     pub history_search: rune::TextEdit,
     pub naming: chats::Naming,
+    gone: Option<chats::Gone>,
     pub project: projects::Page,
     pub folded: HashSet<String>,
     pub rewriting: TextEdit,
     pub editing: Option<u64>,
+    pub reasked: Option<(u64, usize)>,
     zoom: AtomicU32,
     pub drawer: SheetState,
     pub footer_height: f32,
@@ -208,6 +213,7 @@ pub struct App {
     math: rune_kit::math::Client,
     pictures: Mutex<HashMap<String, Image>>,
     awaited: Mutex<Vec<Image>>,
+    glimpses: glimpse::Glimpses,
     settled: bool,
     writing: bool,
     pub notes: notes::Notes,
@@ -288,6 +294,7 @@ impl App {
             tab: Tab::Chat,
             composer: TextEdit::new(""),
             extras: composer::Extras::default(),
+            later: Default::default(),
             compare: Default::default(),
             versus: TextEdit::new(""),
             search: TextEdit::new(""),
@@ -299,12 +306,14 @@ impl App {
             history_swipe: SwipeState::new(),
             history_search: rune::TextEdit::default(),
             naming: Default::default(),
+            gone: None,
             project: Default::default(),
             folded: HashSet::new(),
             rewriting: TextEdit::new(""),
             editing: None,
+            reasked: None,
             zoom: AtomicU32::new(if cfg!(target_os = "android") { 0 } else { 100 }),
-            drawer: open_drawer(),
+            drawer: open_drawer(DRAWER),
             footer_height: 70.0,
             memory_swipe: SwipeState::new(),
             dropping: false,
@@ -312,6 +321,7 @@ impl App {
             math: rune_kit::math::Client::default(),
             pictures: Mutex::default(),
             awaited: Mutex::default(),
+            glimpses: glimpse::Glimpses::default(),
             writing: false,
             settled: false,
             notes: notes::Notes::default(),
@@ -701,7 +711,7 @@ impl App {
     }
 
     pub fn pictures_shown(&self) -> bool {
-        self.awaited.lock().is_empty()
+        self.glimpses.ready() && self.awaited.lock().is_empty()
     }
 
     fn pictures_arrived(&self) -> bool {
@@ -764,7 +774,7 @@ impl App {
             return self.say(why, tx);
         }
         let prompt = self.composer.text.clone();
-        if !self.sent(prompt, tx) {
+        if !self.keep_for_later(tx) && !self.sent(prompt, tx) {
             return;
         }
         self.composer.clear();
@@ -777,11 +787,13 @@ impl App {
     fn leave_chat(&mut self) {
         browse::close();
         self.editing = None;
+        self.reasked = None;
         self.follow.stop();
         self.checked.clear();
         self.picks.clear();
         self.values.clear();
         self.fields.clear();
+        self.glimpses.clear();
     }
 
     pub fn new_chat(&mut self, tx: &mut Tx) {
@@ -904,6 +916,15 @@ impl App {
         });
     }
 
+    fn with_file(&self, path: String, work: impl FnOnce(&str) -> Result<String, String> + Send + 'static) {
+        let chat = self.chat.session_id.clone();
+        self.background(move || {
+            let _bench = crate::bench::of(Some(&chat), false);
+            let (Ok(message) | Err(message)) = work(&path);
+            (message, None)
+        });
+    }
+
     pub fn card_action(&mut self, action: GenUiAction, tx: &mut Tx) {
         let report = |app: &mut App, outcome: Result<String, String>, tx: &mut Tx| {
             let (Ok(message) | Err(message)) = outcome;
@@ -968,15 +989,12 @@ impl App {
                 } else if crate::files::is_notebook(std::path::Path::new(&path)) {
                     self.open_book(path, tx);
                 } else {
-                    let chat = self.chat.session_id.clone();
-                    self.background(move || {
-                        let _bench = crate::bench::of(Some(&chat), false);
-                        let (Ok(message) | Err(message)) =
-                            crate::files::open(&path).map(|name| format!("Opened {name}"));
-                        (message, None)
-                    });
+                    self.with_file(path, |path| crate::files::open(path).map(|name| format!("Opened {name}")));
                 }
             }
+            GenUiAction::OpenFolder(path) => self.with_file(path, |path| crate::files::open_folder(path).map(|name| format!("Opened {name}"))),
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            GenUiAction::SendFile(path) => self.with_file(path, crate::files::send),
             GenUiAction::DialPhone(number) => report(self, tools::dial_phone(&number), tx),
             GenUiAction::SendSms(number, body) => {
                 report(self, tools::compose_sms(&number, &body), tx)
@@ -997,6 +1015,10 @@ impl App {
             GenUiAction::RunCommand(command) => self.run_command(command, tx),
             GenUiAction::Undo(saved) => {
                 let (title, sub) = crate::files::told(&crate::files::undo(&saved));
+                self.say(if sub.is_empty() { title } else { format!("{title}. {sub}") }, tx);
+            }
+            GenUiAction::Redo(saved) => {
+                let (title, sub) = crate::files::told_again(&crate::files::redo(&saved));
                 self.say(if sub.is_empty() { title } else { format!("{title}. {sub}") }, tx);
             }
             GenUiAction::KeepTrial { name, picked } => self.keep_trial(name, picked, tx),
@@ -1074,9 +1096,10 @@ impl App {
         let now = crate::timers::now();
         let done = self.timers.due(now);
         for timer in &done {
-            crate::notify::alert("Time is up", &timer.name);
+            let next = timer.then.first().map(|part| format!(". {} starts now", part.name)).unwrap_or_default();
+            crate::notify::alert("Time is up", &format!("{}{next}", timer.name));
             tx.haptic(Haptic::Notify(rune::HapticOutcome::Success));
-            self.say(format!("Time is up: {}", timer.name), tx);
+            self.say(format!("Time is up: {}{next}", timer.name), tx);
         }
         let next = self.timers.wake(now);
         if let Some(next) = next {
@@ -1153,6 +1176,7 @@ impl App {
             self.learn_chats();
             crate::link::share::hurry();
         }
+        changed |= self.ask_next(streaming, tx);
         changed |= self.follow.changed();
         changed |= self.ring_timers(tx);
         changed |= self.sync_pages(tx);
@@ -1292,6 +1316,7 @@ impl App {
             self.toast = None;
             changed = true;
         }
+        changed |= self.watch_gone();
         if self
             .copied
             .as_ref()
@@ -1349,13 +1374,16 @@ impl App {
                 self.go(Tab::ALL[index], tx);
                 true
             }
+            Key::Text(_) if self.tab == Tab::Chat && self.composer.text.is_empty() => self.answer_by_number(event, tx),
             _ => false,
         }
     }
 }
 
-fn open_drawer() -> SheetState {
-    let mut drawer = SheetState::new();
+const DRAWER: f32 = 0.5;
+
+fn open_drawer(share: f32) -> SheetState {
+    let mut drawer = SheetState::with_config(SheetConfig::default().medium_fraction(share));
     let _ = drawer.open();
     drawer
 }
@@ -1395,11 +1423,12 @@ pub fn toast_line(app: &App, pal: &Pal, width: f32) -> Option<El> {
             .on_press(|app: &mut App| app.toast = None)
             .child(logo::mark(pal, "toast-mark", 14.0, false))
             .child(
-                label(message.clone(), 12.0, pal.secondary)
+                label(message.clone(), 13.0, pal.secondary)
                     .grow(1.0)
                     .min_w(0.0)
                     .wrap(),
-            ),
+            )
+            .children(chats::button_back(app, pal)),
     )
 }
 
@@ -1727,7 +1756,8 @@ fn view(app: &App, cx: &mut Cx<App>) -> El {
                     .role("status")
                     .on_press(|app: &mut App| app.toast = None)
                     .child(logo::mark(&pal, "toast-mark", 16.0, false))
-                    .child(label(message.clone(), 12.5, pal.text).min_w(0.0).wrap()),
+                    .child(label(message.clone(), 13.0, pal.text).min_w(0.0).wrap())
+                    .children(chats::button_back(app, &pal)),
             ),
         );
     }
@@ -2108,14 +2138,17 @@ fn sheets(
             palette::view(app, pal, kit),
         ),
         Sheet::History => ("history", "Chats".into(), chats::history(app, pal, kit)),
-        Sheet::Chat(id) => ("chat-options", "Chat options".into(), chats::options(app, pal, kit, id)),
+        Sheet::Chat(id) => {
+            let title = app.state.read().sessions.iter().find(|one| one.id == *id).map(|one| one.title.clone());
+            ("chat-options", title.unwrap_or_else(|| "Chat options".into()), chats::options(app, pal, kit, id, width - 32.0))
+        }
         Sheet::Project(name) => {
             let title = if name.is_empty() { "New project" } else { "Project" };
             ("project", title.into(), projects::view(app, pal, kit, name))
         }
         Sheet::Pages => ("pages", "Saved pages".into(), pages::library(app, pal)),
         Sheet::Translate => ("translate", "Live translation".into(), home::translate(app, pal)),
-        Sheet::Bench => ("bench", "Workbench".into(), bench::view(app, pal)),
+        Sheet::Bench => ("bench", "Workbench".into(), bench::view(app, pal, kit, width - 32.0)),
         Sheet::Book => ("book", app.book.name.clone(), book::view(app, pal, kit, width - 32.0)),
         Sheet::Shares => ("shares", "From your services".into(), shares::view(app, pal, kit)),
         Sheet::Share => ("share", shares::title(app), shares::fields(app, pal, kit)),
@@ -2171,7 +2204,7 @@ fn sheets(
         .bind(|app: &mut App| &mut app.drawer)
         .on_close(|app: &mut App| {
             app.sheet = None;
-            app.drawer = open_drawer();
+            app.drawer = open_drawer(DRAWER);
         })
         .build(kit, cx, layer);
 }

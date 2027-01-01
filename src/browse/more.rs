@@ -1,3 +1,4 @@
+use std::io::Read as _;
 use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
@@ -7,13 +8,19 @@ use serde_json::{Value, json};
 use std::path::PathBuf;
 
 use super::{PHONE, SCRIPT, SETTLE, VIEW, act, hand, host, look, marks, script, settle, state, tabs};
+use crate::agent::Stop;
 use crate::screen::Screen;
 
-const MOST_WAIT: u64 = 20;
-const MOST_FILE: u64 = 1_000_000;
-const MOST_TEXT: usize = if PHONE { 3_000 } else { 8_000 };
+const PIECE: u64 = 384 * 1024;
+const STOPPED: &str = "Stopped while waiting";
+const PART: usize = if PHONE { 3_000 } else { 8_000 };
 
 pub const ACTIONS: &[&str] = &[
+    "section",
+    "fill",
+    "search",
+    "collect",
+    "page_tool",
     "wait",
     "extract",
     "select",
@@ -28,7 +35,6 @@ pub const ACTIONS: &[&str] = &[
     "console",
     "network",
     "upload",
-    "wait_idle",
     "wait_url",
     "storage",
     "screenshot",
@@ -43,25 +49,38 @@ pub struct Request<'a> {
     pub text: &'a str,
     pub selector: &'a str,
     pub seconds: u64,
+    pub fields: &'a [(String, String)],
+    pub stop: &'a Stop,
+}
+
+impl Request<'_> {
+    fn patience(&self) -> Duration {
+        Duration::from_secs(self.seconds.max(1))
+    }
 }
 
 pub fn reads_only(action: &str) -> bool {
     matches!(
         action,
         "wait"
+            | "section"
+            | "collect"
             | "extract"
             | "console"
             | "network"
             | "tab_list"
-            | "wait_idle"
             | "wait_url"
             | "storage"
             | "screenshot"
     )
 }
 
+pub fn uses_item(action: &str) -> bool {
+    matches!(action, "fill" | "select" | "check" | "hover" | "drag" | "upload" | "download")
+}
+
 pub fn asks_first(action: &str) -> bool {
-    matches!(action, "run_script" | "upload" | "download" | "answer")
+    matches!(action, "run_script" | "upload" | "download" | "answer" | "page_tool")
 }
 
 struct Download {
@@ -73,7 +92,16 @@ static DOWNLOAD: Mutex<Download> = Mutex::new(Download {
     until: None,
     done: Vec::new(),
 });
+static CAME: Mutex<Option<String>> = Mutex::new(None);
 static SHOT: Mutex<Option<crate::genui::Picture>> = Mutex::new(None);
+
+pub fn file_came() -> bool {
+    CAME.lock().is_some()
+}
+
+pub fn take_notes() -> Option<String> {
+    CAME.lock().take()
+}
 
 pub fn take_shot() -> Option<crate::genui::Picture> {
     SHOT.lock().take()
@@ -91,6 +119,9 @@ pub fn downloading(url: &str, path: &mut PathBuf) -> bool {
         if state.until.is_none_or(|until| Instant::now() > until) {
             if path.extension().is_some_and(|kind| kind.eq_ignore_ascii_case("pdf")) {
                 *host::PAPER.lock() = Some(url.to_string());
+            } else {
+                let name = path.file_name().and_then(|name| name.to_str()).unwrap_or("a file");
+                *CAME.lock() = Some(format!("That gives a file, {}, so the page stays as it is. To save it, use the browser action download with the same item.", super::short(name, 80)));
             }
             return false;
         }
@@ -130,13 +161,12 @@ pub fn downloaded(path: Option<PathBuf>, ok: bool) {
     super::wake();
 }
 
-fn said(value: &Value) -> String {
-    value["text"]
-        .as_str()
-        .unwrap_or_default()
-        .chars()
-        .take(MOST_TEXT)
-        .collect()
+pub fn said(value: &Value) -> String {
+    let text = value["text"].as_str().unwrap_or_default();
+    match text.char_indices().nth(PART) {
+        Some((end, _)) => format!("{}\n[There is more. Ask for a smaller part to see the rest.]", &text[..end]),
+        None => text.to_string(),
+    }
 }
 
 fn base64(bytes: &[u8]) -> String {
@@ -178,10 +208,7 @@ fn mime(name: &str) -> &'static str {
 }
 
 fn wait(request: &Request) -> Result<(Screen, String), String> {
-    if request.text.trim().is_empty() && request.selector.trim().is_empty() {
-        return Err("Say which text or selector to wait for".into());
-    }
-    let most = Duration::from_secs(request.seconds.clamp(1, MOST_WAIT));
+    let most = request.patience();
     let started = Instant::now();
     loop {
         let value = script(&json!({
@@ -198,6 +225,9 @@ fn wait(request: &Request) -> Result<(Screen, String), String> {
                 most.as_secs()
             ));
         }
+        if request.stop.now() {
+            return Err(STOPPED.into());
+        }
         std::thread::sleep(Duration::from_millis(300));
     }
 }
@@ -207,8 +237,8 @@ fn run_script(request: &Request) -> Result<(Screen, String), String> {
         return Err("The browser is closed. Use browse to open a page".into());
     }
     let code = request.text.trim();
-    if code.is_empty() || code.len() > 4_000 {
-        return Err("Give a short piece of JavaScript".into());
+    if code.is_empty() {
+        return Err("Give the JavaScript to run in text".into());
     }
     let wrapped = format!(
         "(function(){{try{{var r=(function(){{{code}\n}})();return JSON.stringify({{text:r===undefined?'undefined':typeof r==='string'?r:JSON.stringify(r)}})}}catch(e){{return JSON.stringify({{error:String(e&&e.message||e)}})}}}})()"
@@ -228,24 +258,33 @@ fn run_script(request: &Request) -> Result<(Screen, String), String> {
 fn upload(request: &Request) -> Result<(Screen, String), String> {
     let path = std::path::Path::new(request.text.trim());
     let meta = std::fs::metadata(path).map_err(|_| "That file could not be read".to_string())?;
-    if !meta.is_file() || meta.len() > MOST_FILE {
-        return Err("Only a file up to 1 MB can be uploaded".into());
+    if !meta.is_file() {
+        return Err("That is a folder. Give one file".into());
     }
-    let bytes = std::fs::read(path).map_err(|_| "That file could not be read".to_string())?;
+    let mut file = std::fs::File::open(path).map_err(|_| "That file could not be read".to_string())?;
     let name = path
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or("file")
         .to_string();
     let mark = marks::find(request.item)?;
-    let file = json!({
-        "op": "upload",
-        "item": mark.id,
-        "name": name,
-        "mime": mime(&name),
-        "data": base64(&bytes),
-    });
-    let screen = act("Attaching a file", SETTLE, || super::ask(mark.part, &file).map(|_| ()))?;
+    let attach = || {
+        let mut first = true;
+        loop {
+            if request.stop.now() {
+                return Err(STOPPED.to_string());
+            }
+            let mut piece = Vec::new();
+            file.by_ref().take(PIECE).read_to_end(&mut piece).map_err(|_| "That file could not be read".to_string())?;
+            if piece.is_empty() && !first {
+                break;
+            }
+            super::ask(mark.part, &json!({ "op": "piece", "first": first, "data": base64(&piece) }))?;
+            first = false;
+        }
+        super::ask(mark.part, &json!({ "op": "upload", "item": mark.id, "name": name, "mime": mime(&name) })).map(|_| ())
+    };
+    let screen = act("Attaching a file", SETTLE, attach)?;
     Ok((
         screen,
         format!("Attached {name}. It is not sent until the form is."),
@@ -253,7 +292,7 @@ fn upload(request: &Request) -> Result<(Screen, String), String> {
 }
 
 fn wait_idle(request: &Request) -> Result<(Screen, String), String> {
-    let most = Duration::from_secs(request.seconds.clamp(1, MOST_WAIT));
+    let most = request.patience();
     let started = Instant::now();
     loop {
         let value = script(&json!({ "op": "idle" }))?;
@@ -269,6 +308,9 @@ fn wait_idle(request: &Request) -> Result<(Screen, String), String> {
                 ),
             ));
         }
+        if request.stop.now() {
+            return Err(STOPPED.into());
+        }
         std::thread::sleep(Duration::from_millis(300));
     }
 }
@@ -278,7 +320,7 @@ fn wait_url(request: &Request) -> Result<(Screen, String), String> {
     if want.is_empty() {
         return Err("Say which part of the address to wait for".into());
     }
-    let most = Duration::from_secs(request.seconds.clamp(1, MOST_WAIT));
+    let most = request.patience();
     let started = Instant::now();
     loop {
         if state()?.url.contains(want) {
@@ -289,6 +331,9 @@ fn wait_url(request: &Request) -> Result<(Screen, String), String> {
                 "The address did not change to include that within {} seconds",
                 most.as_secs()
             ));
+        }
+        if request.stop.now() {
+            return Err(STOPPED.into());
         }
         std::thread::sleep(Duration::from_millis(300));
     }
@@ -331,10 +376,12 @@ fn download(request: &Request) -> Result<(Screen, String), String> {
     let screen = act("Downloading", SETTLE, || hand::press(&mark))?;
     let started = Instant::now();
     let result = loop {
+        let mut going = !PHONE && DOWNLOAD.lock().until.is_none();
         if PHONE {
             let reply = host::download("poll")?;
             let value: Value = serde_json::from_str(&reply).unwrap_or(Value::Null);
             match value["state"].as_str() {
+                Some("running") => going = true,
                 Some("done") => {
                     break Ok(value["path"].as_str().unwrap_or_default().to_string());
                 }
@@ -348,7 +395,10 @@ fn download(request: &Request) -> Result<(Screen, String), String> {
                 Err("The download failed".to_string())
             };
         }
-        if started.elapsed() > Duration::from_secs(45) {
+        if request.stop.now() {
+            break Err(STOPPED.to_string());
+        }
+        if !going && started.elapsed() > Duration::from_secs(45) {
             break Err("No download started. That item may not be a file".to_string());
         }
         std::thread::sleep(Duration::from_millis(500));
@@ -361,10 +411,32 @@ fn download(request: &Request) -> Result<(Screen, String), String> {
     ))
 }
 
+fn section(request: &Request) -> Result<(Screen, String), String> {
+    let (key, words) = request.text.split_once(' ').unwrap_or((request.text, ""));
+    Ok((super::parts::read_section(key, words, request.item)?, String::new()))
+}
+
+fn search(request: &Request) -> Result<(Screen, String), String> {
+    let words = request.text.trim();
+    if words.is_empty() {
+        return Err("Say what to search for in text".into());
+    }
+    let site = super::host_of(&VIEW.lock().url);
+    let field = super::parts::told(0, &json!({ "op": "searchbox" }))?.into_iter().next().ok_or_else(|| {
+        format!("No search field can be seen on this page. Press what opens it, or use browse with “{words} site:{site}”")
+    })?;
+    let mark = marks::find(field.no)?;
+    let _busy = super::Busy::new(&format!("Searching {site} for {words}"));
+    hand::write(&mark, words)?;
+    hand::enter()?;
+    settle(false, SETTLE);
+    Ok((super::look_for(words)?, String::new()))
+}
+
 fn used(request: &Request) -> Result<Screen, String> {
     let mark = marks::find(request.item)?;
     match request.action {
-        "select" => act("Choosing", SETTLE, || hand::write(&mark, request.text)),
+        "select" => act("Choosing", SETTLE, || hand::write(&mark, request.text).map(|_| ())),
         "check" => {
             let on = !request.text.eq_ignore_ascii_case("off");
             let tick = json!({ "op": "check", "item": mark.id, "on": on });
@@ -377,7 +449,11 @@ fn used(request: &Request) -> Result<Screen, String> {
 
 pub fn run(request: &Request) -> Result<(Screen, String), String> {
     match request.action {
-        "wait_idle" => wait_idle(request),
+        "section" => section(request),
+        "fill" => super::fill::run(request),
+        "search" => search(request),
+        "collect" => super::collect::run(request),
+        "page_tool" => super::offered::run(request),
         "wait_url" => wait_url(request),
         "screenshot" => screenshot(),
         "download" => download(request),
@@ -385,19 +461,25 @@ pub fn run(request: &Request) -> Result<(Screen, String), String> {
             let value = script(&json!({ "op": "storage" }))?;
             Ok((look()?, said(&value)))
         }
+        "wait" if request.text.trim().is_empty() && request.selector.trim().is_empty() => wait_idle(request),
         "wait" => wait(request),
         "extract" => {
             let value = script(&json!({
                 "op": "extract",
                 "kind": request.text,
                 "selector": request.selector,
-                "chars": MOST_TEXT,
             }))?;
-            let text = said(&value);
+            let text = value["text"].as_str().unwrap_or_default();
             if text.is_empty() {
                 return Err("Nothing on the page matches that".into());
             }
-            Ok((look()?, text))
+            let (text, part, parts) = crate::files::parts::chosen(text, request.item, PART)?;
+            let place = match part {
+                _ if parts == 1 => String::new(),
+                last if last == parts => format!("Part {part} of {parts}, the last one.\n"),
+                _ => format!("Part {part} of {parts}. For the next one, do the same extract with item {}.\n", part + 1),
+            };
+            Ok((look()?, format!("{place}{text}")))
         }
         "console" | "network" => {
             let value = script(&json!({ "op": request.action }))?;
@@ -411,7 +493,7 @@ pub fn run(request: &Request) -> Result<(Screen, String), String> {
         }
         "select" | "check" | "hover" | "drag" => used(request).map(|screen| (screen, String::new())),
         "answer" => act("Answering the page", SETTLE, || hand::answer(request.text)).map(|screen| (screen, String::new())),
-        "tab_open" | "tab_switch" | "tab_close" | "tab_list" => tabs::run(request),
+        "tab_switch" | "tab_close" | "tab_list" => tabs::run(request),
         "run_script" => run_script(request),
         "upload" => upload(request),
         other => Err(format!("Unknown action {other}")),

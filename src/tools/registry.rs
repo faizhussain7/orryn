@@ -113,13 +113,13 @@ pub(super) const TOOLS: &[ToolSpec] = &[
         None,
         "Give a separate job, such as reading a long file, to a helper with files, commands and the web. Several in one reply run side by side",
     ),
-    tool("routine", None, "Do a task later or again by itself, or when something changes. Also lists and ends routines"),
+    tool("routine", None, "Do a task or notify when a page, folder or file changes, later, or again. Also lists and ends routines"),
     tool("save_memory", None, "Remember a fact about the user"),
     tool("search_chats", None, "Search the user's earlier chats"),
     tool("browse", None, "Search the web, or read a site or link, in your own browser. For the user's Chrome, Safari or Edge call use_app"),
     tool("find_pictures", None, "Show pictures from the web"),
     tool("control", Some(DevicePerm::Control), CONTROL),
-    tool("browser", None, "More for the page browse opened, such as extract for its exact links or tables"),
+    tool("browser", None, "For the page browse opened: fill a form, search the site, collect a list, extract links or tables"),
 ];
 
 pub(super) const ONLINE: &[&str] = &["browse", "browser", "find_pictures"];
@@ -156,7 +156,7 @@ const DEVICE: &str = if cfg!(target_os = "android") {
     "Mac"
 };
 
-const PAGE_GUIDE: &str = "Browser actions for this page: extract with text links, table, list, headings, text or section:Name; wait with text; wait_idle; wait_url with text; select with item and text; check with item, text off to untick; hover with item; drag with item and to; tab_open with text; tab_switch and tab_close with item; tab_list; download with item; upload with item and a file path in text; run_script with code in text that returns its result; screenshot; console; network; storage; answer with text yes, no or the words when the page asks in a pop-up. In one control call you can fill a whole form: a type step for each field, also for a list to choose from, a tap for each tick box, then the button. To read further down, use control with scroll down.";
+const PAGE_GUIDE: &str = "Browser actions for this page. section: open one part of the page, with its letter as text, and item for the entry to start from or words after the letter for certain entries. fill: a whole form at once, with fields such as [\"1 = Sara Khan\", \"Visit = Eye test\", \"5 = on\"], and item or text for the button to press after it. search: the site's own search, with the words as text. collect: a whole list, also over several pages, with its letter and any words as text. extract: exact links, table, list, headings, text or section:Name, and for a long one the part in item. select with item and text; check with item, text off to untick; hover with item; drag with item and to; tab_open with an address or a link on the page as text; tab_switch and tab_close with item; tab_list; download with item; upload with item and a file path in text; wait with seconds, and the text to wait for or none until it has loaded; wait_url with text; page_tool with a tool the page offers as text and fields; run_script with code in text that returns its result; screenshot; console; network; storage; answer with text yes, no or the words when the page asks in a pop-up. To press a link or button, use control with tap.";
 
 pub fn page_guide(told: impl Fn(&str) -> bool) -> Option<&'static str> {
     (offered_here("browser") && !told(PAGE_GUIDE)).then_some(PAGE_GUIDE)
@@ -230,7 +230,7 @@ pub fn guide(device: bool, web: bool, shapes: bool) -> String {
         guide.push_str(" Your tools reach their files, apps and device. When a request needs one, call it instead of saying you cannot, even if an earlier reply said so. Take a bigger task one step at a time, reading each result, until it is done. If a step fails, read the error and try another way. When they name an app, work in that one, not in your own browser. In an app, pick only a name that matches what the user said, and tell them if there is none. Orryn asks for permission by itself, so just do what was asked. @bench is your own folder in this chat, for drafts, downloads and tests. In long work, write what you found, decided and what failed in @bench/notes.md.");
     }
     if web {
-        guide.push_str(" Answer lasting facts from what you know. That ends long before today, so use browse for anything that changes, such as results, news, prices or new products, and to read any site they name. If one page does not settle it, try another. If a page shows a CAPTCHA or a block, ask the user to complete it in the browser.");
+        guide.push_str(" Answer lasting facts from what you know. That ends long before today, so use browse for anything that changes, such as results, news, prices or new products, and to read any site they name. If one page does not settle it, try another.");
     } else if device {
         guide.push_str(" Web search is off and what you know is old. If the question is about news, results, prices or the newest of something, use no tool and start by saying that this may have changed and that Web search in Settings gives a current answer.");
     }
@@ -450,7 +450,7 @@ pub(super) fn tool_parameters_schema(name: &str) -> Value {
             vec!["name"],
         ),
         "list_events" => (
-            serde_json::json!({ "days": { "type": "integer", "description": "Days ahead, 1 to 30" } }),
+            serde_json::json!({ "days": { "type": "integer", "description": "Days ahead" } }),
             vec!["days"],
         ),
         "add_event" => (
@@ -467,18 +467,18 @@ pub(super) fn tool_parameters_schema(name: &str) -> Value {
                 "body": { "type": "string" },
                 "timer_seconds": { "type": "integer" },
                 "image": text("A picture's path or a few words"),
-                "lines": { "type": "array", "items": { "type": "string" }, "description": "Up to 7 list lines" },
+                "lines": { "type": "array", "items": { "type": "string" }, "description": "Up to 7" },
                 "buttons": { "type": "array", "items": { "type": "string" }, "description": "Up to 3, as Label: https, tel, sms, mailto or geo link" },
-                "extras": text("One key: value per line: subtitle, icon, color, progress (0 to 100), urgent, silent, pinned, tag (same one replaces it)"),
+                "extras": text("One key: value per line: subtitle, icon, color, progress (0 to 100), urgent, silent, pinned, tag (replaces the same)"),
             }),
             vec!["title", "body"],
         ),
         "find_files" => (
-            serde_json::json!({ "query": text("Words from the name, a pattern such as Work/**/*.pdf, or empty for the newest") }),
+            serde_json::json!({ "query": text("Words from the name, a pattern such as Work/**/*.pdf, or empty for the newest"), "part": { "type": "integer" } }),
             vec!["query"],
         ),
         "list_folder" => (
-            serde_json::json!({ "path": text("Such as Downloads, or empty for the top") }),
+            serde_json::json!({ "path": text("Such as Downloads, or empty for the top"), "part": { "type": "integer" } }),
             vec!["path"],
         ),
         "open_file" => (
@@ -495,7 +495,7 @@ pub(super) fn tool_parameters_schema(name: &str) -> Value {
         "find_in_files" => (
             serde_json::json!({
                 "text": { "type": "string" },
-                "folder": text("Folder, file or pattern, or empty for all"),
+                "folder": text("Folder, file or pattern"),
             }),
             vec!["text"],
         ),
@@ -510,7 +510,7 @@ pub(super) fn tool_parameters_schema(name: &str) -> Value {
         ),
         "check_code" => (
             serde_json::json!({
-                "path": text("The changed file, or the project's folder"),
+                "path": text("The changed file or the project"),
                 "name": { "type": "string" },
             }),
             vec!["path"],
@@ -533,7 +533,7 @@ pub(super) fn tool_parameters_schema(name: &str) -> Value {
             serde_json::json!({
                 "app": { "type": "string" },
                 "task": text("What to do there, with every name and text needed"),
-                "link": text("For a web browser: the site to open"),
+                "link": text("The site, for a web browser"),
             }),
             vec!["app"],
         ),
@@ -546,7 +546,7 @@ pub(super) fn tool_parameters_schema(name: &str) -> Value {
                 "steps": {
                     "type": "array",
                     "items": { "type": "string" },
-                    "description": "One action each, with the item's number, such as tap 4, type 2 'hello' enter, scroll down",
+                    "description": "One action each, such as tap 4, type 2 'hello' enter, choose 3 'an entry', scroll down",
                 },
             }),
             vec!["steps"],
@@ -557,6 +557,8 @@ pub(super) fn tool_parameters_schema(name: &str) -> Value {
                 "item": { "type": "integer" },
                 "to": { "type": "integer" },
                 "text": { "type": "string" },
+                "fields": { "type": "array", "items": { "type": "string" } },
+                "seconds": { "type": "integer" },
             }),
             vec!["action"],
         ),
@@ -567,7 +569,7 @@ pub(super) fn tool_parameters_schema(name: &str) -> Value {
         ),
         "browse" => (
             serde_json::json!({
-                "target": text("Search words without private details (site:name.com keeps to one site), or one or more links"),
+                "target": text("Search words without private details (site:name.com for one site), or links"),
                 "find": text("What you need from it"),
                 "since": { "type": "string", "enum": crate::web::Since::NAMES, "description": "Only newer results" },
                 "new_tab": { "type": "boolean", "description": "Keep the open page too" },
@@ -608,7 +610,7 @@ pub(super) fn tool_parameters_schema(name: &str) -> Value {
         "command_output" => (
             serde_json::json!({
                 "command": { "type": "integer" },
-                "wait": { "type": "integer", "description": "Seconds, up to 600" },
+                "wait": { "type": "integer", "description": "Seconds" },
                 "until": text("Wait until it prints this"),
                 "part": { "type": "integer", "description": "All it printed, from 1" },
                 "stop": { "type": "boolean" },

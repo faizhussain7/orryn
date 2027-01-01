@@ -1,30 +1,27 @@
-use std::time::Instant;
-
 use rune::{El, ScrollSpec, Tx, col, el, icon, row};
-use rune_kit::{
-    Kit, Markdown, MenuItem, Skeleton, Spinner, TextArea,
-    context_menu,
-};
+use rune_kit::{Kit, Markdown, MenuItem, TextArea, context_menu};
 
 use super::logo::mark;
-use super::motion::{arrive, chevron, step as step_in, swap, unfold};
+use super::motion::{arrive, chevron, unfold};
 use super::settings::Page;
 use super::surface;
-use super::theme::{Kind, Pal, button, display, icon_button, label, marked, panel, pill};
+use super::theme::{Kind, Pal, button, display, icon_button, label};
 use super::{App, COLUMN, Layout, Sheet, Tab, cards, composer, downloaded, icons, marks};
-use crate::agent::{AgentStep, Answer, StepKind, StepStatus};
 use crate::chat::Message;
 use crate::cloud::{self, Service};
 use crate::device::human_bytes;
-use crate::files::{Saved, undone};
 use crate::genui::{GenUiAction, Picture, SuggestionChip, UiBlock};
 use crate::models::ModelInfo;
 use crate::reasoning;
-use crate::skills::lesson::Lesson;
 use crate::surface::{Part, caption_pictures, live_links, places_pictures, split};
-use crate::tools::{Always, Approval};
 
+mod after;
+mod asks;
 mod branch;
+mod steps;
+mod trouble;
+
+pub(super) use asks::view as asking;
 
 const INPUT: f32 = 150.0;
 
@@ -109,7 +106,7 @@ fn dock(app: &App, pal: &Pal, kit: &Kit, layout: Layout, width: f32, room: f32) 
     footer = footer.children(super::bench::strip(app, pal)).children(super::photos::notice(app, pal));
     footer
         .children(easing(app, pal))
-        .children(layout.strip.then(|| super::browse::strip(pal)))
+        .children(layout.strip.then(|| super::browse::strip(app, pal)))
         .child(composer::view(app, pal, kit, width, room, opens_down))
         .children(super::toast_line(app, pal, width))
 }
@@ -299,31 +296,25 @@ fn bubble(app: &App, pal: &Pal, kit: &Kit, message: &Message, width: f32, last: 
         head = head.child(label(model.clone(), 11.5, pal.muted).truncate().min_w(0.0));
     }
     reply = reply.child(head);
-    let card = |index: usize, block: &UiBlock| {
-        cards::block(app, pal, kit, block, &format!("{key}-b{index}"), width)
-    };
+    let card = |index: usize, block: &UiBlock| cards::block(app, pal, kit, block, &format!("{key}-b{index}"), width);
     let direct = message.model_tag.as_deref() == Some(DIRECT);
     let hidden = |block: &UiBlock| !direct && block.is_evidence();
-    let evidence: Vec<(usize, &UiBlock)> = message
-        .blocks
-        .iter()
-        .enumerate()
-        .filter(|(_, block)| hidden(block))
-        .collect();
-    let mut plans = message.blocks.iter().filter_map(|block| match block {
-        UiBlock::Plan { steps, done } => Some((steps, *done)),
+    let evidence: Vec<(usize, &UiBlock)> = message.blocks.iter().enumerate().filter(|(_, block)| hidden(block)).collect();
+    let plan = message.blocks.iter().find_map(|block| match block {
+        UiBlock::Plan { steps, done } => Some((steps.as_slice(), *done)),
         _ => None,
     });
-    if let Some((steps, done)) = plans.next() {
-        reply = reply.child(cards::plan(pal, steps, done, message.streaming, kit, &key));
-    }
-    if !message.steps.is_empty() || !evidence.is_empty() {
-        reply = reply.child(steps(pal, kit, message, &key, || {
-            evidence
-                .iter()
-                .map(|(index, block)| card(*index, block))
-                .collect()
-        }));
+    let parts = reasoning::split(&message.body);
+    let answer = parts.answer;
+    let drawn = app.state.read().settings.show_cards;
+    let wrong = (!message.streaming).then(|| trouble::view(app, pal, &message.body, &key, last)).flatten();
+    let pieces = if drawn && wrong.is_none() { split(answer) } else { Vec::new() };
+    let told = !message.streaming && evidence.len() <= TOLD && pieces.iter().all(|piece| matches!(piece, Part::Markdown(_)));
+    let inside = if told || message.streaming { Vec::new() } else { evidence.iter().map(|(index, block)| card(*index, block)).collect() };
+    let steps = steps::Told { app, pal, kit, message, key: &key, plan, last };
+    reply = reply.children(steps.view(inside));
+    if let Some(ask) = message.ask.as_ref().filter(|_| message.streaming) {
+        reply = reply.child(asks::view(app, pal, kit, ask, &key));
     }
     let mut pictures: Vec<Picture> = message
         .blocks
@@ -335,336 +326,102 @@ fn bubble(app: &App, pal: &Pal, kit: &Kit, message: &Message, width: f32, last: 
         .flatten()
         .cloned()
         .collect();
-    let parts = reasoning::split(&message.body);
-    let answer = parts.answer;
     if !parts.thought.is_empty() || parts.thinking {
         reply = reply.child(thought(pal, message, parts.thought, parts.thinking, &key));
     }
     let changes = crate::page::changing(answer).filter(|_| message.streaming);
-    let answer = changes.map_or(answer, |(said, _)| said);
-    if let Some((_, count)) = changes {
-        reply = reply.child(super::pages::changing(pal, kit, count));
-    }
+    let (answer, pieces) = match changes {
+        Some((said, count)) => {
+            reply = reply.child(super::pages::changing(pal, kit, count));
+            (said, if drawn { split(said) } else { pieces })
+        }
+        None => (answer, pieces),
+    };
     caption_pictures(answer, &mut pictures);
     for (index, block) in message.blocks.iter().enumerate() {
-        if !hidden(block)
-            && !matches!(
-                block,
-                UiBlock::Gallery { .. } | UiBlock::Sources { .. } | UiBlock::Plan { .. } | UiBlock::App(_)
-            )
-        {
+        let apart = matches!(
+            block,
+            UiBlock::Gallery { .. } | UiBlock::Sources { .. } | UiBlock::Plan { .. } | UiBlock::App(_) | UiBlock::Changed { .. } | UiBlock::Saved { .. } | UiBlock::Trial { .. }
+        );
+        if !hidden(block) && !apart {
             reply = reply.child(card(index, block));
         }
     }
-    if app.state.read().settings.show_cards {
+    if drawn {
         for (index, block) in message.blocks.iter().enumerate() {
             if let UiBlock::App(shown) = block {
                 reply = reply.children(super::apps::view(app, pal, message, index, shown, width));
             }
         }
     }
-    if let Some(ask) = message.ask.as_ref().filter(|_| message.streaming) {
-        reply = reply.child(approval(pal, ask, &key));
-    } else if message.streaming && message.body.is_empty() && !message.worked() {
-        for (index, share) in [0.92, 0.78, 0.5].into_iter().enumerate() {
-            reply = reply.child(
-                Skeleton::new()
-                    .width(width * share)
-                    .height(12.0)
-                    .build(kit)
-                    .key(format!("{key}-wait{index}")),
-            );
-        }
-    }
     if !message.streaming && answer.trim().is_empty() && !parts.thought.is_empty() {
-        reply = reply.child(
-            label(
-                "The model only returned its reasoning. Ask again, or turn off Thinking in Settings.",
-                13.0,
-                pal.muted,
-            )
-            .wrap_anywhere(),
-        );
+        let words = "The model only returned its reasoning. Ask again, or turn off Thinking in Settings.";
+        reply = reply.child(label(words, 13.0, pal.muted).wrap_anywhere());
     }
-    if !answer.is_empty() {
-        if app.state.read().settings.show_cards {
-            let parts = split(answer);
-            let count = parts.len();
-            for (index, part) in parts.into_iter().enumerate() {
-                let last_part = index + 1 == count;
-                reply = reply.child(match part {
-                    Part::Markdown(text) => markdown(kit, text, &format!("{key}-md{index}")),
-                    Part::Surface(nodes) => {
-                        let scope = format!("{key}-ui{index}");
-                        let view = surface::view(app, pal, kit, &nodes, &scope, width, &pictures)
-                            .transition(arrive());
-                        if message.streaming && last_part && crate::surface::unfinished(answer) {
-                            col().w_full().gap(8.0).child(view).child(
-                                Skeleton::new()
-                                    .width(width * 0.6)
-                                    .height(12.0)
-                                    .build(kit)
-                                    .key(format!("{key}-more{index}")),
-                            )
-                        } else {
-                            view
-                        }
-                    }
-                    Part::Page(html) => {
-                        super::pages::view(app, pal, kit, message, index, &html, width, last)
-                    }
-                });
-            }
-        } else {
-            reply = reply.child(markdown(kit, answer.to_string(), &format!("{key}-md")));
+    let failed = wrong.is_some();
+    if let Some(wrong) = wrong {
+        reply = reply.child(wrong);
+    } else if drawn {
+        let count = pieces.len();
+        for (index, piece) in pieces.into_iter().enumerate() {
+            reply = reply.child(match piece {
+                Part::Markdown(text) => markdown(kit, text, &format!("{key}-md{index}")),
+                Part::Surface(nodes) => {
+                    let scope = format!("{key}-ui{index}");
+                    let growing = message.streaming && index + 1 == count && crate::surface::unfinished(answer);
+                    surface::view(app, pal, kit, &nodes, &scope, width, &pictures, growing).transition(arrive())
+                }
+                Part::Page(html) => super::pages::view(app, pal, kit, message, index, &html, width, last),
+            });
         }
+    } else if !answer.is_empty() {
+        reply = reply.child(markdown(kit, answer.to_string(), &format!("{key}-md")));
     }
+    if told && !evidence.is_empty() {
+        reply = reply.child(cards::topics(app, pal, kit, &evidence, &key, width));
+    }
+    for (index, block) in message.blocks.iter().enumerate().filter(|(_, block)| matches!(block, UiBlock::Trial { .. })) {
+        reply = reply.child(card(index, block));
+    }
+    reply = reply.children(cards::changed::all(app, pal, message, &key));
 
-    if !message.streaming && app.state.read().settings.show_cards {
+    if message.streaming {
+        return reply;
+    }
+    if drawn {
         for (index, link) in live_links(answer).iter().enumerate() {
             reply = reply.child(super::pages::link(app, pal, message, index, link, width));
         }
     }
-
-    let placed = app.state.read().settings.show_cards && places_pictures(answer, pictures.len());
-    if !message.streaming && !placed {
-        for (index, block) in message.blocks.iter().enumerate() {
-            if matches!(block, UiBlock::Gallery { .. }) {
-                reply = reply.child(card(index, block));
-            }
-        }
+    let placed = drawn && places_pictures(answer, pictures.len());
+    let (shown, used): (Vec<_>, Vec<_>) =
+        message.blocks.iter().enumerate().filter(|(_, block)| matches!(block, UiBlock::Gallery { .. } | UiBlock::Sources { .. })).partition(|(_, block)| matches!(block, UiBlock::Gallery { .. }));
+    for (index, block) in shown.into_iter().filter(|_| !placed).chain(used) {
+        reply = reply.child(card(index, block));
     }
-
-    if !message.streaming {
-        for (index, block) in message.blocks.iter().enumerate() {
-            if matches!(block, UiBlock::Sources { .. }) {
-                reply = reply.child(card(index, block));
-            }
-        }
+    if !failed {
+        reply = reply.child(after::view(app, pal, message, answer, &key, last));
     }
-
-    if !message.streaming {
-        reply = reply.children(undo_all(pal, message, &key));
-        let body = answer.to_string();
-        let copied = app.copied.as_ref().is_some_and(|(copied, _)| *copied == id);
-        let mut actions = row()
-            .w_full()
-            .gap(4.0)
-            .center_y()
-            .gap(10.0)
-            .children(versions(app, pal, &key, id))
-            .child(label(message.time.clone(), 11.0, pal.muted).shrink())
-            .child(
-                label(
-                    message.speed_tag.clone().unwrap_or_default(),
-                    11.0,
-                    pal.muted,
-                )
-                .truncate()
-                .min_w(0.0),
-            )
-            .child(el().grow(1.0))
-            .child(
-                icon_button(
-                    pal,
-                    format!("{key}-copy"),
-                    if copied { &icons::CHECK } else { &icons::COPY },
-                    "Copy reply",
-                )
-                .on_press(move |app: &mut App, tx: &mut Tx| {
-                    tx.copy(body.clone());
-                    app.copied = Some((id, Instant::now()));
-                    tx.wake_after(super::TOAST);
-                }),
-            );
-        if !app.chat.pending() {
-            actions = actions.child(
-                icon_button(pal, format!("{key}-branch"), &icons::BRANCH, branch::NAME)
-                    .on_press(move |app: &mut App, tx: &mut Tx| app.branch_chat(id, tx)),
-            );
-        }
-        if last && message.interrupted {
-            actions = actions.child(
-                pill(pal, format!("{key}-continue"), "Continue", true).on_press(
-                    |app: &mut App, tx: &mut Tx| {
-                        let wake = app.wake();
-                        if app.chat.resume(&app.state, wake) {
-                            app.tap(tx);
-                            tx.scroll_to_bottom("transcript");
-                        }
-                    },
-                ),
-            );
-        }
-        if last {
-            actions = actions.child(
-                icon_button(pal, format!("{key}-retry"), &icons::RETRY, "Try again").on_press(
-                    |app: &mut App, tx: &mut Tx| {
-                        let wake = app.wake();
-                        if app.chat.regenerate(&app.state, wake) {
-                            app.tap(tx);
-                            tx.scroll_to_bottom("transcript");
-                        }
-                    },
-                ),
-            );
-        }
-        reply = reply.child(actions);
-        if last && let Some(lesson) = app.lesson() {
-            reply = reply.child(lesson_offer(pal, &lesson, &key));
-        }
-        if last && app.state.read().settings.show_cards {
-            let items: Vec<SuggestionChip> = app
-                .follow
-                .questions(&app.chat.session_id, id)
-                .into_iter()
-                .enumerate()
-                .map(|(i, question)| SuggestionChip {
-                    id: format!("next-{id}-{i}"),
-                    label: question.clone(),
-                    prompt: question,
-                })
-                .collect();
-            if !items.is_empty() {
-                let next = UiBlock::Suggestions { items };
-                let key = format!("{key}-next");
-                reply = reply.child(cards::block(app, pal, kit, &next, &key, width));
-            }
+    if last && let Some(lesson) = app.lesson() {
+        reply = reply.child(after::offer(pal, &lesson, &key));
+    }
+    if last && drawn {
+        let items: Vec<SuggestionChip> = app
+            .follow
+            .questions(&app.chat.session_id, id)
+            .into_iter()
+            .enumerate()
+            .map(|(i, question)| SuggestionChip { id: format!("next-{id}-{i}"), label: question.clone(), prompt: question })
+            .collect();
+        if !items.is_empty() {
+            reply = reply.child(cards::block(app, pal, kit, &UiBlock::Suggestions { items }, &format!("{key}-next"), width));
         }
     }
     reply
 }
 
-fn lesson_offer(pal: &Pal, lesson: &Lesson, key: &str) -> El {
-    let (words, act) = match &lesson.better {
-        Some(name) => (format!("Not everything went well with the skill {name}. Orryn can add what worked."), "Improve it"),
-        None => ("Orryn can keep these steps as a skill and do this again your way.".to_string(), "Keep as a skill"),
-    };
-    row()
-        .key(format!("{key}-lesson"))
-        .w_full()
-        .shrink()
-        .gap(10.0)
-        .py(10.0)
-        .px(14.0)
-        .radius(16.0)
-        .fill(pal.raised.alpha(0.5))
-        .center_y()
-        .flex_wrap()
-        .transition(arrive())
-        .child(label(words, 13.0, pal.secondary).grow(1.0).min_w(180.0).wrap_anywhere())
-        .child(
-            row()
-                .gap(4.0)
-                .shrink()
-                .child(
-                    button(pal, format!("{key}-lesson-keep"), act, Kind::Secondary)
-                        .on_press(|app: &mut App, tx: &mut Tx| app.keep_lesson(tx)),
-                )
-                .child(
-                    button(pal, format!("{key}-lesson-skip"), "Not now", Kind::Ghost)
-                        .on_press(|app: &mut App| app.settle_lesson()),
-                ),
-        )
-}
-
-fn undo_all(pal: &Pal, message: &Message, key: &str) -> Option<El> {
-    let kept: Vec<Vec<Saved>> = message.blocks.iter().map(UiBlock::undoes).filter(|kept| !kept.is_empty()).collect();
-    let left = kept.iter().filter(|kept| !undone(kept)).count();
-    let all: Vec<Saved> = kept.into_iter().flatten().collect();
-    (left > 1).then(|| {
-        let undo = marked(pal, format!("{key}-undo-all"), &icons::HISTORY, "Undo everything", Kind::Secondary)
-            .on_press(move |app: &mut App, tx: &mut Tx| app.card_action(GenUiAction::Undo(all.clone()), tx));
-        row().w_full().child(undo.shrink())
-    })
-}
-
-fn question(pal: &Pal, ask: &Approval, buttons: El, key: &str) -> El {
-    panel(pal)
-        .key(format!("{key}-ask{}", ask.id))
-        .transition(arrive())
-        .shrink()
-        .gap(12.0)
-        .child(label(ask.text.clone(), 15.0, pal.text).w_full().wrap_anywhere().selectable(true))
-        .child(buttons)
-        .children(ask.note.as_ref().map(|note| label(note.clone(), 12.0, pal.muted).w_full().wrap_anywhere()))
-}
-
-pub(super) fn approval(pal: &Pal, ask: &Approval, key: &str) -> El {
-    let id = ask.id;
-    let choice = |name: &str, title: String, look: Kind, answer: Answer, set: Option<Always>| {
-        button(pal, format!("{key}-{name}{id}"), title, look).on_press(
-            move |app: &mut App, tx: &mut Tx| {
-                if let Some(always) = &set {
-                    always.set(&app.state);
-                }
-                app.chat.answer(id, answer);
-                app.tap(tx);
-            },
-        )
-    };
-    let mut buttons = row().w_full().gap(8.0).flex_wrap();
-    if !ask.choices.is_empty() {
-        let picks = ask.buttons("").into_iter().map(|one| {
-            let look = if one.answer == Answer::Yes { Kind::Ghost } else { Kind::Secondary };
-            choice(&format!("answer{}-", one.answer.code()), one.title, look, one.answer, None)
-        });
-        return question(pal, ask, buttons.children(picks), key);
-    }
-    buttons = buttons.child(choice("yes", ask.accept.into(), Kind::Primary, Answer::Yes, None));
-    if let Some(always) = &ask.always {
-        buttons = buttons.child(choice(
-            "always",
-            always.label(ask.accept),
-            Kind::Secondary,
-            Answer::Yes,
-            Some(always.clone()),
-        ));
-    }
-    if ask.rest && ask.always.is_none() {
-        buttons = buttons.child(choice(
-            "all",
-            "Allow all in this reply".into(),
-            Kind::Secondary,
-            Answer::All,
-            None,
-        ));
-    }
-    buttons = buttons.child(choice(
-        "no",
-        "Skip".into(),
-        Kind::Secondary,
-        Answer::No,
-        None,
-    ));
-    let mut card = panel(pal)
-        .key(format!("{key}-ask{id}"))
-        .transition(arrive())
-        .shrink()
-        .gap(10.0)
-        .child(label(ask.title, 14.0, pal.text).w_full().wrap_anywhere())
-        .child(
-            col()
-                .w_full()
-                .padding(10.0)
-                .radius(10.0)
-                .fill(pal.raised)
-                .child(
-                    label(ask.text.clone(), 12.5, pal.text)
-                        .w_full()
-                        .wrap_anywhere()
-                        .selectable(true),
-                ),
-        );
-    if let Some(note) = &ask.note {
-        card = card.child(label(note.clone(), 12.0, pal.muted).w_full().wrap_anywhere());
-    }
-    card.child(buttons)
-}
-
-const NODE: f32 = 26.0;
-const LATEST: usize = 5;
 const DIRECT: &str = "On-device tools";
+const TOLD: usize = 3;
 
 fn app_touch() -> bool {
     super::MOBILE
@@ -678,93 +435,6 @@ pub(super) fn markdown(kit: &Kit, source: String, key: &str) -> El {
         })
         .build(kit);
     col().key(key).w_full().child(rendered)
-}
-
-fn step_icon(kind: StepKind) -> &'static rune::Icon {
-    match kind {
-        StepKind::Thought | StepKind::Note => &icons::SPARK,
-        StepKind::Vault => &icons::MEMORY,
-        StepKind::Tool => &icons::TOOL,
-        StepKind::Asked => &icons::CHAT,
-        StepKind::Web => &icons::WEB,
-        StepKind::File => &icons::FILE,
-        StepKind::Model => &icons::MODELS,
-        StepKind::Generate => &icons::SPARK,
-        StepKind::Helper => &icons::HELPER,
-        StepKind::Code => &icons::CODE,
-        StepKind::Said => &icons::CHAT,
-        StepKind::Routine => &icons::ROUTINE,
-    }
-}
-
-fn short_place(detail: &str) -> String {
-    if !detail.starts_with("http") {
-        return detail.to_string();
-    }
-    let rest = detail.split_once("//").map_or(detail, |(_, rest)| rest);
-    let rest = rest.split(['?', '#']).next().unwrap_or(rest);
-    rest.trim_start_matches("www.")
-        .trim_end_matches('/')
-        .to_string()
-}
-
-fn took(ms: u64) -> String {
-    match ms {
-        0..10_000 => format!("{:.1}s", ms as f32 / 1000.0),
-        10_000..60_000 => format!("{}s", ms / 1000),
-        _ => format!("{}m {}s", ms / 60_000, ms / 1000 % 60),
-    }
-}
-
-fn step_line(pal: &Pal, kit: &Kit, step: &AgentStep) -> El {
-    let (color, fill) = match step.status {
-        StepStatus::Failed => (pal.danger, pal.danger.alpha(0.14)),
-        StepStatus::Running => (pal.accent, pal.accent_soft),
-        StepStatus::Done => (pal.secondary, pal.raised),
-    };
-    let running = step.status == StepStatus::Running;
-    let mark = if running {
-        Spinner::new()
-            .fps(super::motion::LOOP)
-            .build(kit)
-            .size(13.0, 13.0)
-    } else {
-        icon(step_icon(step.kind), 13.0)
-            .key("step-done")
-            .transition(swap())
-            .color(color)
-    };
-    let detail = short_place(step.detail.as_deref().unwrap_or_default());
-    let mut words = col().grow(1.0).min_w(0.0).gap(1.0).child(
-        label(
-            step.label.clone(),
-            12.5,
-            if running { pal.text } else { pal.secondary },
-        )
-        .w_full()
-        .truncate(),
-    );
-    if !detail.is_empty() {
-        words = words.child(label(detail, 11.0, pal.muted).w_full().truncate());
-    }
-    let mut line = row()
-        .w_full()
-        .gap(10.0)
-        .center_y()
-        .child(
-            row()
-                .size(NODE, NODE)
-                .radius(NODE / 2.0)
-                .center()
-                .shrink()
-                .fill(fill)
-                .child(mark),
-        )
-        .child(words);
-    if let Some(ms) = step.elapsed_ms.filter(|ms| *ms >= 100) {
-        line = line.child(label(took(ms), 11.0, pal.muted).shrink());
-    }
-    line
 }
 
 fn thought(pal: &Pal, message: &Message, text: &str, thinking: bool, key: &str) -> El {
@@ -802,249 +472,6 @@ fn thought(pal: &Pal, message: &Message, text: &str, thinking: bool, key: &str) 
                 .key(format!("{key}-thought-text"))
                 .transition(unfold()),
         );
-    }
-    block
-}
-
-fn entry(pal: &Pal, kit: &Kit, message: &Message, at: usize, step: &AgentStep, key: &str) -> El {
-    let Some(output) = &step.output else {
-        return step_line(pal, kit, step);
-    };
-    let body = format!("{key}-step{at}-text");
-    if step.kind == StepKind::Note {
-        return markdown(kit, output.clone(), &body);
-    }
-    let id = message.id;
-    let open = message.opened.contains(&at);
-    let mut block = col().w_full().gap(6.0).child(
-        row()
-            .key(format!("{key}-step{at}"))
-            .role("button")
-            .label(step.label.clone())
-            .focusable(true)
-            .w_full()
-            .gap(6.0)
-            .center_y()
-            .on_press(move |app: &mut App| {
-                if let Some(m) = app.chat.messages.iter_mut().find(|m| m.id == id)
-                    && !m.opened.remove(&at)
-                {
-                    m.opened.insert(at);
-                }
-            })
-            .child(step_line(pal, kit, step).grow(1.0).min_w(0.0))
-            .child(chevron(pal, &format!("{key}-step{at}"), open)),
-    );
-    if open {
-        let shown = if step.kind == StepKind::Thought {
-            label(output.clone(), 12.5, pal.secondary)
-                .w_full()
-                .wrap_anywhere()
-                .selectable(true)
-        } else {
-            let mut whole = output.clone();
-            if let Some(detail) = step
-                .detail
-                .as_ref()
-                .filter(|d| !output.contains(d.as_str()))
-            {
-                whole = format!("{detail}\n\n{output}");
-            }
-            markdown(kit, whole, &body)
-        };
-        block = block.child(
-            col()
-                .key(format!("{key}-step{at}-open"))
-                .w_full()
-                .padding(10.0)
-                .radius(10.0)
-                .fill(pal.raised)
-                .transition(unfold())
-                .child(shown),
-        );
-    }
-    block
-}
-
-fn added(pal: &Pal, step: &AgentStep, key: String) -> El {
-    let waits = step.status == StepStatus::Running;
-    let words = col()
-        .max_w(420.0)
-        .min_w(0.0)
-        .px(14.0)
-        .py(9.0)
-        .radius(18.0)
-        .fill(pal.accent_soft)
-        .child(label(step.label.clone(), 13.5, pal.text).wrap_anywhere().selectable(true));
-    col()
-        .key(key)
-        .label(format!("You said: {}", step.label))
-        .w_full()
-        .py(5.0)
-        .gap(3.0)
-        .items_end()
-        .transition(arrive())
-        .child(words)
-        .children(waits.then(|| label("Orryn reads this next", 11.0, pal.muted).px(6.0).role("status")))
-}
-
-fn steps(
-    pal: &Pal,
-    kit: &Kit,
-    message: &Message,
-    key: &str,
-    evidence: impl FnOnce() -> Vec<El>,
-) -> El {
-    let id = message.id;
-    let flip = move |app: &mut App| {
-        if let Some(m) = app.chat.messages.iter_mut().find(|m| m.id == id) {
-            m.steps_open = !m.steps_open;
-        }
-    };
-    let spoken = |step: &AgentStep| step.kind == StepKind::Said;
-    let places: Vec<usize> = (0..message.steps.len()).filter(|at| !spoken(&message.steps[*at])).collect();
-    let total = places.len();
-    let trail = |from: usize| {
-        let mut lines = Vec::new();
-        let mut joins = false;
-        for (at, step) in message.steps.iter().enumerate() {
-            if spoken(step) {
-                lines.push(added(pal, step, format!("{key}-said{at}")));
-                joins = false;
-                continue;
-            }
-            if at < from {
-                continue;
-            }
-            let left = if step.inner { NODE + 10.0 } else { 0.0 };
-            if std::mem::replace(&mut joins, true) {
-                lines.push(
-                    row().w_full().pl(left + NODE / 2.0 - 0.75).child(
-                        el().size(1.5, 8.0)
-                            .radius(0.75)
-                            .fill(pal.border_strong.alpha(0.7)),
-                    ),
-                );
-            }
-            lines.push(
-                col()
-                    .key(format!("{key}-line{at}"))
-                    .w_full()
-                    .pl(left)
-                    .transition(step_in())
-                    .child(entry(pal, kit, message, at, step, key)),
-            );
-        }
-        lines
-    };
-    let frame = || {
-        col()
-            .w_full()
-            .px(12.0)
-            .py(11.0)
-            .gap(3.0)
-            .radius(18.0)
-            .fill(pal.surface)
-            .border(1.0, pal.border)
-            .shrink()
-    };
-    if message.streaming && message.worked() {
-        let hidden = if message.steps_open { 0 } else { total.saturating_sub(LATEST) };
-        let mut block = frame();
-        if total > LATEST {
-            let title = if hidden > 0 {
-                format!("Show {hidden} earlier steps")
-            } else {
-                "Show only the latest steps".into()
-            };
-            block = block.child(
-                row()
-                    .key(format!("{key}-earlier"))
-                    .role("button")
-                    .label(title.clone())
-                    .focusable(true)
-                    .w_full()
-                    .pb(6.0)
-                    .gap(6.0)
-                    .center_y()
-                    .on_press(flip)
-                    .child(label(title, 11.5, pal.muted).grow(1.0))
-                    .child(chevron(pal, &format!("{key}-earlier"), message.steps_open)),
-            );
-        }
-        return block.children(trail(places.get(hidden).copied().unwrap_or_default()));
-    }
-    if message.streaming {
-        let current = message
-            .steps
-            .iter()
-            .rev()
-            .find(|s| s.status == StepStatus::Running && !spoken(s))
-            .or_else(|| places.last().map(|at| &message.steps[*at]));
-        let line = match current {
-            Some(step) => step_line(pal, kit, step)
-                .key(format!("{key}-now-{}", step.label))
-                .transition(step_in())
-                .role("status"),
-            None => col().w_full(),
-        };
-        return match total < message.steps.len() {
-            true => col().w_full().gap(6.0).child(line).children(trail(usize::MAX)),
-            false => line,
-        };
-    }
-    let open = message.steps_open != message.worked();
-    let failed = message
-        .steps
-        .iter()
-        .filter(|s| s.status == StepStatus::Failed)
-        .count();
-    let spent: u64 = message.steps.iter().filter(|s| !s.inner).filter_map(|s| s.elapsed_ms).sum();
-    let mut summary = match total {
-        0 => "Details".to_string(),
-        1 => "1 step".to_string(),
-        _ => format!("{total} steps"),
-    };
-    if spent >= 1000 {
-        summary.push_str(&format!(" · {}", took(spent)));
-    }
-    if failed > 0 {
-        summary.push_str(&format!(" · {failed} failed"));
-    }
-    let mut kinds: Vec<StepKind> = Vec::new();
-    for step in message.steps.iter().filter(|step| step.work()) {
-        if !kinds.contains(&step.kind) {
-            kinds.push(step.kind);
-        }
-    }
-    let mut head = row()
-        .key(format!("{key}-steps"))
-        .role("button")
-        .label(summary.clone())
-        .focusable(true)
-        .w_full()
-        .gap(7.0)
-        .center_y()
-        .on_press(flip);
-    for kind in kinds {
-        head = head.child(icon(step_icon(kind), 13.0).color(pal.accent).shrink());
-    }
-    head = head
-        .child(
-            label(summary, 12.0, pal.secondary)
-                .grow(1.0)
-                .min_w(0.0)
-                .truncate(),
-        )
-        .child(chevron(pal, &format!("{key}-steps"), open));
-    let mut block = frame().child(head);
-    if open {
-        block = block.child(el().h(6.0)).children(trail(0));
-        if message.steps.iter().all(|step| step.output.is_none()) {
-            block = block.children(evidence());
-        }
-    } else {
-        block = block.children(trail(usize::MAX));
     }
     block
 }

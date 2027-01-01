@@ -1,21 +1,19 @@
-use rune::{El, TextEdit, Tx, col, icon, row};
+use rune::{El, Tx, col, icon, row};
 use rune_kit::{Kit, MenuItem, SwipeAction, SwipeRow, context_menu};
 
-use super::motion::{chevron, unfold};
-use super::settings::rows::{card, leads, line, pressable};
-use super::theme::{Kind, Pal, button, entry, field, find, finder, icon_button, label, pill};
+use super::motion::chevron;
+use super::theme::{Kind, Pal, button, find, finder, icon_button, label};
 use super::{App, MOBILE, Sheet, Tab, icons};
 use crate::meaning;
 use crate::state::ChatSession;
 
-const FIND_FROM: usize = 5;
+mod options;
+mod undo;
 
-#[derive(Default)]
-pub struct Naming {
-    title: TextEdit,
-    folder: TextEdit,
-    adding: bool,
-}
+pub use options::{Naming, view as options};
+pub use undo::{Gone, button_back, delete_chat};
+
+const FIND_FROM: usize = 5;
 
 #[derive(Clone, PartialEq)]
 enum Head {
@@ -337,166 +335,6 @@ pub fn history(app: &App, pal: &Pal, kit: &Kit) -> El {
         }
     }
     list
-}
-
-pub fn delete_chat(app: &mut App, id: &str, tx: &mut Tx) {
-    app.chat.delete_session(id, &app.state);
-    app.learn_chats();
-    app.say("Chat deleted", tx);
-}
-
-fn heading(pal: &Pal, name: &str) -> El {
-    label(name, 12.5, pal.muted).px(4.0)
-}
-
-fn named(pal: &Pal, kit: &Kit, edit: &TextEdit, hint: &str, save: Option<El>, done: fn(&mut App, &mut Tx)) -> El {
-    let input = entry(edit, hint)
-        .on_edit(|app: &mut App| &mut app.naming.title)
-        .on_submit(move |app: &mut App, tx| done(app, tx))
-        .build(kit)
-        .key("naming-title");
-    row()
-        .w_full()
-        .gap(8.0)
-        .center_y()
-        .child(field(pal, edit, input).grow(1.0).min_w(0.0))
-        .children(save)
-}
-
-fn save_name(app: &mut App, tx: &mut Tx) {
-    let name = app.naming.title.text.clone();
-    match app.sheet.take() {
-        Some(Sheet::Chat(id)) => app.state.write().rename_session(&id, &name),
-        _ => return,
-    }
-    tx.blur();
-    app.say("Renamed", tx);
-}
-
-fn save_folder(app: &mut App, tx: &mut Tx) {
-    let folder = app.naming.folder.text.trim().to_string();
-    let Some(Sheet::Chat(id)) = &app.sheet else {
-        return;
-    };
-    if folder.is_empty() {
-        return;
-    }
-    app.state.write().file_session(id, Some(&folder));
-    app.naming.folder.clear();
-    app.naming.adding = false;
-    tx.blur();
-    app.tap(tx);
-}
-
-pub fn options(app: &App, pal: &Pal, kit: &Kit, id: &str) -> El {
-    let state = app.state.read();
-    let folders = state.folders();
-    let Some((title, pinned, folder)) =
-        state.sessions.iter().find(|s| s.id == id).map(|s| (s.title.clone(), s.pinned, s.folder.clone()))
-    else {
-        return label("This chat was deleted.", 13.5, pal.muted);
-    };
-    drop(state);
-    let changed = app.naming.title.text.trim() != title && !app.naming.title.text.trim().is_empty();
-    let save = changed.then(|| {
-        button(pal, "save-name", "Save", Kind::Primary).on_press(|app: &mut App, tx: &mut Tx| save_name(app, tx))
-    });
-    let mut places = row().w_full().gap(8.0).flex_wrap();
-    let all = [None].into_iter().chain(folders.into_iter().map(Some));
-    for place in all {
-        let (chat, on) = (id.to_string(), place == folder);
-        let name = place.clone().unwrap_or_else(|| "No project".into());
-        places = places.child(pill(pal, format!("place-{name}"), name, on).on_press(
-            move |app: &mut App, tx: &mut Tx| {
-                app.state.write().file_session(&chat, place.as_deref());
-                app.tap(tx);
-            },
-        ));
-    }
-    if !app.naming.adding {
-        places = places.child(pill(pal, "place-new", "New project", false).border(1.0, pal.border_strong).on_press(
-            |app: &mut App, tx: &mut Tx| {
-                app.naming.adding = true;
-                tx.focus("naming-folder", false);
-            },
-        ));
-    }
-    let adding = app.naming.adding.then(|| {
-        let input = entry(&app.naming.folder, "Project name")
-            .on_edit(|app: &mut App| &mut app.naming.folder)
-            .on_submit(save_folder)
-            .build(kit)
-            .key("naming-folder");
-        row()
-            .key("adding-folder")
-            .w_full()
-            .gap(8.0)
-            .center_y()
-            .transition(unfold())
-            .child(field(pal, &app.naming.folder, input).grow(1.0).min_w(0.0))
-            .child(button(pal, "add-folder", "Add", Kind::Primary).on_press(save_folder))
-    });
-    let (pin, export, delete) = (id.to_string(), id.to_string(), id.to_string());
-    let acts = card(
-        pal,
-        [
-            pressable(
-                pal,
-                line(pal, if pinned { "Unpin" } else { "Pin to the top" }, "", icon(&icons::PIN, 17.0).color(pal.secondary)),
-                "Pin",
-            )
-            .on_press(move |app: &mut App, tx: &mut Tx| {
-                app.sheet = None;
-                app.pin_chat(&pin, !pinned, tx);
-            }),
-            leads(pal, if MOBILE { "Copy as Markdown" } else { "Export as Markdown" }, "").on_press(
-                move |app: &mut App, tx: &mut Tx| {
-                    app.sheet = None;
-                    app.export_chat(&export, tx);
-                },
-            ),
-            pressable(
-                pal,
-                row()
-                    .w_full()
-                    .min_h(52.0)
-                    .px(16.0)
-                    .center_y()
-                    .child(label("Delete chat", 14.0, pal.danger).grow(1.0))
-                    .child(icon(&icons::TRASH, 17.0).color(pal.danger)),
-                "Delete chat",
-            )
-            .on_press(move |app: &mut App, tx: &mut Tx| {
-                app.sheet = None;
-                delete_chat(app, &delete, tx);
-            }),
-        ],
-    );
-    col()
-        .w_full()
-        .gap(18.0)
-        .child(
-            col()
-                .w_full()
-                .gap(8.0)
-                .child(heading(pal, "Name"))
-                .child(named(pal, kit, &app.naming.title, "Chat name", save, save_name)),
-        )
-        .child(col().w_full().gap(8.0).child(heading(pal, "Project")).child(places).children(adding))
-        .child(acts)
-}
-
-impl App {
-    pub fn open_options(&mut self, id: &str) {
-        let title = self.state.read().sessions.iter().find(|s| s.id == id).map(|s| s.title.clone());
-        self.naming = Naming { title: TextEdit::new(title.unwrap_or_default()), ..Naming::default() };
-        self.sheet = Some(Sheet::Chat(id.to_string()));
-    }
-
-    fn pin_chat(&mut self, id: &str, pinned: bool, tx: &mut Tx) {
-        self.state.write().pin_session(id, pinned);
-        self.say(if pinned { "Pinned to the top" } else { "Unpinned" }, tx);
-    }
 }
 
 pub fn session_menu(app: &App, kit: &Kit, shell: El, layer: &mut Vec<El>) -> El {

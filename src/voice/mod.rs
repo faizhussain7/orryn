@@ -126,6 +126,7 @@ pub struct Voice {
     pub screen: Option<String>,
     pub fills: bool,
     trying: Option<u8>,
+    aloud: Option<u64>,
     early: Arc<Mutex<Option<(String, Option<String>)>>>,
     mouth: Mouth,
     lines: Option<(Sender<Input>, Sender<Say>, Receiver<Event>)>,
@@ -174,6 +175,7 @@ impl Default for Voice {
             screen: None,
             fills: false,
             trying: None,
+            aloud: None,
             early: Arc::default(),
             mouth: fresh_mouth(),
             lines: None,
@@ -404,6 +406,7 @@ impl Voice {
     }
 
     pub fn hush(&mut self) -> Option<(u64, String)> {
+        self.aloud = None;
         let turn = self.mouth.turn.fetch_add(1, Ordering::AcqRel) + 1;
         let last = {
             let mut queue = self.mouth.queue.lock();
@@ -455,7 +458,21 @@ impl Voice {
         self.trying.filter(|_| self.lines.is_some() && (self.busy() || !self.quiet()))
     }
 
+    pub fn aloud(&mut self, message: u64, text: &str, wake: &Wake) {
+        self.hush();
+        self.start(wake);
+        for sentence in speak::sentences(text, true) {
+            self.say(&sentence);
+        }
+        self.aloud = Some(message);
+    }
+
+    pub fn reading_aloud(&self) -> Option<u64> {
+        self.aloud.filter(|_| self.lines.is_some() && !self.quiet())
+    }
+
     pub fn announce(&mut self, text: &str, wake: &Wake) {
+        self.aloud = None;
         self.start(wake);
         self.say(text);
     }
@@ -516,6 +533,7 @@ impl Voice {
     }
 
     pub fn follow(&mut self, message: u64, wake: &Wake) {
+        self.aloud = None;
         self.start(wake);
         self.reading = Reading {
             message: Some(message),

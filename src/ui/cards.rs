@@ -1,10 +1,11 @@
-use rune::{El, Tx, col, el, icon, row};
+use rune::{Color, Cycle, El, Tx, col, el, icon, row};
 use rune_kit::{BarChart, Kit};
 
+use super::bits::{Level, ROW, SPACE, TICK, level, levels, tick};
 use super::surface::file;
-use super::theme::{Kind, Pal, button, chip, divider, label, panel, strong};
+use super::theme::{Kind, Pal, button, divider, label, panel, strong};
 use super::{App, icons};
-use crate::genui::{GenUiAction, MetricItem, NativeAction, Picture, SourceItem, UiBlock};
+use crate::genui::{ChartBar, GenUiAction, MetricItem, NativeAction, Picture, SourceItem, UiBlock};
 use crate::surface::number;
 
 pub mod changed;
@@ -15,15 +16,12 @@ fn act(element: El, action: GenUiAction) -> El {
 }
 
 fn header(pal: &Pal, title: &str, note: Option<String>) -> El {
-    let mut line = row()
+    row()
         .w_full()
-        .gap(8.0)
-        .center_y()
-        .child(strong(title, 14.0, pal.text).grow(1.0).min_w(0.0).wrap_anywhere());
-    if let Some(note) = note {
-        line = line.child(chip(note, pal.secondary, pal.raised));
-    }
-    line
+        .gap(12.0)
+        .items_start()
+        .child(strong(title, 15.0, pal.text).grow(1.0).min_w(0.0).wrap_anywhere())
+        .children(note.map(|note| label(note, 13.0, pal.muted).max_w(180.0).pt(1.0).truncate()))
 }
 
 pub(super) fn trend(pal: &Pal, hint: &str) -> rune::Color {
@@ -35,32 +33,34 @@ pub(super) fn trend(pal: &Pal, hint: &str) -> rune::Color {
 }
 
 fn metrics(pal: &Pal, items: &[MetricItem], width: f32) -> El {
-    let columns = if width >= 560.0 { 4.0 } else { 2.0 };
-    let tile = ((width - 36.0 - 8.0 * (columns - 1.0)) / columns).floor();
-    let mut grid = row().w_full().gap(8.0).flex_wrap();
+    let most = if width >= 560.0 { 4 } else { 2 };
+    let columns = items.len().clamp(1, most) as f32;
+    let space = 20.0;
+    let wide = ((width - 34.0 - space * (columns - 1.0)) / columns).floor();
+    let mut grid = row().w_full().gap(space).flex_wrap();
     for item in items {
-        let mut cell = col()
-            .w(tile)
-            .px(14.0)
-            .py(12.0)
-            .gap(4.0)
-            .radius(14.0)
-            .fill(pal.raised)
-            .child(label(item.label.clone(), 11.0, pal.muted).truncate())
-            .child(
-                strong(
-                    item.value.clone(),
-                    19.0,
-                    if item.accent { pal.accent } else { pal.text },
-                )
-                .truncate(),
-            );
-        if let Some(hint) = &item.hint {
-            cell = cell.child(label(hint.clone(), 11.5, trend(pal, hint)).truncate());
-        }
-        grid = grid.child(cell);
+        let color = if item.accent { pal.accent } else { pal.text };
+        grid = grid.child(
+            col()
+                .w(wide)
+                .gap(2.0)
+                .child(strong(item.value.clone(), 24.0, color).w_full().wrap_anywhere())
+                .child(label(item.label.clone(), 13.0, pal.muted).w_full().wrap_anywhere())
+                .children(item.hint.as_ref().map(|hint| label(hint.clone(), 13.0, trend(pal, hint)).w_full().wrap_anywhere())),
+        );
     }
     grid
+}
+
+fn said(value: f64, unit: &str) -> String {
+    let number = if value.fract() == 0.0 { format!("{value:.0}") } else { format!("{value:.1}") };
+    if unit.is_empty() { number } else { format!("{number} {unit}") }
+}
+
+fn measured(unit: &str, bars: &[ChartBar]) -> Vec<Level> {
+    let most = bars.iter().map(|bar| bar.value).fold(0.0, f64::max).max(f64::EPSILON);
+    let one = |bar: &ChartBar| Level { name: bar.label.clone(), value: said(bar.value, unit), part: (bar.value / most) as f32, lead: bar.value >= most };
+    bars.iter().map(one).collect()
 }
 
 pub(super) fn chart(
@@ -91,21 +91,28 @@ pub(super) fn chart(
         .w_full()
 }
 
-fn status_mark(pal: &Pal, status: &str) -> El {
-    let (fill, edge) = match status {
-        "done" | "complete" | "completed" => (pal.success, pal.success),
-        "active" | "current" | "running" | "in_progress" => (pal.accent, pal.accent),
-        _ => (rune::Color::TRANSPARENT, pal.border_strong),
-    };
-    el().size(9.0, 9.0)
-        .radius(4.5)
-        .fill(fill)
-        .border(1.5, edge)
-        .shrink()
-        .mt(4.0)
+const TALLEST: f32 = 520.0;
+const ROOMY: f32 = 200.0;
+const TAG: f32 = 30.0;
+
+fn framed(wide: f32, high: f32, width: f32) -> [f32; 2] {
+    let height = (width * high / wide).min(width * 1.3).min(TALLEST);
+    let natural = height * wide / high;
+    [if natural >= width * 0.8 { width } else { natural }, height]
 }
 
-const TALLEST: f32 = 440.0;
+fn tag(caption: &str, [width, height]: [f32; 2]) -> El {
+    row().absolute(0.0, height - TAG - 10.0).w(width).px(10.0).child(
+        row()
+            .h(TAG)
+            .max_w(width - 20.0)
+            .px(12.0)
+            .radius(TAG / 2.0)
+            .center_y()
+            .fill(Color::BLACK.alpha(0.5))
+            .child(label(caption, 13.0, Color::WHITE).min_w(0.0).truncate()),
+    )
+}
 
 pub(super) fn picture(
     app: &App,
@@ -117,14 +124,19 @@ pub(super) fn picture(
     width: f32,
 ) -> El {
     let image = app.picture(id, &item.bytes);
+    let over = width >= ROOMY && !caption.is_empty();
     let frame = match image.as_ref().and_then(|i| i.size().map(|size| (i, size))) {
-        Some((image, [w, h])) => {
-            let height = (width * h as f32 / w.max(1) as f32).min(width * 1.3).min(TALLEST);
-            el().pixels(image.pixels())
-                .size(height * w as f32 / h.max(1) as f32, height)
-                .max_w(width)
-                .clip_rounded(14.0)
+        Some((image, [wide, high])) => {
+            let (wide, high) = (wide.max(1) as f32, high.max(1) as f32);
+            let [across, tall] = framed(wide, high, width);
+            let scale = (across / wide).max(tall / high);
+            let (w, h) = (wide * scale, high * scale);
+            row()
+                .size(across, tall)
+                .clip_rounded(18.0)
                 .transition(rune::Transition::opacity())
+                .child(el().absolute((across - w) / 2.0, (tall - h) / 2.0).size(w, h).pixels(image.pixels()))
+                .children(over.then(|| tag(caption, [across, tall])))
         }
         None => rune_kit::Skeleton::new()
             .width(width)
@@ -137,85 +149,44 @@ pub(super) fn picture(
         .label(caption)
         .focusable(true)
         .w(width)
-        .gap(4.0)
+        .gap(6.0)
         .child(frame)
-        .child(label(caption, 11.0, pal.muted).w_full().truncate())
+        .children((!over && !caption.is_empty()).then(|| label(caption, 13.0, pal.muted).w_full().truncate()))
 }
 
-pub(super) fn plan(
-    pal: &Pal,
-    steps: &[String],
-    done: usize,
-    live: bool,
-    kit: &Kit,
-    key: &str,
-) -> El {
-    let mut list = col().w_full().gap(9.0);
-    for (at, step) in steps.iter().enumerate() {
+pub(super) fn beat(pal: &Pal, key: &str, size: f32) -> El {
+    const BEAT: Cycle = Cycle { period: 1.4, phase: 0.0, stops: &[(0.0, 1.0), (0.5, 0.35), (1.0, 1.0)], still: 1.0, fps: super::motion::LOOP };
+    el().key(format!("{key}-beat")).size(size, size).radius(size / 2.0).fill(pal.accent).cycle(BEAT)
+}
+
+pub(super) fn planned(pal: &Pal, steps: &[String], done: usize, live: bool, key: &str) -> El {
+    let lines = steps.iter().enumerate().map(|(at, step)| {
         let (finished, now) = (at < done, at == done && live);
-        let mark = if now {
-            rune_kit::Spinner::new()
-                .fps(super::motion::LOOP)
-                .build(kit)
-                .size(12.0, 12.0)
-        } else if finished {
-            icon(&icons::CHECK, 12.0).color(pal.success)
-        } else {
-            el().size(5.0, 5.0).radius(2.5).fill(pal.border_strong)
+        let mark = match (finished, now) {
+            (true, _) => tick(pal, true, true),
+            (_, true) => row().size(TICK, TICK).center().shrink().child(beat(pal, &format!("{key}-plan{at}"), 9.0)),
+            _ => tick(pal, false, true),
         };
-        let color = if now {
-            pal.text
-        } else if finished {
-            pal.secondary
-        } else {
-            pal.muted
-        };
-        list = list.child(
-            row()
-                .key(format!("{key}-plan{at}"))
-                .w_full()
-                .gap(10.0)
-                .items_start()
-                .child(
-                    row()
-                        .size(20.0, 20.0)
-                        .radius(10.0)
-                        .center()
-                        .shrink()
-                        .fill(if finished {
-                            pal.success.alpha(0.14)
-                        } else {
-                            pal.raised
-                        })
-                        .child(mark),
-                )
-                .child(
-                    label(step.clone(), 13.0, color)
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .pt(1.0)
-                        .wrap_anywhere(),
-                ),
-        );
-    }
-    let mut bars = row().w_full().gap(4.0);
-    for at in 0..steps.len() {
-        bars = bars.child(el().grow(1.0).h(4.0).radius(2.0).fill(if at < done {
-            pal.success
-        } else {
-            pal.raised
-        }));
-    }
+        let words = if now { strong(step.clone(), 14.5, pal.text) } else { label(step.clone(), 14.5, pal.muted) };
+        row()
+            .key(format!("{key}-plan{at}"))
+            .w_full()
+            .min_h(38.0)
+            .py(5.0)
+            .gap(SPACE)
+            .center_y()
+            .child(mark)
+            .child(words.grow(1.0).min_w(0.0).wrap_anywhere())
+    });
+    col().w_full().children(lines)
+}
+
+fn plan(pal: &Pal, steps: &[String], done: usize, key: &str) -> El {
     panel(pal)
         .key(format!("{key}-plan"))
         .shrink()
-        .child(header(
-            pal,
-            "Plan",
-            Some(format!("{done} of {} done", steps.len())),
-        ))
-        .child(bars)
-        .child(list)
+        .child(header(pal, "Plan", Some(format!("{done} of {} done", steps.len()))))
+        .child(planned(pal, steps, done, false, key))
 }
 
 fn running(pal: &Pal, job: &str, command: &str, key: &str) -> El {
@@ -347,11 +318,44 @@ fn sources(pal: &Pal, items: &[SourceItem], key: &str) -> El {
         .child(line)
 }
 
+fn ticked(pal: &Pal, key: String, name: &str, on: bool, round: bool, words: El, action: GenUiAction) -> El {
+    let line = row()
+        .key(key)
+        .role("checkbox")
+        .label(name)
+        .checked(on)
+        .focusable(true)
+        .w_full()
+        .min_h(ROW)
+        .py(4.0)
+        .gap(SPACE)
+        .center_y()
+        .press_scale(0.99)
+        .child(tick(pal, on, round))
+        .child(words);
+    act(line, action)
+}
+
+pub fn topics(app: &App, pal: &Pal, kit: &Kit, blocks: &[(usize, &UiBlock)], key: &str, width: f32) -> El {
+    let mut card = panel(pal).key(format!("{key}-found")).shrink().gap(14.0).transition(super::motion::arrive());
+    for (place, (index, block)) in blocks.iter().enumerate() {
+        if place > 0 {
+            card = card.child(divider(pal));
+        }
+        let key = format!("{key}-b{index}");
+        card = card.child(filled(app, pal, kit, block, col().key(key.clone()).w_full().gap(10.0), (&key, width, false)));
+    }
+    card
+}
+
 pub fn block(app: &App, pal: &Pal, kit: &Kit, block: &UiBlock, key: &str, width: f32) -> El {
-    let card = panel(pal).key(key).shrink();
+    filled(app, pal, kit, block, panel(pal).key(key).shrink(), (key, width, true))
+}
+
+fn filled(app: &App, pal: &Pal, kit: &Kit, block: &UiBlock, card: El, (key, width, alone): (&str, f32, bool)) -> El {
     match block {
         UiBlock::Gallery { title, items } => {
-            let inner = (width - 34.0).min(640.0);
+            let inner = width.min(640.0);
             let columns: f32 = match items.len() {
                 1 => 1.0,
                 _ if inner >= 520.0 => 3.0,
@@ -362,93 +366,33 @@ pub fn block(app: &App, pal: &Pal, kit: &Kit, block: &UiBlock, key: &str, width:
             for (index, item) in items.iter().enumerate() {
                 let id = format!("{key}-pic{index}");
                 let link = picture(app, pal, kit, item, &id, &item.title, tile);
-                grid = grid.child(act(link, GenUiAction::ViewPictures(items.clone(), index)));
+                grid = grid.child(act(link.press_scale(0.985), GenUiAction::ViewPictures(items.clone(), index)));
             }
-            card.child(header(
-                pal,
-                title,
-                (items.len() > 1).then(|| format!("{} pictures", items.len())),
-            ))
-            .child(grid)
+            let head = (items.len() > 1).then(|| header(pal, title, Some(format!("{} pictures", items.len()))));
+            col().key(key).w_full().shrink().gap(10.0).children(head).child(grid)
         }
         UiBlock::Sources { items, .. } => sources(pal, items, key),
         UiBlock::Metrics { title, items } => card
             .child(header(pal, title, None))
             .child(metrics(pal, items, width)),
-        UiBlock::Chart { title, unit, bars } => card
-            .child(header(pal, title, Some(format!("{} points", bars.len()))))
-            .child(chart(
-                kit,
-                key,
-                title,
-                unit,
-                bars.iter().map(|b| (b.label.clone(), b.value as f32)),
-            ))
-            .child(act(
-                button(
-                    pal,
-                    format!("{key}-explain"),
-                    "Explain this",
-                    Kind::Secondary,
-                ),
-                GenUiAction::SendPrompt(format!(
-                    "Explain what stands out in {title}: {}",
-                    bars.iter()
-                        .map(|b| format!("{} {} {unit}", b.label, b.value))
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                )),
-            )),
-        UiBlock::Plan { steps, done } => plan(pal, steps, *done, false, kit, key),
-        UiBlock::Changed { command, files, left } => card.child(changed::view(app, pal, (command, files, *left), key)),
-        UiBlock::Saved {
-            path,
-            written: _,
-            before,
-        } => {
-            let saved = block.undoes();
-            let undone = crate::files::undone(&saved);
-            let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
-            let note = match (undone, before) {
-                (true, _) => "Undone",
-                (false, Some(_)) => "Replaced. The old version is kept",
-                (false, None) => "New file",
-            };
-            let place = if folder.is_empty() {
-                note.to_string()
+        UiBlock::Chart { title, unit, bars } => {
+            let top = bars.iter().max_by(|a, b| a.value.total_cmp(&b.value)).filter(|_| bars.len() > 2);
+            let card = card.child(header(pal, title, top.map(|bar| format!("Most: {}", bar.label))));
+            let card = if bars.iter().any(|bar| bar.value < 0.0) {
+                card.child(chart(kit, key, title, unit, bars.iter().map(|b| (b.label.clone(), b.value as f32))))
             } else {
-                format!("{note} · {folder}")
+                card.child(levels(pal, key, &measured(unit, bars), width - 34.0))
             };
-            let mut line = row()
-                .w_full()
-                .gap(12.0)
-                .center_y()
-                .child(
-                    row()
-                        .size(34.0, 34.0)
-                        .radius(11.0)
-                        .center()
-                        .shrink()
-                        .fill(pal.raised)
-                        .child(icon(&icons::FILE, 16.0).color(pal.accent)),
-                )
-                .child(
-                    col()
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .gap(2.0)
-                        .child(strong(name, 13.0, pal.text).w_full().truncate())
-                        .child(label(place, 11.5, pal.muted).w_full().truncate()),
-                );
-            if !undone {
-                line = line.child(act(
-                    button(pal, format!("{key}-undo"), "Undo", Kind::Secondary).shrink(),
-                    GenUiAction::Undo(saved),
-                ));
-            }
-            card.child(line)
+            let told = || bars.iter().map(|b| format!("{} {} {unit}", b.label, b.value)).collect::<Vec<_>>().join(", ");
+            card.children(alone.then(|| {
+                let ask = button(pal, format!("{key}-explain"), "Explain this", Kind::Secondary);
+                row().w_full().child(act(ask.shrink(), GenUiAction::SendPrompt(format!("Explain what stands out in {title}: {}", told()))))
+            }))
         }
-        UiBlock::Trial { name, from, files, over } => card.child(trial::view(app, pal, (name, from, files, *over), key)),
+        UiBlock::Plan { steps, done } => plan(pal, steps, *done, key),
+        UiBlock::Changed { left, .. } => changed::view(app, pal, &block.undoes(), *left, key),
+        UiBlock::Saved { .. } => changed::view(app, pal, &block.undoes(), 0, key),
+        UiBlock::Trial { name, from, files, over } => card.child(trial::view(app, pal, kit, (name, from, files, *over), key, width - 34.0)),
         UiBlock::Job { key: job, command } => card.child(running(pal, job, command, key)),
         UiBlock::Table {
             title,
@@ -530,70 +474,45 @@ pub fn block(app: &App, pal: &Pal, kit: &Kit, block: &UiBlock, key: &str, width:
                 ))
         }
         UiBlock::Timeline { title, steps } => {
-            let mut card = card.child(header(pal, title, Some(format!("{} steps", steps.len()))));
+            let id = |index: usize| format!("{key}-step{index}");
+            let given = |status: &str| matches!(status, "done" | "complete" | "completed");
+            let done: Vec<bool> = steps.iter().enumerate().map(|(index, step)| given(&step.status) ^ app.checked.contains(&id(index))).collect();
+            let count = done.iter().filter(|done| **done).count();
+            let next = done.iter().position(|done| !done);
+            let mut list = col().w_full();
             for (index, step) in steps.iter().enumerate() {
-                let id = format!("{key}-step{index}");
-                let status = if app.checked.contains(&id) {
-                    "done"
-                } else {
-                    step.status.as_str()
-                };
-                let mut text = col()
+                let (on, now) = (done[index], next == Some(index));
+                let words = if now { strong(step.title.clone(), 14.5, pal.text) } else { label(step.title.clone(), 14.5, pal.muted) };
+                let text = col()
                     .grow(1.0)
                     .min_w(0.0)
-                    .gap(2.0)
-                    .child(label(step.title.clone(), 12.5, pal.text).w_full().wrap_anywhere());
-                if !step.detail.is_empty() {
-                    text = text.child(label(step.detail.clone(), 11.5, pal.muted).w_full().wrap_anywhere());
-                }
-                let line = row()
-                    .key(id.clone())
-                    .role("checkbox")
-                    .label(step.title.clone())
-                    .checked(status == "done")
-                    .focusable(true)
-                    .w_full()
-                    .py(3.0)
-                    .gap(10.0)
-                    .child(status_mark(pal, status))
-                    .child(text);
-                card = card.child(act(line, GenUiAction::ToggleCheck(id)));
+                    .gap(1.0)
+                    .child(words.w_full().wrap_anywhere())
+                    .children((!step.detail.is_empty()).then(|| label(step.detail.clone(), 13.0, pal.muted).w_full().wrap_anywhere()));
+                list = list.child(ticked(pal, id(index), &step.title, on, true, text, GenUiAction::ToggleCheck(id(index))));
             }
-            card
+            card.child(header(pal, title, Some(format!("{count} of {} done", steps.len())))).child(list)
         }
         UiBlock::Progress { title, items } => {
-            let mut card = card.child(header(pal, title, Some(format!("{} items", items.len()))));
-            let track = width - 30.0;
-            for item in items {
+            let mut card = card.child(header(pal, title, None));
+            for (index, item) in items.iter().enumerate() {
                 let percent = item.percent.clamp(0.0, 100.0);
-                let detail = match &item.note {
-                    Some(note) => format!("{percent:.0}% · {note}"),
-                    None => format!("{percent:.0}%"),
+                let name = match &item.note {
+                    Some(note) => format!("{}, {note}", item.label),
+                    None => item.label.clone(),
                 };
                 card = card.child(
                     col()
                         .w_full()
-                        .gap(5.0)
+                        .gap(7.0)
                         .child(
                             row()
                                 .w_full()
-                                .gap(8.0)
-                                .child(
-                                    label(item.label.clone(), 12.0, pal.text)
-                                        .grow(1.0)
-                                        .min_w(0.0)
-                                        .truncate(),
-                                )
-                                .child(label(detail, 11.5, pal.muted).shrink()),
+                                .gap(SPACE)
+                                .child(label(name, 14.0, pal.text).grow(1.0).min_w(0.0).wrap_anywhere())
+                                .child(strong(format!("{percent:.0}%"), 14.0, pal.text).shrink()),
                         )
-                        .child(
-                            el().w_full().h(8.0).radius(4.0).fill(pal.raised).child(
-                                el().h(8.0)
-                                    .w((track * percent / 100.0).max(8.0))
-                                    .radius(4.0)
-                                    .fill(pal.accent),
-                            ),
-                        ),
+                        .child(level(pal, &format!("{key}-part{index}"), percent, width - 34.0, 8.0, pal.accent)),
                 );
             }
             card
@@ -601,47 +520,12 @@ pub fn block(app: &App, pal: &Pal, kit: &Kit, block: &UiBlock, key: &str, width:
         UiBlock::Checklist { title, items } => {
             let done = |id: &String, initially: bool| initially ^ app.checked.contains(id);
             let count = items.iter().filter(|i| done(&i.id, i.done)).count();
-            let mut card = card.child(header(pal, title, Some(format!("{count}/{}", items.len()))));
-            for item in items {
+            let lines = items.iter().map(|item| {
                 let on = done(&item.id, item.done);
-                let mut mark = row()
-                    .size(18.0, 18.0)
-                    .radius(5.0)
-                    .center()
-                    .shrink()
-                    .border(1.5, if on { pal.accent } else { pal.border_strong })
-                    .fill(if on {
-                        pal.accent
-                    } else {
-                        rune::Color::TRANSPARENT
-                    });
-                if on {
-                    mark = mark.child(rune::icon(&icons::CHECK, 13.0).color(pal.accent_fg));
-                }
-                let line = row()
-                    .key(format!("{key}-{}", item.id))
-                    .role("checkbox")
-                    .label(item.label.clone())
-                    .checked(on)
-                    .focusable(true)
-                    .w_full()
-                    .py(4.0)
-                    .gap(10.0)
-                    .center_y()
-                    .child(mark)
-                    .child(
-                        label(
-                            item.label.clone(),
-                            12.5,
-                            if on { pal.muted } else { pal.text },
-                        )
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .wrap_anywhere(),
-                    );
-                card = card.child(act(line, GenUiAction::ToggleCheck(item.id.clone())));
-            }
-            card
+                let words = label(item.label.clone(), 14.5, if on { pal.muted } else { pal.text }).grow(1.0).min_w(0.0).wrap_anywhere();
+                ticked(pal, format!("{key}-{}", item.id), &item.label, on, false, words, GenUiAction::ToggleCheck(item.id.clone()))
+            });
+            card.child(header(pal, title, Some(format!("{count} of {} done", items.len())))).child(col().w_full().children(lines))
         }
         UiBlock::Files { title, rows } => {
             let mut card = card.child(header(pal, title, None));

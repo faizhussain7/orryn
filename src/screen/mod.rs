@@ -12,6 +12,8 @@ use crate::platform::screens::{self, Act};
 use crate::tools::{ToolCall, ToolOutput, plain_output};
 
 pub mod learned;
+pub mod ways;
+pub mod page;
 pub mod pointer;
 mod rules;
 mod shot;
@@ -31,8 +33,9 @@ const TRIES: usize = 2;
 const REMEMBERED: usize = 8;
 const UPDATES: usize = 4;
 const PAGE_UPDATES: usize = 8;
-const MOST_SCROLLS: usize = 5;
-const FINDS: usize = 8;
+const MANY_SCROLLS: usize = 5;
+const LONG_PAGE: &str = " You have scrolled several times. The browser tool with extract reads the whole page at once, or one part of it.";
+const LONG_LIST: &str = " You have scrolled several times. The step find with the words you need or the app's own search is quicker.";
 const FIELDS: usize = 8;
 const FEW_ITEMS: usize = 3;
 const BEAT: Duration = Duration::from_millis(600);
@@ -61,6 +64,10 @@ pub struct Item {
     pub no: usize,
     #[serde(skip)]
     pub site: String,
+    #[serde(default)]
+    pub section: String,
+    #[serde(default)]
+    pub entry: usize,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -80,6 +87,18 @@ pub struct Screen {
     pub at: u32,
     #[serde(default)]
     pub challenge: bool,
+    #[serde(default)]
+    pub whole: bool,
+    #[serde(default)]
+    pub sections: Vec<page::Section>,
+    #[serde(default)]
+    pub tools: Vec<page::Offered>,
+    #[serde(default)]
+    pub said: Vec<String>,
+    #[serde(default)]
+    pub failed: Vec<String>,
+    #[serde(default)]
+    pub status: u16,
 }
 
 impl Screen {
@@ -94,6 +113,8 @@ pub struct Work {
     stop: Stop,
     pub house: House,
     pub apps: HashSet<String>,
+    sites: HashSet<String>,
+    entering: Option<String>,
     alone: bool,
     offered: Option<String>,
     toward: Option<App>,
@@ -113,12 +134,26 @@ pub struct Work {
     picture: Option<Arc<[u8]>>,
     watch: Watch,
     pub trail: learned::Trail,
+    pub walk: ways::Walk,
     well: bool,
+    paged: Paged,
+}
+
+#[derive(Default)]
+struct Paged(bool);
+
+impl Drop for Paged {
+    fn drop(&mut self) {
+        if self.0 {
+            browse::control::take_over(false);
+        }
+    }
 }
 
 #[derive(Clone, Default)]
 struct Told {
     listing: String,
+    page: page::Listing,
     app: String,
     updates: usize,
 }
@@ -280,6 +315,10 @@ pub fn address() -> Option<String> {
         .map(|now| now.url.clone())
 }
 
+fn sections() -> Vec<page::Section> {
+    NOW.lock().as_ref().map(|now| now.sections.clone()).unwrap_or_default()
+}
+
 pub fn heading() -> String {
     NOW.lock()
         .as_ref()
@@ -293,16 +332,44 @@ pub fn doing(call: &ToolCall) -> String {
         ToolCall::UseApp { app, .. } => format!("Opening {app}…"),
         ToolCall::Screenshot { to } if to.is_empty() => "Taking a screenshot…".into(),
         ToolCall::Screenshot { to } => format!("Taking a screenshot for {to}…"),
-        ToolCall::Browse { url, .. } => match browse::searched(url) {
+        ToolCall::Browse { url, new_tab, .. } => match browse::searched(url) {
             Some(search) => format!("Searching the web for “{}”…", short(&search.words, 60)),
+            None if *new_tab => format!("Opening {} in a new tab…", browse::host_of(url)),
             None => format!("Opening {}…", browse::host_of(url)),
         },
-        ToolCall::Browser { action, .. } => {
-            format!("Using the browser: {}…", action.replace('_', " "))
-        }
+        ToolCall::Browser { action, item, text, .. } => browsing(action, *item, text),
         ToolCall::Step(step) => stepping(step),
         ToolCall::Control { steps, .. } => steps.first().map_or_else(String::new, stepping),
         _ => String::new(),
+    }
+}
+
+fn browsing(action: &str, number: usize, text: &str) -> String {
+    let site = app_name();
+    let on = || item(number).map_or_else(|| "an item".into(), |found| called(&found));
+    let text = short(text, 60);
+    match action {
+        "section" => format!("Reading a part of {site}…"),
+        "fill" => format!("Filling in the form on {site}…"),
+        "search" => format!("Searching {site} for “{text}”…"),
+        "collect" => format!("Reading the whole list on {site}…"),
+        "page_tool" => format!("Using {text} of {site}…"),
+        "extract" => format!("Reading the details on {site}…"),
+        "wait" if !text.is_empty() => format!("Waiting for “{text}”…"),
+        "wait" | "wait_url" => format!("Waiting for {site}…"),
+        "select" => format!("Choosing “{text}” in {}…", on()),
+        "check" => format!("Ticking {}…", on()),
+        "hover" => format!("Pointing at {}…", on()),
+        "drag" => format!("Moving {}…", on()),
+        "upload" => format!("Attaching a file on {site}…"),
+        "download" => format!("Downloading {}…", on()),
+        "answer" => format!("Answering a question of {site}…"),
+        "tab_switch" => "Going to another tab…".into(),
+        "tab_close" => "Closing a tab…".into(),
+        "tab_list" => "Looking at the open tabs…".into(),
+        "screenshot" => format!("Taking a picture of {site}…"),
+        "run_script" => format!("Running a script on {site}…"),
+        _ => format!("Checking how {site} works…"),
     }
 }
 
@@ -331,6 +398,7 @@ fn stepping(step: &Step) -> String {
             let then = if *enter { " and pressing Enter" } else { "" };
             format!("Typing “{}”{then} in {app}…", short(text, 40))
         }
+        Step::Pick { text, .. } => format!("Choosing “{}” in {app}…", short(text, 40)),
         Step::Key(keys) if keys.mods.is_empty() && keys.key == "enter" => format!("Pressing Enter in {app}…"),
         Step::Key(keys) => format!("Pressing {keys} in {app}…"),
         Step::Go(Place::Back) => "Going back…".into(),
@@ -430,11 +498,12 @@ fn failed(text: impl Into<String>) -> ToolOutput {
 }
 
 fn listed(screen: &Screen) -> String {
+    if screen.web() {
+        return page::listing(screen).text();
+    }
     let mut lines = Vec::new();
-    let web = screen.web();
-    let most = if web { usize::MAX } else { SHOWN };
-    for (at, item) in screen.items.iter().take(most).enumerate() {
-        let label = short(&item.label, if web { 700 } else { LABEL });
+    for (at, item) in screen.items.iter().take(SHOWN).enumerate() {
+        let label = short(&item.label, LABEL);
         let mut line = if item.tap || item.edit {
             let label = if label.is_empty() { unnamed(item) } else { label };
             format!("{} {}: {label}", number(&screen.items, at), item.kind)
@@ -452,7 +521,7 @@ fn listed(screen: &Screen) -> String {
     }
     if screen.items.is_empty() {
         lines.push("Nothing on this screen can be read.".into());
-    } else if screen.more || screen.items.len() > most {
+    } else if screen.more || screen.items.len() > SHOWN {
         lines.push("[There is more. Scroll to see it.]".into());
     }
     lines.join("\n")
@@ -555,23 +624,121 @@ fn named(name: &str, now: &[Item]) -> Result<usize, String> {
     Err(format!("Nothing called “{name}” is on the screen now"))
 }
 
+fn bring(found: Item) {
+    if let Some(now) = NOW.lock().as_mut().filter(|now| now.web()) {
+        match position(&now.items, found.no) {
+            Some(at) => {
+                let Item { section, entry, site, .. } = std::mem::take(&mut now.items[at]);
+                now.items[at] = Item { section, entry, site, ..found };
+            }
+            None => now.items.push(found),
+        }
+    }
+}
+
+fn recall(number: usize) -> Option<Item> {
+    if number > 0
+        && on_web()
+        && let Some(found) = browse::recall(number)
+    {
+        bring(found);
+    }
+    item(number)
+}
+
+fn named_on_page(name: &str) -> Result<usize, String> {
+    let problem = match named(name, &items()) {
+        Ok(number) => return Ok(number),
+        Err(problem) => problem,
+    };
+    if !on_web() || problem.starts_with("More than one") {
+        return Err(problem);
+    }
+    let found = browse::seek(name).unwrap_or_default();
+    let number = named(name, &found).map_err(|now| if found.is_empty() { problem } else { now })?;
+    found.into_iter().filter(|item| item.no == number).for_each(bring);
+    Ok(number)
+}
+
+fn numbered_field(on: &str, text: &str) -> Result<(String, String), String> {
+    if let Ok(number) = on.parse::<usize>() {
+        return recall(number).map(|_| (number.to_string(), text.to_string())).ok_or_else(|| format!("There is no item {number} on this page"));
+    }
+    named_on_page(on).map(|number| (number.to_string(), text.to_string())).or_else(|problem| {
+        let number = named_on_page(text).map_err(|_| problem.clone())?;
+        item(number).filter(|item| matches!(item.kind.as_str(), "radio" | "checkbox" | "tab")).map(|_| (number.to_string(), "on".into())).ok_or(problem)
+    })
+}
+
+pub fn link_named(call: &ToolCall) -> Option<ToolCall> {
+    let ToolCall::Browse { url, find, new_tab } = call else {
+        return None;
+    };
+    let wanted = words(&browse::searched(url)?.words);
+    let named = |item: &&Item| item.kind == "link" && (words(&item.label) == wanted || *new_tab && wanted == [item.no.to_string()]);
+    let number = NOW.lock().as_ref().filter(|now| now.web() && !wanted.is_empty())?.items.iter().find(named)?.no;
+    Some(ToolCall::Browse { url: browse::link_of(number)?, find: find.clone(), new_tab: *new_tab })
+}
+
+pub fn settled(call: &ToolCall) -> Result<Option<ToolCall>, String> {
+    let ToolCall::Browser { action, item: number, text, fields, .. } = call else {
+        return Ok(None);
+    };
+    if !on_web() {
+        return Ok(None);
+    }
+    let mut call = call.clone();
+    let ToolCall::Browser { item: to_press, text: aimed, fields: on, .. } = &mut call else {
+        return Ok(None);
+    };
+    match action.as_str() {
+        "fill" => {
+            if fields.is_empty() && !text.trim().is_empty() && recall(*number).is_some_and(|item| item.edit || item.kind == "checkbox") {
+                *on = vec![(number.to_string(), text.clone())];
+                *to_press = 0;
+                aimed.clear();
+                return Ok(Some(call));
+            }
+            *on = fields.iter().map(|(on, text)| numbered_field(on, text)).collect::<Result<_, _>>()?;
+            if *number == 0 && !text.trim().is_empty() {
+                *to_press = named_on_page(text)?;
+            } else {
+                recall(*number);
+            }
+        }
+        "section" | "collect" => {
+            let now = NOW.lock();
+            let sections = now.as_ref().map(|now| now.sections.as_slice()).unwrap_or_default();
+            *aimed = page::aimed(text, sections, action == "collect")?;
+        }
+        "select" | "check" | "hover" | "drag" | "upload" | "download" => {
+            recall(*number);
+        }
+        _ => {}
+    }
+    Ok(Some(call))
+}
+
 pub fn stays(call: &ToolCall, seen: &[Item]) -> bool {
     match call {
-        ToolCall::Browser { item: number, .. } if *number > 0 => {
-            position(seen, *number).is_none_or(|at| again(&seen[at], *number, &items()) == Some(*number))
+        ToolCall::Browser { action, item: number, .. } if *number > 0 && browse::uses_item(action) => {
+            position(seen, *number).is_none_or(|at| {
+                again(&seen[at], *number, &items()) == Some(*number) || recall(*number).is_some_and(|now| same(&seen[at], &now))
+            })
         }
         _ => true,
     }
 }
 
 pub fn fitted(step: &Step, seen: &[Item]) -> Result<Step, String> {
-    let now = items();
     let mut step = step.clone();
     let types = matches!(step, Step::Type { .. });
     for on in step.targets_mut() {
         match on {
             Target::Item(number) => {
-                let Some(old) = position(seen, *number).map(|at| &seen[at]) else {
+                let back = recall(*number);
+                let now = items();
+                let Some(old) = position(seen, *number).map(|at| &seen[at]).or(back.as_ref()) else {
                     let help = match (types, numbered(seen)) {
                         (true, _) => fields(seen),
                         (_, true) => "Use a number from the list".into(),
@@ -582,11 +749,26 @@ pub fn fitted(step: &Step, seen: &[Item]) -> Result<Step, String> {
                 *number = again(old, *number, &now)
                     .ok_or_else(|| format!("{} is not there any more, because the screen changed", called(old)))?;
             }
-            Target::Named(name) => *on = Target::Item(named(name, &now)?),
+            Target::Named(name) => *on = Target::Item(named_on_page(name)?),
+            Target::Focus if types && on_web() => {
+                if let Some(field) = browse::focused() {
+                    *on = Target::Item(field.no);
+                    bring(field);
+                }
+            }
             Target::At(..) | Target::Focus => {}
         }
     }
-    Ok(step)
+    let now = items();
+    Ok(match step {
+        Step::Pick { from: Target::Item(number), text } if opens_list(&now, number) => Step::Type { into: Target::Item(number), text, enter: false },
+        Step::Pick { from, .. } => Step::Tap { on: from, how: Press::Once },
+        step => step,
+    })
+}
+
+fn opens_list(items: &[Item], number: usize) -> bool {
+    position(items, number).is_some_and(|at| items[at].kind == "choice" && items[at].edit)
 }
 
 fn searches(item: &Item) -> bool {
@@ -734,6 +916,7 @@ fn report(work: &mut Work, screen: Screen, label: String, note: &str, ok: bool) 
         head.push(note.to_string());
     }
     let web = screen.web();
+    let page = if web { page::listing(&screen) } else { page::Listing::default() };
     let (shown, next) = if let Some(kind) = blocked(&screen.id, &screen.name).filter(|_| !web) {
         (
             format!(
@@ -760,11 +943,10 @@ fn report(work: &mut Work, screen: Screen, label: String, note: &str, ok: bool) 
             head.push(format!("Steps done before: {}.", work.done.join(", ")));
         }
         if web {
-            head.push(format!(
-                "Page: {} ({}), {}% down.",
-                screen.title, screen.url, screen.at
-            ));
+            head.push(format!("Page: {} ({}).", screen.title, screen.url));
             head.extend(browse::asked::take());
+            head.extend(browse::take_notes());
+            head.extend(page::notes(&screen));
             if screen.missing {
                 head.push("The words to find are not on this page.".into());
             }
@@ -779,7 +961,11 @@ fn report(work: &mut Work, screen: Screen, label: String, note: &str, ok: bool) 
         (
             listing.clone(),
             if web {
-                "If this answers the task, reply to the user with the facts and the page's link. If not, take the next step now: tap a link, type in a field, read an exact part with the browser tool's extract, scroll once or twice, or browse somewhere else. Do not keep scrolling."
+                if screen.whole || screen.sections.is_empty() {
+                    "If this answers the task, reply to the user with the facts and the page's link. If not, take the next step now: tap a link, fill in the form with the browser action fill, or browse somewhere else."
+                } else {
+                    "If this answers the task, reply to the user with the facts and the page's link. If not, take the next step now: open the section that fits with the browser action section, read a whole list with collect, use the site's own search with search, tap a link, or browse somewhere else."
+                }
             } else {
             "If this screen shows that the task is done, tell the user in one sentence. If not, take the next steps now with these numbers."
             }
@@ -787,7 +973,7 @@ fn report(work: &mut Work, screen: Screen, label: String, note: &str, ok: bool) 
         )
     };
     let changed = (!next.is_empty() && work.told.app == screen.id && work.told.updates < if web { PAGE_UPDATES } else { UPDATES })
-        .then(|| if web { changes_on_page(&work.told.listing, &listing) } else { changes(&work.told.listing, &listing) })
+        .then(|| if web { page.since(&work.told.page) } else { changes(&work.told.listing, &listing) })
         .flatten();
     if ok {
         work.done.push(label.clone());
@@ -808,6 +994,7 @@ fn report(work: &mut Work, screen: Screen, label: String, note: &str, ok: bool) 
         updates: if part.is_some() { work.told.updates + 1 } else { 0 },
         app: if next.is_empty() { String::new() } else { screen.id.clone() },
         listing,
+        page,
     };
     work.sent = part.unwrap_or_else(|| full.clone());
     work.whole = full;
@@ -829,7 +1016,8 @@ fn report(work: &mut Work, screen: Screen, label: String, note: &str, ok: bool) 
 
 impl Work {
     pub fn toward(goal: &str, stop: Stop) -> Self {
-        Self { goal: short(goal, 400), stop, ..Self::default() }
+        let named = goal.split_whitespace().filter_map(browse::address).map(|url| browse::site_of(&url));
+        Self { sites: named.collect(), goal: short(goal, 400), stop, ..Self::default() }
     }
 
     fn meet(&mut self, app: &App, screen: &Screen) {
@@ -837,6 +1025,10 @@ impl Work {
         if blocked(&screen.id, &screen.name).is_none() && self.house.app(&screen.id, &screen.name) != Some(false) {
             self.apps.extend([app.id.clone(), screen.id.clone()]);
         }
+    }
+
+    pub fn went_well(&self) -> bool {
+        self.well
     }
 
     pub fn goal(&self) -> &str {
@@ -1118,7 +1310,7 @@ impl Hand<'_> {
             _ => screens::act(self.app, &Act::Write { text }),
         }?;
         if !enter {
-            let loose = !text.is_empty() && field.is_some_and(|field| !searches(&field));
+            let loose = !text.is_empty() && field.is_some_and(|field| field.kind != "choice" && !searches(&field));
             let note = if loose { "The text is in the field. It is not sent or saved yet." } else { "" };
             return Ok((screen, note.into()));
         }
@@ -1142,9 +1334,10 @@ impl Hand<'_> {
     }
 
     fn find(&self, wanted: &str) -> Result<(Screen, String), String> {
-        let mut screen = self.look()?;
+        let mut screen = if self.web { browse::look_for(wanted)? } else { self.look()? };
         let mut before = String::new();
-        for _ in 0..FINDS {
+        let started = Instant::now();
+        while started.elapsed() < SHOWING {
             if holds(&screen, wanted) {
                 return Ok((screen, format!("“{wanted}” is on the screen now.")));
             }
@@ -1160,13 +1353,15 @@ impl Hand<'_> {
         }
         let note = if holds(&screen, wanted) {
             format!("“{wanted}” is on the screen now.")
+        } else if started.elapsed() >= SHOWING {
+            format!("“{wanted}” has not come up yet, and there is more below. Do find again to go on from here.")
         } else {
             format!("“{wanted}” was not found by scrolling down. Try other words, scroll up, or use the app's own search.")
         };
         Ok((screen, note))
     }
 
-    fn wait(&self, seconds: u8, until: &str) -> Result<(Screen, String), String> {
+    fn wait(&self, seconds: u32, until: &str) -> Result<(Screen, String), String> {
         let end = Instant::now() + Duration::from_secs(seconds.into());
         if until.is_empty() {
             self.work.rest(Duration::from_secs(seconds.into()));
@@ -1249,6 +1444,7 @@ impl Hand<'_> {
             Step::Open(_) => Err("Use open by itself".into()),
             Step::Tap { on, how } => plain(self.tap(on, *how)),
             Step::Type { into, text, enter } => self.typing(into, text, *enter),
+            Step::Pick { from, text } => self.typing(from, text, false),
             Step::Key(keys) if self.web && keys.key == "escape" => plain(browse::press("back")),
             Step::Key(keys) if keys.mods.is_empty() && keys.key == "enter" => plain(self.enter()),
             Step::Key(keys) => {
@@ -1316,18 +1512,25 @@ fn open_app(app: &str, link: &str, work: &mut Work) -> Result<(Screen, String), 
     Ok((screen, note.trim().to_string()))
 }
 
-fn open_page(url: &str, find: &str, work: &mut Work) -> Result<(Screen, String), String> {
+fn open_page(url: &str, find: &str, new_tab: bool, work: &mut Work) -> Result<(Screen, String), String> {
     let before = browse::view();
     let mut note = String::new();
-    if before.live && !before.url.is_empty() && browse::host_of(&before.url) != browse::host_of(url) {
+    if !new_tab && before.live && !before.url.is_empty() && browse::host_of(&before.url) != browse::host_of(url) {
         note = format!(
             "This replaced {}, which was open. To keep a page open and use another beside it, call browse with new_tab.",
             browse::host_of(&before.url)
         );
     }
     let find = if find.is_empty() { keywords(&work.goal) } else { find.to_string() };
-    let screen = browse::open(url, &find)?;
+    let screen = if new_tab && before.live {
+        let (screen, tabs) = browse::open_beside(url, &find)?;
+        note = tabs;
+        screen
+    } else {
+        browse::open(url, &find)?
+    };
     work.apps.insert(screen.id.clone());
+    work.paged.0 = true;
     Ok((screen, note))
 }
 
@@ -1349,13 +1552,6 @@ pub fn perform(call: &ToolCall, work: &mut Work) -> ToolOutput {
     match call {
         ToolCall::Step(Step::Scroll { times, .. }) => {
             work.scrolls += usize::from(*times);
-            if work.scrolls > MOST_SCROLLS + usize::from(*times) {
-                return failed(if on_web() {
-                    "You have scrolled several times already. Use the browser tool with extract to read an exact part of the page, or answer from what you have read."
-                } else {
-                    "You have scrolled several times already. Use the step find with the words you need, the app's own search, or answer from what you have read."
-                });
-            }
         }
         ToolCall::UseApp { task, .. } => work.goal.clone_from(task),
         ToolCall::Browse { find, .. } if !find.is_empty() => work.goal.clone_from(find),
@@ -1364,7 +1560,8 @@ pub fn perform(call: &ToolCall, work: &mut Work) -> ToolOutput {
     if !matches!(call, ToolCall::Step(Step::Scroll { .. } | Step::Look | Step::Wait { .. }) | ToolCall::Browser { .. }) {
         work.scrolls = 0;
     }
-    let times = work.tried.entry(format!("{call:?} on {}", work.last)).or_default();
+    let trying = format!("{call:?} on {}", work.last);
+    let times = work.tried.entry(trying.clone()).or_default();
     *times += 1;
     let (again, stuck) = (*times > 1, *times > TRIES);
     if stuck && !repeats(call) {
@@ -1379,6 +1576,7 @@ pub fn perform(call: &ToolCall, work: &mut Work) -> ToolOutput {
     let web = app == browse::ID;
     let outside = matches!(call, ToolCall::UseApp { .. }) || matches!(call, ToolCall::Step(_)) && !web;
     let kept = learned::before(call);
+    let (way, from) = (ways::part(call), address());
     if outside {
         work.watch.begin(&work.stop);
     }
@@ -1389,25 +1587,46 @@ pub fn perform(call: &ToolCall, work: &mut Work) -> ToolOutput {
     if work.stopped() {
         return failed("Stopped before this step. Nothing was pressed or typed.");
     }
+    if web
+        && !matches!(call, ToolCall::Browse { .. } | ToolCall::UseApp { .. })
+        && browse::control::wait_for_user(&work.stop)
+        && !work.stopped()
+        && let Ok(screen) = browse::look()
+    {
+        work.tried.remove(&trying);
+        let mut output = report(work, screen, label, "The user used the page in between, so this step was not done. Go on from the page as it is now.", false);
+        output.summary_label = "You used the page, so it was read again".into();
+        return output;
+    }
     if let ToolCall::Step(step) = call
         && outside
     {
         touch(step, &app);
     }
+    let paged = web || matches!(call, ToolCall::Browse { .. });
+    if paged {
+        browse::say(&label);
+    }
     let outcome = match call {
-        ToolCall::Browse { url, find } => open_page(url, find, work),
+        ToolCall::Browse { url, find, new_tab } => open_page(url, find, *new_tab, work),
         ToolCall::UseApp { app, link, .. } => open_app(app, link, work),
         ToolCall::Step(step) => Hand { app: &app, web, again, work: &mut *work }.act(step),
-        ToolCall::Browser { action, item, to, text, selector, seconds } if web => browse::extra(&browse::Request {
+        ToolCall::Browser { action, item, to, text, selector, seconds, fields } if web => browse::extra(&browse::Request {
             action,
             item: *item,
             to: *to,
             text,
             selector,
             seconds: *seconds,
+            fields,
+            stop: &work.stop,
         }),
         _ => Err("Nothing was done.".into()),
     };
+    if paged {
+        work.paged.0 = true;
+        browse::say("");
+    }
     if outside {
         show::typing(false);
     }
@@ -1415,11 +1634,22 @@ pub fn perform(call: &ToolCall, work: &mut Work) -> ToolOutput {
     if let Some(id) = work.offered.take_if(|_| outcome.is_ok()) {
         work.apps.insert(id);
     }
+    work.sites.extend(work.entering.take());
     match outcome {
-        Ok((screen, note)) => {
+        Ok((screen, mut note)) => {
+            if work.scrolls > MANY_SCROLLS && matches!(call, ToolCall::Step(Step::Scroll { .. })) {
+                note.push_str(if web { LONG_PAGE } else { LONG_LIST });
+            }
             let bare = !web && !matches!(call, ToolCall::Browse { .. }) && !enough(&screen);
+            let hint = screen.web().then(|| work.walk.hint(&screen, &work.goal)).flatten();
             let mut output = report(work, screen, label, &note, true);
+            if let Some(hint) = hint {
+                output.llm_context = format!("{hint}\n{}", output.llm_context);
+            }
             let moved = work.moved;
+            if moved || matches!(call, ToolCall::Browser { .. } | ToolCall::Browse { .. }) {
+                work.walk.add(way, from);
+            }
             work.trail.add(kept, output.ok, moved);
             if bare && work.sees && work.picture.is_none() && work.apps.contains(&screen_id()) {
                 work.picture = screens::picture(&screen_id()).ok();

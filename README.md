@@ -40,19 +40,19 @@ It thinks with an open model that you download once and that runs on your device
 
 ### How it works
 
-A second video explains the features one by one: why answers start fast, the built-in tools, the browser, web answers, how it works in your apps, how to connect your phone and computer, local and cloud models, services, voice, answers you can use, and memory. It was made with version 7.3, so newer things such as the Workbench are not in it yet.
+A second video explains the features one by one: why answers start fast, the 30 built-in tools, the browser and how it fills in a form, web answers, how it works in your apps, trying things in a copy first, what it may do and how you undo it, routines that run while Orryn is closed, how to connect your phone and computer, local and cloud models, services and sharing your setup, voice, answers you can use, chats that branch, and memory.
 
 <table>
   <tr>
     <td width="68%" align="center" valign="middle">
-      <a href="docs/media/orryn-features.mp4"><img src="docs/media/preview-features.webp" alt="Preview of the features video: each feature is explained on the left and shown working on the right, from the built-in tools and the browser to a phone and a Mac working together"></a>
+      <a href="docs/media/orryn-features.mp4"><img src="docs/media/preview-features.webp" alt="Preview of the features video: each feature is explained on the left and shown working on the right, from filling in a form and trying changes in a copy to a phone and a Mac working together"></a>
     </td>
     <td width="32%" align="center" valign="middle">
       <a href="docs/media/orryn-features-4x5.mp4"><img src="docs/media/preview-features-4x5.webp" alt="Preview of the vertical features video"></a>
     </td>
   </tr>
   <tr>
-    <td align="center"><a href="docs/media/orryn-features.mp4"><b>Features video with sound</b></a> (1 min 57 s)</td>
+    <td align="center"><a href="docs/media/orryn-features.mp4"><b>Features video with sound</b></a> (2 min 40 s)</td>
     <td align="center"><a href="docs/media/orryn-features-4x5.mp4"><b>Vertical cut</b></a></td>
   </tr>
 </table>
@@ -107,7 +107,11 @@ A second video explains the features one by one: why answers start fast, the bui
   <img src="docs/media/app.png" alt="Orryn on a computer. The home page offers to get ready for a design review, to go on with an unfinished task and to turn a habit into a routine" width="860">
 </p>
 
-**30 built-in tools, and a browser of its own.** Orryn finds and changes files, runs commands, reads your calendar and works in your apps. In its browser it does more than read: it fills in whole forms, keeps several tabs open, reads PDFs, saves downloads and answers what a page asks. It never types passwords, and unless you choose **Full auto**, it asks before it sends, buys, uploads or downloads something.
+**30 built-in tools, and a browser of its own.** Orryn finds and changes files, runs commands, reads your calendar and works in your apps. In its browser it does more than read: it fills in whole forms, goes through a list page by page, uses a site's own search, keeps several tabs open and saves downloads. You see what it is doing beside the chat and can press **Take over** at any time. It never types passwords. Unless you choose **Full auto**, it asks before it sends, buys, uploads or downloads something, and before it gives your details to a site you did not name.
+
+<p align="center">
+  <img src="docs/media/browser.png" alt="Orryn fills in a booking form of a made-up clinic in its own browser beside the chat. Under the page it says what it is doing, with a button to take over" width="860">
+</p>
 
 **It looks ahead.** Get ready for a meeting, finish what you started, or turn a habit into a routine. These are only offers: nothing happens until you press one.
 
@@ -230,8 +234,12 @@ This downloads the newest Orryn from its GitHub release, compares it with the re
 - Lookups, page and PDF reading, several links at once, and image search, off until you turn Web on.
 - When DuckDuckGo finds nothing, Orryn tries a second search, Marginalia. You can switch that off.
 - A built-in browser with tabs, a private window and tracker blocking, kept apart from your everyday browser.
-- Orryn can use that browser for you. It clicks, drags, picks from lists, ticks boxes and fills in a whole form in one go, also in parts of a page that come from another site.
-- It works with up to six tabs, and the ones it used last stay as they were, with what was typed in them.
+- Orryn can use that browser for you. It clicks, drags, picks from lists, ticks boxes and fills in a whole form in one go, also in parts of a page that come from another site. You see the whole form in one question before it is sent.
+- It reads a long page as a short list of sections and opens only the one it needs. It can collect a list that goes over several pages and use a site's own search.
+- **Take over** gives you the page, and Orryn waits until you give it back.
+- What worked on a website is remembered on your device for the next time, without what was typed. You can see and delete it in **Settings, Activity**.
+- It uses the actions a site offers to assistants (WebMCP), and reads the Markdown version of a page when there is one.
+- It works with several tabs, and the ones it used last stay as they were, with what was typed in them.
 - When a page asks something in a small window, Orryn sees the question and can answer it.
 - It can attach your files to a page and save downloads to Downloads/Orryn.
 </details>

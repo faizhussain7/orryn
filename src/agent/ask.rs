@@ -23,7 +23,7 @@ impl Worker {
             (None, Answer::No) => ("Not answered".into(), "The user did not answer.".to_string()),
             _ => ("You left it to Orryn".into(), DECIDE.into()),
         };
-        let step = AgentStep::finished(StepKind::Asked, question, Some(shown), true, None);
+        let step = AgentStep { choices: choices.to_vec(), ..AgentStep::finished(StepKind::Asked, question, Some(shown), true, None) };
         self.publish(|p| p.steps.push(step));
         told
     }

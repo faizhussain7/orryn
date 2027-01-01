@@ -1,5 +1,21 @@
 use super::*;
 use crate::skills::limits::{Limits, Power, needs};
+use crate::state::Reach;
+
+fn reaches(call: &ToolCall, on_web: bool) -> Vec<Reach> {
+    let needed = needs(call, on_web);
+    let mut all = Vec::new();
+    if needed.iter().any(|power| matches!(power, Power::Files | Power::Changes | Power::Commands)) && !matches!(call, ToolCall::Routine(_)) {
+        all.push(Reach::Files);
+    }
+    if needed.contains(&Power::Web) {
+        all.push(Reach::Web);
+    }
+    if matches!(call, ToolCall::SaveMemory { .. } | ToolCall::ListMemories | ToolCall::SearchChats { .. } | ToolCall::SavedDocument { .. } | ToolCall::SavedPhoto { .. }) {
+        all.push(Reach::Memories);
+    }
+    all
+}
 
 impl Worker {
     pub(super) fn heed(&self, skill: &str) {
@@ -15,11 +31,11 @@ impl Worker {
     }
 
     pub(super) fn closed(&self, power: Power) -> bool {
-        self.limits(None).iter().any(|(_, limits)| power.off(limits))
+        power == Power::Web && self.state.read().shut(&self.session, Reach::Web) || self.limits(None).iter().any(|(_, limits)| power.off(limits))
     }
 
     pub(super) fn within(&self, call: &ToolCall, on_web: bool, coming: Option<&str>) -> bool {
-        self.limits(coming).iter().all(|(_, limits)| !needs(call, on_web).iter().any(|power| power.off(limits)))
+        self.kept_out(call, on_web).is_none() && self.limits(coming).iter().all(|(_, limits)| !needs(call, on_web).iter().any(|power| power.off(limits)))
     }
 
     pub(super) fn beyond(&self, call: &ToolCall, on_web: bool) -> Option<String> {
@@ -43,7 +59,21 @@ impl Worker {
         ))
     }
 
+    fn kept_out(&self, call: &ToolCall, on_web: bool) -> Option<Reach> {
+        let state = self.state.read();
+        reaches(call, on_web).into_iter().find(|reach| state.shut(&self.session, *reach))
+    }
+
+    fn outside_this_chat(&self, call: &ToolCall, on_web: bool) -> Option<String> {
+        let title = self.kept_out(call, on_web)?.title();
+        let label = "Not done. It is off for this chat";
+        self.publish(|p| p.steps.push(AgentStep::finished(StepKind::Tool, label, Some(format!("\"{title}\" in the options of this chat")), false, None)));
+        Some(format!(
+            "NOT DONE. The user turned off \"{title}\" for this chat, in the options of the chat. Do not look for another way to it. Go on without it, or say that it is off here."
+        ))
+    }
+
     pub(super) fn forbids(&self, call: &ToolCall, on_web: bool) -> Option<String> {
-        if self.barred(call) { Some(crate::house::BARRED.into()) } else { self.beyond(call, on_web) }
+        if self.barred(call) { Some(crate::house::BARRED.into()) } else { self.outside_this_chat(call, on_web).or_else(|| self.beyond(call, on_web)) }
     }
 }

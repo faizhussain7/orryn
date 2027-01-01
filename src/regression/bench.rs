@@ -51,6 +51,35 @@ fn with_plan_first_the_bench_can_be_used_before_the_plan() {
     assert!(result.contains("Saved @bench/notes.md"), "{result}");
 }
 
+#[test]
+fn a_web_page_is_read_with_its_code() {
+    let page = "<html><style>h1 { color: red }</style><h1>Bakery</h1></html>";
+    let mut run = Run::with(&[&save("@bench/site/index.html", page), &call("read_file", json!({ "path": "@bench/site/index.html" })), "Read."]);
+    let _cleared = Cleared(run.chat.session_id.clone());
+    run.ask("Make the heading blue");
+    let read = run.model.script.seen(2).results.last().unwrap().clone();
+    assert!(read.contains(page), "{read}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_command_that_goes_to_its_own_folder_again_still_runs() {
+    let again = |command: &str| call("run_command", json!({ "command": command, "folder": "@bench/site" }));
+    let mut run = Run::with(&[
+        &save("@bench/site/a.txt", "forty one pages"),
+        &again("cd @bench/site && cat a.txt"),
+        &again("cd \"@bench/site\" && cat a.txt && mkdir -p next"),
+        &again("cd next && pwd"),
+        "Done.",
+    ]);
+    let _cleared = Cleared(run.chat.session_id.clone());
+    run.state.write().settings.access = Access::Full;
+    run.ask("Count the pages");
+    let told = |at: usize| run.model.script.seen(at).results.last().unwrap().clone();
+    assert!(told(2).contains("forty one pages") && told(3).contains("forty one pages"), "{}\n{}", told(2), told(3));
+    assert!(told(4).contains("site/next"), "{}", told(4));
+}
+
 #[cfg(unix)]
 #[test]
 fn a_command_works_with_the_files_of_the_bench() {

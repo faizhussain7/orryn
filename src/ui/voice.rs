@@ -522,7 +522,7 @@ pub fn view(app: &App, pal: &Pal, kit: &Kit, window: [f32; 2], insets: [f32; 4])
         middle = middle.child(caption);
         if let Some(ask) = app.sight().asking() {
             middle = middle.child(
-                col().w(width.min(480.0)).shrink().child(super::chat::approval(pal, ask, "voice")),
+                col().w(width.min(480.0)).shrink().child(super::chat::asking(app, pal, kit, ask, "voice")),
             );
         }
     } else {

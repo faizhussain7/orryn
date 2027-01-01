@@ -513,6 +513,16 @@ pub mod intents {
         call("openFile", json!({ "path": path })).unwrap_or(false)
     }
 
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    pub fn open_folder(path: &str) -> bool {
+        call("openFolder", json!({ "path": path })).unwrap_or(false)
+    }
+
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    pub fn share_file(path: &str) -> bool {
+        call("shareFile", json!({ "path": path })).unwrap_or(false)
+    }
+
     #[cfg(target_os = "android")]
     pub fn open_system(screen: &str) -> bool {
         call("openSystem", json!({ "screen": screen })).unwrap_or(false)

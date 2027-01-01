@@ -65,6 +65,20 @@ fn the_same_name_changes_the_routine_and_off_ends_it() {
 }
 
 #[test]
+fn a_routine_without_a_name_is_changed_and_not_set_twice() {
+    let watch = |when: &str| routine(json!({ "task": "Tell me what is new on https://example.com/jobs and who wrote it", "when": when }));
+    let mut run = Run::with(&[&watch("in 1 hour"), &watch("change: https://example.com/jobs"), "Done."]);
+    run.state.write().settings.access = Access::Full;
+    run.ask("Tell me when the page changes");
+    let all = set(&run);
+    let first = run.model.script.seen(1).results.last().cloned().unwrap_or_default();
+    assert!(first.contains("when “change: https://example.com/jobs”"), "{first}");
+    assert!(!run.model.script.seen(2).results.last().unwrap().contains("starts new"));
+    assert_eq!(all.len(), 1, "{all:?}");
+    assert!(matches!(all[0].start, Start::Change(Watch::Page(_))), "{all:?}");
+}
+
+#[test]
 fn what_cannot_be_read_goes_back_to_the_model_with_the_ways_to_write_it() {
     let mut run = Run::with(&[&routine(json!({ "name": "X", "task": "Y", "when": "whenever" })), "Sorry."]);
     run.ask("Do it whenever");
