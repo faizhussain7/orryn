@@ -123,6 +123,7 @@ impl Trial {
             always: None,
             rest: true,
             choices: Vec::new(),
+            steps: Vec::new(),
         })
     }
 

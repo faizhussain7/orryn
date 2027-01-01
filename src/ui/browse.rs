@@ -3,12 +3,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use parking_lot::Mutex;
 use rune::{El, NativeView, Tx, col, el, row};
 
-use super::theme::{Pal, icon_button, label, pill, strong};
-use super::{App, MOBILE, Tab, icons, logo, motion};
-use crate::browse::{self, View, host, host_of};
+use super::theme::{Pal, icon_button, pill};
+use super::{App, MOBILE, Tab, icons, motion};
+use crate::browse::{self, View, host};
 
-const HEAD: f32 = 48.0;
-const STRIP: f32 = 52.0;
+const HEAD: f32 = 54.0;
 const CHAT: f32 = 520.0;
 const PAGE: f32 = 380.0;
 const WIDEST: f32 = 920.0;
@@ -27,7 +26,7 @@ pub struct Browser {
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     desk: desk::Desk,
     slot: NativeView,
-    seen: Option<(bool, Option<bool>, bool, String, String, String)>,
+    seen: Option<View>,
     frame: Option<[f32; 4]>,
     placed: Mutex<Option<[f32; 4]>>,
     over: AtomicBool,
@@ -46,10 +45,7 @@ impl Browser {
         self.desk.serve(&self.slot, tx);
         #[cfg(not(any(target_os = "macos", target_os = "windows")))]
         let _ = tx;
-        let now = browse::view();
-        let now = Some((
-            now.live, now.shown, now.busy, now.url, now.title, now.doing,
-        ));
+        let now = Some(browse::view());
         if self.seen == now {
             return false;
         }
@@ -84,7 +80,7 @@ pub fn place(app: &App, width: f32, split: bool) -> Place {
     if !view.live || app.tab != Tab::Chat {
         return Place::None;
     }
-    let asking = app.chat.messages.last().is_some_and(|message| message.streaming && message.ask.is_some());
+    let asking = answering(app) && app.chat.messages.last().is_some_and(|message| message.ask.is_some());
     let ready = app.frozen || app.browser.started();
     let place = fit(width, split, ready, view.shown, asking);
     app.browser.over.store(place == Place::Over, Ordering::Relaxed);
@@ -100,6 +96,10 @@ fn fit(width: f32, split: bool, started: bool, shown: Option<bool>, asking: bool
     } else {
         Place::Strip
     }
+}
+
+fn answering(app: &App) -> bool {
+    app.chat.messages.last().is_some_and(|message| message.streaming)
 }
 
 fn show(shown: bool) {
@@ -145,90 +145,37 @@ fn reload() {
     host::reload();
 }
 
-fn names(view: &View, pal: &Pal) -> El {
-    let site = host_of(&view.url);
-    let title = if view.title.is_empty() {
-        site.clone()
-    } else {
-        view.title.clone()
-    };
-    let under = if view.busy && !view.doing.is_empty() {
-        format!("{}…", view.doing)
-    } else {
-        site
-    };
-    col()
-        .grow(1.0)
-        .min_w(0.0)
-        .gap(1.0)
-        .child(strong(title, 12.5, pal.text).truncate().min_w(0.0))
-        .child(label(under, 11.0, pal.muted).truncate().min_w(0.0))
-}
-
-pub fn strip(pal: &Pal) -> El {
+pub fn strip(app: &App, pal: &Pal) -> El {
     let view = browse::view();
-    row()
-        .key("browser-strip")
-        .w_full()
-        .h(STRIP)
-        .shrink()
-        .pl(14.0)
-        .pr(6.0)
-        .gap(10.0)
-        .center_y()
-        .radius(18.0)
-        .fill(pal.card)
-        .border(1.0, pal.border)
-        .transition(motion::arrive())
-        .child(logo::mark(pal, "browser-mark", 18.0, view.busy))
-        .child(names(&view, pal))
-        .child(pill(pal, "browser-show", "Show page", true).on_press(|_: &mut App| show(true)))
-        .child(
-            icon_button(pal, "browser-strip-close", &icons::CLOSE, "Close page")
-                .size(40.0, 40.0)
-                .on_press(|_: &mut App| close()),
-        )
+    let hand = parts::hand(&view, answering(app));
+    parts::open(pal, &view, hand, |_: &mut App, _: &mut Tx| show(true), |_: &mut App| close())
 }
 
 pub fn panel(app: &App, pal: &Pal, width: f32, over: bool) -> El {
     let view = browse::view();
+    let hand = parts::hand(&view, answering(app));
+    let url = view.url.clone();
+    let hide = if over {
+        pill(pal, "browser-hide", "Chat", true)
+    } else {
+        icon_button(pal, "browser-hide", &icons::DOWN, "Hide page")
+    };
     let mut head = row()
         .w_full()
         .h(HEAD)
         .shrink()
         .px(6.0)
-        .gap(2.0)
+        .gap(4.0)
         .center_y()
-        .child(
-            icon_button(pal, "browser-back", &icons::BACK, "Back").on_press(|_: &mut App| back()),
-        )
-        .child(
-            row()
-                .grow(1.0)
-                .min_w(0.0)
-                .px(6.0)
-                .gap(10.0)
-                .center_y()
-                .child(logo::mark(pal, "browser-mark", 16.0, view.busy))
-                .child(names(&view, pal)),
-        );
+        .child(icon_button(pal, "browser-back", &icons::BACK, "Back").on_press(|_: &mut App| back()))
+        .child(parts::address(pal, &view, |_: &mut App| reload()));
     if width >= NARROW {
         head = head.child(
-            icon_button(pal, "browser-reload", &icons::RETRY, "Reload")
-                .on_press(|_: &mut App| reload()),
+            icon_button(pal, "browser-outside", &icons::SHARE, "Open in your own browser").on_press(
+                move |app: &mut App, tx: &mut Tx| app.card_action(crate::genui::GenUiAction::OpenUrl(url.clone()), tx),
+            ),
         );
     }
-    let url = view.url.clone();
-    head = head.child(
-        icon_button(pal, "browser-outside", &icons::SHARE, "Open in your own browser").on_press(
-            move |app: &mut App, tx: &mut Tx| app.card_action(crate::genui::GenUiAction::OpenUrl(url.clone()), tx),
-        ),
-    );
-    let hide = if over {
-        pill(pal, "browser-hide", "Back to chat", true)
-    } else {
-        icon_button(pal, "browser-hide", &icons::DOWN, "Hide page")
-    };
     head = head.child(hide.on_press(|_: &mut App| show(false)));
     if !over || width >= NARROW {
         head = head.child(
@@ -263,9 +210,13 @@ pub fn panel(app: &App, pal: &Pal, width: f32, over: bool) -> El {
         .fill(pal.card)
         .transition(motion::arrive())
         .child(head)
-        .child(super::theme::divider(pal))
+        .children(parts::tabs(pal, &view, width))
+        .child(parts::line(pal, width, view.busy))
         .child(page)
+        .children(parts::work(pal, &view, hand))
 }
+
+mod parts;
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 mod desk;

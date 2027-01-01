@@ -37,6 +37,7 @@ pub enum GenUiAction {
     SaveMemory(String),
     SendPrompt(String),
     Undo(Vec<Saved>),
+    Redo(Vec<Saved>),
     StopCommand(String),
     KeepTrial {
         name: String,
@@ -51,6 +52,9 @@ pub enum GenUiAction {
         path: String,
         on: String,
     },
+    OpenFolder(String),
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    SendFile(String),
     KeepFile {
         path: String,
     },
@@ -244,7 +248,7 @@ impl UiBlock {
     pub fn undoes(&self) -> Vec<Saved> {
         match self {
             Self::Saved { path, written, before } => {
-                vec![Saved { path: path.clone(), written: written.clone(), before: before.clone() }]
+                vec![Saved { path: path.clone(), written: written.clone(), before: before.clone(), from: None }]
             }
             Self::Changed { files, .. } => files.clone(),
             _ => Vec::new(),

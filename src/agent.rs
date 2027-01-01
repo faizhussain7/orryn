@@ -114,6 +114,8 @@ pub struct AgentStep {
     pub call: Option<Called>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub inner: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub choices: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -133,6 +135,7 @@ impl AgentStep {
             output: None,
             call: None,
             inner: false,
+            choices: Vec::new(),
         }
     }
 
@@ -177,6 +180,12 @@ impl AgentStep {
             ..Self::finished(kind, label, None, true, elapsed_ms)
         }
     }
+}
+
+pub fn now(steps: &[AgentStep]) -> Option<&AgentStep> {
+    let own = || steps.iter().rev().filter(|step| step.kind != StepKind::Said);
+    let runs = |step: &&AgentStep| step.status == StepStatus::Running;
+    own().filter(runs).find(|step| !step.inner).or_else(|| own().find(runs)).or_else(|| own().next())
 }
 
 fn brief(value: &serde_json::Value) -> serde_json::Value {
@@ -442,6 +451,7 @@ pub const NO_MORE_STEPS: &str = "No more steps can be taken in this reply. In on
 const NOTHING_DONE: &str = "\n\n*Nothing was done on this device in this reply.*";
 const PRESSES: usize = 2;
 const TALK: usize = 600;
+const CLAIM: usize = 1_600;
 const REPLY: &str = " Write only the reply itself, as the person would send it.";
 const UNSURE: &str = " The words were written down by ear and may be misspelled, so read them by their sound. If they still make no sense, ask the person to say it again.";
 
@@ -517,6 +527,7 @@ pub enum Answer {
     All,
     No,
     Pick(u8),
+    Part(u64),
 }
 
 impl Answer {
@@ -530,7 +541,7 @@ impl Answer {
 
     pub fn code(self) -> i64 {
         match self {
-            Self::No => 0,
+            Self::No | Self::Part(_) => 0,
             Self::Yes | Self::All => 1,
             Self::Pick(at) => i64::from(at) + 2,
         }
@@ -960,6 +971,9 @@ impl Worker {
             if usable && !writing {
                 text.push_str(&offered.hint(&prompt));
             }
+            if web_tools && browse::READY {
+                text.extend(browse::sites_named(&prompt));
+            }
         }
         if !material.is_empty()
             && let Some(ChatMsg::User { text, .. }) = messages.last_mut()
@@ -1033,8 +1047,10 @@ impl Worker {
         };
         let mut asked = 0u64;
         let mut work = screen::Work::toward(&prompt, self.turn.stop.clone());
+        browse::room(self.room());
         work.house = self.house();
         work.sees = engine.sees();
+        work.walk.known = self.state.read().known_ways();
         screen::show::tune(self.state.read().settings.pointer);
         let practised = (device_tools && !page && !read.contents && !planning.waits())
             .then(|| self.state.read().practised(&prompt))
@@ -1077,6 +1093,7 @@ impl Worker {
             let call = ToolCall::Browse {
                 url: url.clone(),
                 find: String::new(),
+                new_tab: false,
             };
             let out = self.explore(&call, &prompt, &mut asked, false, &mut work, &mut cited);
             acted = out.ok;
@@ -1436,7 +1453,7 @@ impl Worker {
                     Some(RAMBLING.to_string())
                 } else {
                     let (check, order) = match (planning.waits(), worked) {
-                        (true, _) => (ANNOUNCED, first::SHOW),
+                        (true, _) => (first::TOLD, first::SHOW),
                         (_, true) => (GOING_ON, NEXT_STEP),
                         _ => (ANNOUNCED, DO_IT),
                     };
@@ -1447,7 +1464,7 @@ impl Worker {
                         && !declined
                         && turned_down.is_empty()
                         && (pressed < PRESSES || !worked)
-                        && (1..TALK).contains(&answer.chars().count())
+                        && (1..if worked { TALK } else { CLAIM }).contains(&answer.chars().count())
                         && (judged(check) == Some(true) || !worked && names_site && judged(COVERED) == Some(false));
                     let press = only_talk && pressed < PRESSES;
                     if press {
@@ -1900,9 +1917,13 @@ impl Worker {
         if failure.is_none()
             && !(declined || steered)
             && !self.cancelled()
-            && let Some(task) = work.trail.learned(&prompt)
         {
-            self.state.write().learn_task(task);
+            if let Some(task) = work.trail.learned(&prompt) {
+                self.state.write().learn_task(task);
+            }
+            if work.went_well() {
+                self.state.write().learn_ways(work.walk.learned(&prompt));
+            }
         }
         let gen_ms = gen_start.elapsed().as_millis() as u64;
         let tok_per_sec = total_tokens as f32 / (gen_ms as f32 / 1000.0).max(0.05);
@@ -2081,7 +2102,7 @@ impl Worker {
             _ => asked.to_vec(),
         };
         if steps.is_empty() {
-            return ("There is no plan yet. Give its steps.".into(), false);
+            return ("Nothing was shown, because the call had no steps. Call plan again with every step written out, such as {\"steps\": [\"Make the folder Trips\", \"Move the tickets into it\"], \"done\": 0}.".into(), false);
         }
         let finished = finished.min(steps.len());
         let moved_on = before.is_none_or(|(old, done)| old != steps || done != finished);
@@ -2164,6 +2185,7 @@ impl Worker {
             always: None,
             rest: true,
             choices: Vec::new(),
+            steps: Vec::new(),
         });
         if yes {
             self.publish(|p| {
@@ -2349,6 +2371,7 @@ impl Worker {
             always: None,
             rest: false,
             choices: Vec::new(),
+            steps: Vec::new(),
         });
         if !allowed {
             return false;
@@ -2371,6 +2394,8 @@ impl Worker {
         work: &mut screen::Work,
         cited: &mut Vec<String>,
     ) -> ToolOutput {
+        let on_page = screen::link_named(call);
+        let call = on_page.as_ref().unwrap_or(call);
         let ToolCall::Browse { url, .. } = call else {
             let out = self.use_screen(call, asked, outside, work);
             self.cite(cited, out.ok);
@@ -2432,6 +2457,7 @@ impl Worker {
             always: Some(tools::Always::allow(crate::house::About::Site, &browse::host_of(&url))),
             rest: true,
             choices: Vec::new(),
+            steps: Vec::new(),
         });
         if allowed {
             return self.explore(call, prompt, asked, true, work, cited);
@@ -2518,11 +2544,16 @@ impl Worker {
             if self.turn.stop.paused() { self.skipped() } else { tools::permission_needed_output(DevicePerm::Control, DevicePerm::Control.subtitle()) }
         } else {
             let access = self.access();
+            let settled = screen::settled(call);
+            let problem = settled.as_ref().err().map(|problem| screen::lost(problem, work));
+            let ready = settled.ok().flatten();
+            let call = ready.as_ref().unwrap_or(call);
             let resumed = (web && !matches!(call, ToolCall::Browse { .. }))
                 .then(|| screen::resume(work))
                 .flatten();
             let refused = match screen::check(call, access, outside, work) {
                 _ if resumed.is_some() => None,
+                _ if problem.is_some() => problem,
                 Check::Go => None,
                 Check::Refuse(out) => Some(out),
                 Check::Ask(approval) => {

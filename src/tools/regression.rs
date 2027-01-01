@@ -114,6 +114,7 @@ fn every_browser_action_becomes_a_browser_call() {
         assert_eq!(calls.len(), 1, "{action}");
         match &calls[0].1 {
             Ok(ToolCall::Browser { action: got, .. }) => assert_eq!(got, action),
+            Ok(ToolCall::Browse { new_tab: true, .. }) => assert_eq!(*action, "tab_open"),
             other => panic!("{action} became {other:?}"),
         }
     }
@@ -187,7 +188,7 @@ fn pages_can_reach_only_the_reading_tools() {
         assert!(super::page_tool(name, &json!({ "query": "a", "days": 3 })).is_none(), "{name}");
     }
     match super::page_tool("calendar", &json!({ "days": 99999 })) {
-        Some(ToolCall::ListCalendar { days }) => assert!((1..=60).contains(&days)),
+        Some(ToolCall::ListCalendar { days }) => assert!((1..=super::FARTHEST_DAY).contains(&days)),
         other => panic!("{other:?}"),
     }
 }
@@ -307,4 +308,14 @@ fn the_clock_and_the_list_of_running_apps_need_no_permission() {
         let call = about(fact);
         assert!(matches!(check_action(&call, Access::Ask, false, &AppSettings::default()), Check::Go), "{call:?}");
     }
+}
+
+#[test]
+fn every_saved_memory_is_listed() {
+    let state: crate::state::SharedState = std::sync::Arc::new(parking_lot::RwLock::new(crate::state::OrrynState::ephemeral()));
+    state.write().memories = (1..=25)
+        .map(|at| crate::state::MemoryItem { id: at.to_string(), text: format!("Fact {at}."), created_at: 0 })
+        .collect();
+    let out = super::run_list_memories(&state);
+    assert!((1..=25).all(|at| out.llm_context.contains(&format!("Fact {at}."))), "{}", out.llm_context);
 }

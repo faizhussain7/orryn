@@ -9,7 +9,7 @@ use crate::web::{Search, Since};
 use super::registry::{COMPUTER_FACTS, FACTS, PHONE_FACTS, TOOLS, fact, tool_parameters_schema};
 use super::routines::Wish;
 use super::trial::{Act, Trial};
-use super::{DevicePerm, LONGEST_WAIT, Look, Run, ToolCall, added, parse_event_draft};
+use super::{DevicePerm, Look, Run, ToolCall, added, event_draft};
 
 pub type Read = (crate::llm::ToolCallRecord, Result<ToolCall, String>);
 
@@ -18,8 +18,6 @@ const ON_SCREEN: &[&str] = &[
     "press", "press_key", "key", "scroll", "scroll_down", "scroll_up", "swipe", "drag", "zoom", "look", "back",
     "go_back", "home", "go_home", "wait", "point",
 ];
-pub(super) const LONGEST_JOB: usize = 3_000;
-const MOST_LINKS: usize = 6;
 const OPEN: &str = "<tool_call>";
 const CLOSE: &str = "</tool_call>";
 const MARKS: &[(&str, &str)] = &[
@@ -637,20 +635,17 @@ fn parse_tool_value(val: &Value, seq: usize) -> Option<Read> {
         }
         "list_events" | "list_calendar" | "get_calendar" | "calendar" => {
             Some(ToolCall::ListCalendar {
-                days: arg_i64("days", 7).clamp(1, 30),
+                days: arg_i64("days", 7).clamp(1, super::FARTHEST_DAY),
             })
         }
         "add_event" | "create_calendar_event" | "add_calendar_event" => {
             let title = arg_str("title");
             let when = arg_str("when");
             let loc = arg_str("location");
-            let mut draft = parse_event_draft(&format!("{title} | {when}"));
-            if let ToolCall::DraftCalendarEvent { location, .. } = &mut draft
-                && !loc.is_empty()
-            {
-                *location = Some(loc);
+            match crate::routines::said::first(&when, chrono::Local::now()) {
+                Ok(start) => Some(event_draft(title, start, Some(loc).filter(|place| !place.is_empty()))),
+                Err(problem) => return service(Err(problem)),
             }
-            Some(draft)
         }
         "get_location" | "location" => Some(ToolCall::GetLocation),
         "list_photos" | "get_photos" | "photos" => Some(ToolCall::ListPhotos {
@@ -674,9 +669,11 @@ fn parse_tool_value(val: &Value, seq: usize) -> Option<Read> {
         }
         "find_files" | "search_files" => Some(ToolCall::FindFiles {
             query: arg_str("query"),
+            part: arg_i64("part", 1).max(1) as usize,
         }),
         "list_folder" | "list_files" => Some(ToolCall::ListFolder {
             path: arg_str("path"),
+            part: arg_i64("part", 1).max(1) as usize,
         }),
         "read_file" => {
             let path = arg_str("path");
@@ -741,17 +738,28 @@ fn parse_tool_value(val: &Value, seq: usize) -> Option<Read> {
             let (steps, problem) = steps::read_all(given.unwrap_or(&Value::Null));
             Some(ToolCall::Control { steps, problem })
         }
+        "browser" if arg_str("action").eq_ignore_ascii_case("tab_open") => {
+            let target = ["text", "target", "url"].iter().map(|key| arg_str(key)).find(|text| !text.is_empty());
+            let number = Some(arg_i64("item", 0)).filter(|number| *number > 0).map(|number| number.to_string());
+            target.or(number).map(|target| on_web(&target, arg_str("find"), Since::Any).beside())
+        }
         "browser" if crate::browse::READY => {
             let action = arg_str("action").to_ascii_lowercase();
+            let mut text = arg_str("text");
+            let mut fields = ["fields", "values", "form"].iter().find_map(|key| args.get(*key)).map(fields_given).unwrap_or_default();
+            if action == "fill" && fields.is_empty() && text.contains('=') {
+                fields = fields_given(&Value::String(std::mem::take(&mut text)));
+            }
             crate::browse::ACTIONS
                 .contains(&action.as_str())
                 .then(|| ToolCall::Browser {
                     action,
                     item: arg_i64("item", 0).max(0) as usize,
                     to: arg_i64("to", 0).max(0) as usize,
-                    text: arg_str("text"),
+                    text,
                     selector: arg_str("selector"),
                     seconds: arg_i64("seconds", 8).max(1) as u64,
+                    fields,
                 })
         }
         verb if ON_SCREEN.contains(&verb) => {
@@ -761,28 +769,17 @@ fn parse_tool_value(val: &Value, seq: usize) -> Option<Read> {
             Some(ToolCall::Control { steps, problem })
         }
         "plan" | "update_plan" | "todo" | "todo_write" => Some(ToolCall::Plan {
-            steps: args
-                .get("steps")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-                .filter_map(|step| {
-                    let text = step.as_str().or_else(|| step.get("title")?.as_str())?;
-                    let text: String = text.trim().chars().take(120).collect();
-                    (!text.is_empty()).then_some(text)
-                })
-                .take(12)
-                .collect(),
+            steps: ["steps", "plan", "todos", "tasks", "items"].iter().find_map(|key| args.get(*key)).map(plan_steps).unwrap_or_default(),
             done: arg_i64("done", 0).max(0) as usize,
         }),
         "ask_user" | "ask_question" | "ask_user_question" | "askuserquestion" => {
-            let question: String = arg_str("question").chars().take(300).collect();
+            let question: String = arg_str("question");
             let choices = args.get("choices").or_else(|| args.get("options")).and_then(Value::as_array);
             let mut known: Vec<String> = Vec::new();
             for choice in choices.into_iter().flatten() {
                 let text = choice.as_str().or_else(|| choice.get("label")?.as_str()).unwrap_or_default();
-                let text: String = text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(80).collect();
-                if !text.is_empty() && !known.contains(&text) && known.len() < 4 {
+                let text: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+                if !text.is_empty() && !known.contains(&text) {
                     known.push(text);
                 }
             }
@@ -793,7 +790,7 @@ fn parse_tool_value(val: &Value, seq: usize) -> Option<Read> {
                 .iter()
                 .map(|key| arg_str(key))
                 .find(|job| !job.is_empty());
-            job.map(|job| ToolCall::AskHelper { job: job.chars().take(LONGEST_JOB).collect() })
+            job.map(|job| ToolCall::AskHelper { job })
         }
         "write_file" => {
             let path = arg_str("path");
@@ -839,17 +836,8 @@ fn parse_tool_value(val: &Value, seq: usize) -> Option<Read> {
             many.or_else(|| one
                 .or(target)
                 .or_else(|| (!find.is_empty()).then(|| find.clone()))
-                .map(|target| match on_web(&target, find, since) {
-                    ToolCall::Browse { url, .. } if new_tab => ToolCall::Browser {
-                        action: "tab_open".into(),
-                        item: 0,
-                        to: 0,
-                        text: url,
-                        selector: String::new(),
-                        seconds: 8,
-                    },
-                    call => call,
-                }))
+                .map(|target| on_web(&target, find, since))
+                .map(|call| if new_tab { call.beside() } else { call }))
         }
         "find_pictures" | "find_images" | "image_search" => {
             let about = [arg_str("about"), arg_str("query")].concat();
@@ -861,7 +849,7 @@ fn parse_tool_value(val: &Value, seq: usize) -> Option<Read> {
         "run_command" => {
             let command = arg_str("command");
             let folder = [arg_str("folder"), arg_str("cwd")].concat();
-            (!command.is_empty()).then(|| ToolCall::RunCommand(Run { command, folder, background: arg_yes("background"), unlocked: arg_yes("unlocked") }))
+            (!command.is_empty()).then(|| ToolCall::RunCommand(Run { background: arg_yes("background"), unlocked: arg_yes("unlocked"), ..Run::within(&command, &folder) }))
         }
         "command_output" | "stop_command" => {
             let job = arg_i64("command", arg_i64("id", 0)).max(0) as u64;
@@ -869,7 +857,7 @@ fn parse_tool_value(val: &Value, seq: usize) -> Option<Read> {
                 ToolCall::CommandOutput(Look {
                     job,
                     part: arg_i64("part", 0).max(0) as usize,
-                    wait: (arg_i64("wait", 0).max(0) as u64).min(LONGEST_WAIT),
+                    wait: arg_i64("wait", 0).max(0) as u64,
                     until: arg_str("until"),
                     stop: name == "stop_command" || arg_yes("stop"),
                 })
@@ -1032,6 +1020,72 @@ fn unfit_call(name: &str, args: &Value) -> String {
     )
 }
 
+fn plan_steps(given: &Value) -> Vec<String> {
+    const NAMES: &[&str] = &["title", "step", "text", "content", "task", "name", "description", "action"];
+    let written = |step: &Value| {
+        let text = step.as_str().or_else(|| NAMES.iter().find_map(|name| step.get(*name)?.as_str()))?;
+        Some(text.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|text| !text.is_empty())
+    };
+    match given {
+        Value::Array(all) => all.iter().filter_map(written).collect(),
+        Value::String(text) => text
+            .lines()
+            .map(|line| line.trim_start_matches(|c: char| c.is_ascii_digit() || " .)-*•".contains(c)).trim().to_string())
+            .filter(|line| !line.is_empty())
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn field_given(written: &str) -> Option<(String, String)> {
+    let (on, text) = written.split_once('=').or_else(|| written.split_once(": ")).or_else(|| written.split_once(':'))?;
+    let bare = |text: &str| text.trim().trim_matches(['"', '\'', '“', '”', '`']).trim().to_string();
+    Some((bare(on), bare(text))).filter(|(on, _)| !on.is_empty())
+}
+
+fn fields_in_line(line: &str) -> Vec<String> {
+    let mut found: Vec<String> = Vec::new();
+    for part in line.split(',') {
+        match found.last_mut() {
+            Some(last) if !part.contains('=') => last.push_str(&format!(",{part}")),
+            _ => found.push(part.to_string()),
+        }
+    }
+    found
+}
+
+fn fields_given(given: &Value) -> Vec<(String, String)> {
+    const ON: &[&str] = &["item", "number", "field", "name", "label", "key", "id"];
+    const SET: &[&str] = &["value", "text", "set", "to", "content"];
+    let plain = |value: &Value| match value {
+        Value::String(text) => text.trim().to_string(),
+        Value::Null => String::new(),
+        other => other.to_string(),
+    };
+    match given {
+        Value::Array(all) => all
+            .iter()
+            .filter_map(|one| match one {
+                Value::String(written) => field_given(written),
+                Value::Object(parts) => {
+                    let find = |names: &[&str]| names.iter().find_map(|name| parts.get(*name)).map(&plain);
+                    match (find(ON), find(SET)) {
+                        (Some(on), Some(text)) => Some((on, text)),
+                        _ => parts.iter().next().filter(|_| parts.len() == 1).map(|(on, text)| (on.trim().to_string(), plain(text))),
+                    }
+                }
+                _ => None,
+            })
+            .collect(),
+        Value::Object(all) => all.iter().map(|(on, text)| (on.trim().to_string(), plain(text))).collect(),
+        Value::String(text) => match serde_json::from_str::<Value>(text) {
+            Ok(inner @ (Value::Array(_) | Value::Object(_))) => fields_given(&inner),
+            _ => text.split(['\n', ';']).flat_map(fields_in_line).filter_map(|one| field_given(&one)).collect(),
+        },
+        _ => Vec::new(),
+    }
+}
+
 fn links(given: Option<&Value>) -> Vec<String> {
     let mut found: Vec<String> = Vec::new();
     let mut add = |text: &str| {
@@ -1046,18 +1100,18 @@ fn links(given: Option<&Value>) -> Vec<String> {
     }
     let mut seen = std::collections::HashSet::new();
     found.retain(|url| seen.insert(url.clone()));
-    found.truncate(MOST_LINKS);
     found
 }
 
 fn on_web(target: &str, find: String, since: Since) -> ToolCall {
     let search = || Search { words: target.trim().to_string(), since };
     match crate::browse::address(target) {
-        Some(url) if crate::browse::READY => ToolCall::Browse { url, find },
+        Some(url) if crate::browse::READY => ToolCall::Browse { url, find, new_tab: false },
         Some(url) => ToolCall::ReadPage { urls: vec![url], find, part: 0 },
         None if crate::browse::READY => ToolCall::Browse {
             url: crate::browse::search_for(&search()),
             find,
+            new_tab: false,
         },
         None => ToolCall::WebSearch(search()),
     }
@@ -1202,6 +1256,34 @@ mod tests {
     }
 
     #[test]
+    fn a_plan_is_read_however_its_steps_are_written() {
+        let wanted = ["Make the folder Rome", "Move 3 tickets"];
+        for args in [
+            serde_json::json!({ "steps": wanted, "done": 0 }),
+            serde_json::json!({ "steps": [{ "step": wanted[0] }, { "description": wanted[1] }], "done": 0 }),
+            serde_json::json!({ "todos": [{ "content": wanted[0], "status": "pending" }, { "content": wanted[1] }] }),
+            serde_json::json!({ "steps": "1. Make the folder Rome\n2. Move 3 tickets", "done": 0 }),
+        ] {
+            let ToolCall::Plan { steps, done: 0 } = asked("plan", args.clone()) else { panic!("no plan from {args}") };
+            assert_eq!(steps, wanted, "{args}");
+        }
+        let many: Vec<String> = (1..=30).map(|at| format!("Rename picture {at}")).collect();
+        assert!(matches!(asked("plan", serde_json::json!({ "steps": many, "done": 0 })), ToolCall::Plan { steps, .. } if steps.len() == 30));
+    }
+
+    #[test]
+    fn nothing_that_was_asked_is_cut_short() {
+        let long = "Read every line of it. ".repeat(400).trim().to_string();
+        assert!(matches!(asked("ask_helper", serde_json::json!({ "job": long })), ToolCall::AskHelper { job } if job == long));
+        let choices: Vec<String> = (1..=9).map(|at| format!("Choice {at}")).collect();
+        let ToolCall::AskUser { question, choices: known } = asked("ask_user", serde_json::json!({ "question": long, "choices": choices })) else { panic!("no question") };
+        assert_eq!((question, known), (long, choices));
+        assert!(matches!(asked("command_output", serde_json::json!({ "command": 1, "wait": 7200 })), ToolCall::CommandOutput(look) if look.wait == 7200));
+        let links: Vec<String> = (1..=15).map(|at| format!("https://a.example/{at}")).collect();
+        assert_eq!(crate::reader::urls_in(&links.join(" ")), links);
+    }
+
+    #[test]
     fn several_links_are_read_at_once_and_one_is_opened() {
         let both = vec!["https://a.example/1".to_string(), "https://b.example/2".to_string()];
         for args in [
@@ -1219,7 +1301,16 @@ mod tests {
         }
         let most: Vec<String> = (0..20).map(|at| format!("https://a.example/{at}")).collect();
         let ToolCall::ReadPage { urls, .. } = asked("browse", serde_json::json!({ "target": most })) else { panic!("not read") };
-        assert_eq!(urls.len(), MOST_LINKS);
+        assert_eq!(urls.len(), 20);
+    }
+
+    #[test]
+    fn an_event_keeps_its_own_day_or_is_sent_back() {
+        let ToolCall::DraftCalendarEvent { title, when_label, location, .. } = asked("add_event", serde_json::json!({ "title": "Friday dinner | Sara", "when": "15 January 2099 19:30", "location": "Harbour" })) else { panic!("not an event") };
+        assert_eq!((title.as_str(), when_label.as_str(), location.as_deref()), ("Friday dinner | Sara", "Thu Jan 15 · 19:30 – 20:30", Some("Harbour")));
+        let unclear = "<tool_call>{\"name\": \"add_event\", \"arguments\": {\"title\": \"Dinner\", \"when\": \"some evening\"}}</tool_call>";
+        let problem = extract_llm_tool_calls(unclear).remove(0).1.unwrap_err();
+        assert!(problem.starts_with("Write when"), "{problem}");
     }
 
     #[test]
@@ -1287,7 +1378,7 @@ mod tests {
         ] {
             let calls = extract_llm_tool_calls(text);
             assert!(
-                matches!(&calls[..], [(_, Ok(ToolCall::FindFiles { query }))] if query == "tax"),
+                matches!(&calls[..], [(_, Ok(ToolCall::FindFiles { query, .. }))] if query == "tax"),
                 "{text} {calls:?}"
             );
         }
@@ -1388,7 +1479,7 @@ mod tests {
             assert!(contains_tool_start(text), "{text}");
             let calls = extract_llm_tool_calls(text);
             assert!(
-                matches!(&calls[..], [(_, Ok(ToolCall::FindFiles { query }))] if query == "tax, 2025"),
+                matches!(&calls[..], [(_, Ok(ToolCall::FindFiles { query, .. }))] if query == "tax, 2025"),
                 "{text}"
             );
         }

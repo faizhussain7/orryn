@@ -1,5 +1,6 @@
 use std::collections::HashSet;
 use std::sync::Arc;
+use std::time::Instant;
 
 use crate::agent::{self, AgentStep, Answer, Past, Progress, Recap, Request, Spoken, StepKind, StepStatus, Turn, Wake};
 use crate::background;
@@ -10,7 +11,7 @@ use crate::page;
 use crate::photo;
 use crate::reader;
 use crate::reasoning;
-use crate::state::{Aside, ChatSession, OrrynState, Parted, SavedMessage, SharedState, read_picture};
+use crate::state::{Aside, ChatSession, OrrynState, Parted, Reach, SavedMessage, SharedState, read_picture};
 use crate::surface::{Part, has_page, split};
 use crate::tools;
 use crate::web;
@@ -40,9 +41,17 @@ pub struct Message {
     pub screen: Option<(String, String)>,
     pub learned: bool,
     pub recap: Option<Recap>,
+    pub since: Option<(String, Instant)>,
 }
 
 impl Message {
+    fn mark_time(&mut self) {
+        let name = agent::now(&self.steps).map(|step| step.label.clone()).unwrap_or_default();
+        if self.since.as_ref().is_none_or(|(known, _)| *known != name) {
+            self.since = Some((name, Instant::now()));
+        }
+    }
+
     pub fn worked(&self) -> bool {
         self.steps.iter().any(AgentStep::work)
     }
@@ -95,7 +104,27 @@ impl Message {
 }
 
 fn failed(body: &str) -> bool {
-    [ENGINE_ERROR, CLOUD_ERROR, DEVICE_ERROR].iter().any(|start| body.starts_with(start))
+    trouble(body).is_some()
+}
+
+fn reworded(request: &mut Request, answer: &str, change: Change) {
+    let asked = std::mem::take(&mut request.prompt);
+    request.prompt = change.request(&asked, answer);
+    if let Some(Past { message: ChatMsg::User { text, .. }, .. }) = request.history.last_mut() {
+        *text = change.request(text, answer);
+    }
+    request.slash_tool = None;
+    request.web = None;
+    request.image = None;
+    request.base = None;
+    request.links.clear();
+    request.device_tools = false;
+    request.web_tools = false;
+    request.added = false;
+    request.skill = None;
+    request.meeting = None;
+    request.page = false;
+    request.plan = false;
 }
 
 fn same_screen(before: &str, now: &str) -> bool {
@@ -140,10 +169,57 @@ pub struct Chat {
     pub project: Option<String>,
     parted: Option<Parted>,
     backup: Option<(u64, String)>,
+    changing: Option<(Change, String, Vec<UiBlock>)>,
     next_id: u64,
     turn: Option<(u64, Turn)>,
     asked: Option<Asked>,
     followed: Option<(u64, u64)>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Change {
+    Shorter,
+    Simpler,
+    List,
+}
+
+impl Change {
+    pub const ALL: [Self; 3] = [Self::Shorter, Self::Simpler, Self::List];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Shorter => "Shorter",
+            Self::Simpler => "Simpler",
+            Self::List => "As a list",
+        }
+    }
+
+    fn wish(self) -> &'static str {
+        match self {
+            Self::Shorter => "in about a third of its length, with only what matters most",
+            Self::Simpler => "in simple everyday words and short sentences, for someone who is new to this",
+            Self::List => "as a short list with one point on each line",
+        }
+    }
+
+    fn request(self, asked: &str, answer: &str) -> String {
+        format!(
+            "{asked}\n\nYou answered this:\n<<<\n{answer}\n>>>\n\nWrite the same answer again {}. Keep its facts, numbers, names and language. Add nothing new and do not mention this request.",
+            self.wish()
+        )
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Host {
+    Device,
+    Cloud,
+    Lent,
+}
+
+pub fn trouble(body: &str) -> Option<(Host, &str)> {
+    let starts = [(Host::Device, ENGINE_ERROR), (Host::Cloud, CLOUD_ERROR), (Host::Lent, DEVICE_ERROR)];
+    starts.into_iter().find_map(|(host, start)| Some((host, body.strip_prefix(start)?.trim())))
 }
 
 struct Asked {
@@ -376,9 +452,13 @@ impl Chat {
     pub fn delete_session(&mut self, id: &str, state: &SharedState) {
         state.write().delete_session(id);
         if self.session_id == id {
-            self.stop();
-            self.clear();
+            self.leave();
         }
+    }
+
+    pub fn leave(&mut self) {
+        self.stop();
+        self.clear();
     }
 
     pub fn add_page(&mut self, html: &str, state: &SharedState) {
@@ -672,6 +752,10 @@ impl Chat {
         let time = chrono::Local::now().format("%H:%M").to_string();
         let history = self.history();
         let mut request = self.request(prompt, history, state);
+        let changing = self.changing.take();
+        if let Some((change, answer, _)) = &changing {
+            reworded(&mut request, answer, *change);
+        }
         with_words(&mut request, &said);
         request.steps.clone_from(&said);
         self.create = false;
@@ -692,7 +776,7 @@ impl Chat {
             request.page = false;
         }
         request.spoken = spoken;
-        if request.slash_tool.is_none() {
+        if request.slash_tool.is_none() && changing.is_none() {
             request.attachment = self.attachment.clone();
         }
         request.photos = self.messages.last().map_or(0, |message| photo::shown(&message.blocks).count());
@@ -730,6 +814,7 @@ impl Chat {
             streaming: true,
             resumes: u8::from(request.attachment.is_some() || request.screen.is_some()),
             steps: said.into_iter().chain([first_step]).collect(),
+            blocks: changing.map(|(.., kept)| kept).unwrap_or_default(),
             ..Message::default()
         });
         self.persist(state);
@@ -741,12 +826,9 @@ impl Chat {
     fn request(&self, prompt: String, history: Vec<Past>, state: &SharedState) -> Request {
         let (web_on, device_tools, memory_context, memory_count) = {
             let g = state.read();
-            let (facts, count) = remembered(&g);
-            if self.guest {
-                (g.settings.web_search, false, String::new(), 0)
-            } else {
-                (g.settings.web_search, g.settings.use_tools, facts, count)
-            }
+            let web = g.settings.web_search && !g.shut(&self.session_id, Reach::Web);
+            let (facts, count) = if self.guest || g.shut(&self.session_id, Reach::Memories) { (String::new(), 0) } else { remembered(&g) };
+            (web, g.settings.use_tools && !self.guest, facts, count)
         };
         let ran = prompt.starts_with(tools::RAN);
         let web_on = web_on && !ran && !web::declined(&prompt);
@@ -1042,6 +1124,19 @@ impl Chat {
         }
     }
 
+    pub fn change(&mut self, change: Change, state: &SharedState, wake: Wake) -> bool {
+        self.catch_up(state);
+        let Some(at) = self.messages.iter().rposition(|m| m.user) else {
+            return false;
+        };
+        let Some(reply) = self.messages.get(at + 1).filter(|reply| reply.answered() && !self.pending()) else {
+            return false;
+        };
+        let kept = reply.blocks.iter().filter(|block| matches!(block, UiBlock::Sources { .. } | UiBlock::Gallery { .. }));
+        self.changing = Some((change, reasoning::answer(&reply.body).trim().to_string(), kept.cloned().collect()));
+        self.answer_again(at, state, wake)
+    }
+
     fn answer_again(&mut self, asked: usize, state: &SharedState, wake: Wake) -> bool {
         if self.pending() {
             return false;
@@ -1168,6 +1263,7 @@ fn apply(message: &mut Message, progress: Progress, stream: bool) {
     }
     message.ask = progress.ask;
     let Some(result) = progress.finished else {
+        message.mark_time();
         if stream {
             message.body = progress.text;
         }

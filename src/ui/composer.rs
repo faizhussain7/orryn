@@ -1,3 +1,5 @@
+mod later;
+
 use std::collections::VecDeque;
 use std::f32::consts::FRAC_PI_4;
 
@@ -14,6 +16,8 @@ use crate::documents::Attached;
 use crate::meter::HISTORY;
 use crate::state::AppSettings;
 use crate::thinking::Thinking;
+
+pub use later::Later;
 
 const ROOMY: f32 = 460.0;
 const EDGE: f32 = 6.0;
@@ -139,6 +143,9 @@ fn key(app: &mut App, event: &KeyEvent, tx: &mut Tx) -> bool {
     if event.key == Key::Escape {
         return app.leave_extras();
     }
+    if app.composer.text.is_empty() && app.answer_by_number(event, tx) {
+        return true;
+    }
     let found = picks(app);
     let count = found.len();
     if count == 0 || event.mods.shift {
@@ -251,7 +258,9 @@ pub fn view(app: &App, pal: &Pal, kit: &Kit, width: f32, room: f32, opens_down: 
         .border(1.0, edge)
         .shadow(10.0, 30.0, pal.shade())
         .children(above)
+        .children(later::working(app, pal, width))
         .children(photos::tray(app, pal, kit))
+        .children(later::choice(app, pal))
         .children(carried(app, pal, roomy));
     let field = field(app, kit, roomy);
     let card = if roomy {

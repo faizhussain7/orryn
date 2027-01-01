@@ -38,7 +38,7 @@ pub(super) fn run(path: &str, stop: &Stop, settings: &AppSettings) -> ToolOutput
     }
 }
 
-fn counted(count: usize, one: &str, many: &str) -> String {
+pub(super) fn counted(count: usize, one: &str, many: &str) -> String {
     if count == 1 { format!("1 {one}") } else { format!("{count} {many}") }
 }
 

@@ -12,26 +12,26 @@ mod ignored;
 mod inside;
 mod kept;
 mod known;
+mod lines;
 mod names;
 mod notebook;
-mod parts;
+pub(crate) mod parts;
 mod pattern;
 mod ways;
 
-pub use before::{Before, Changes, reaches_beyond};
+pub use before::{Before, Changes, named_by, reaches_beyond};
 pub use change::{Change, change, preview};
-pub use copy::{COPIES, Copied, Differs, bring_home, copies, copy_in, copy_named, differs, forget, keep_from};
+pub use copy::{COPIES, Copied, Differs, bring_home, copies, copy_in, copy_named, difference, differs, forget, keep_from};
 pub use find::find;
 pub use inside::{Hit, Looked, search};
-pub use kept::{Saved, What, save, told, undo, undone};
+pub use kept::{Saved, What, comes_back, redo, save, told, told_again, undo, undone};
 pub use known::unsure;
+pub use lines::{Line, Mark};
 pub use names::{Names, Spot, names};
 pub use notebook::{Piece, is as is_notebook, neat, pieces, read as notebook};
 pub use parts::Page;
 pub use ways::{Ways, ways};
 
-pub const MAX_FOUND: usize = 20;
-pub const MAX_LISTED: usize = 60;
 const WHOLE_CHARS: usize = 1_000_000;
 const READ_CHARS: usize = if cfg!(target_os = "android") {
     8_000
@@ -130,6 +130,14 @@ fn at(asked: &str, folder: Option<bool>) -> Result<(Root, PathBuf), String> {
     Ok((root, path))
 }
 
+pub fn ends_like_a_file(text: &str) -> bool {
+    const ENDINGS: &[&str] = &[
+        "txt", "md", "csv", "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "rtf", "json", "xml", "yml", "yaml", "toml", "log", "html", "htm", "zip", "png",
+        "jpg", "jpeg", "gif", "mp3", "mp4", "mov", "py", "js", "ts", "rs", "java", "kt", "swift", "go", "sh",
+    ];
+    text.rsplit_once('.').is_some_and(|(_, ending)| ENDINGS.contains(&ending.to_lowercase().as_str()))
+}
+
 fn private(name: &str) -> bool {
     name.starts_with('.') || PRIVATE.contains(&name.to_lowercase().as_str())
 }
@@ -219,24 +227,35 @@ fn near(a: &str, b: &str) -> bool {
 }
 
 fn named(root: &Path, asked: &str, folder: Option<bool>) -> Result<PathBuf, String> {
-    let missing = || format!("\"{asked}\" was not found, or the system does not let Orryn open it");
+    let online = asked.contains('/') && crate::browse::address(asked).is_some();
+    let missing = || match online {
+        true => format!("\"{asked}\" is no file here. It reads like a web address, so open it with browse"),
+        false => format!("\"{asked}\" was not found, or the system does not let Orryn open it"),
+    };
     let name = asked.rsplit(['/', '\\']).next().unwrap_or(asked);
     if name.trim().is_empty() {
         return Err(missing());
     }
-    let mut found = find(name, MAX_FOUND)?;
+    let mut found = find(name)?;
     if let Some(folder) = folder
         && found.iter().any(|hit| hit.folder == folder)
     {
         found.retain(|hit| hit.folder == folder);
     }
+    let inside = asked.rsplit(['/', '\\']).nth(1).filter(|inside| folder == Some(true) && !inside.is_empty()).map(plain);
+    let fits = |hit: &Entry| {
+        let whole = root.join(&hit.path);
+        let parent = whole.parent().and_then(Path::file_name);
+        inside.as_ref().is_none_or(|inside| parent.is_some_and(|parent| plain(&parent.to_string_lossy()) == *inside))
+    };
     let exact = found.iter().find(|hit| {
         let last = hit.path.rsplit('/').next().unwrap_or(&hit.path);
         let stem = last.rsplit_once('.').map_or(last, |(stem, _)| stem);
-        [last, stem].iter().any(|last| plain(last) == plain(name))
+        fits(hit) && [last, stem].iter().any(|last| plain(last) == plain(name))
     });
     let hit = match (exact, &found[..]) {
-        (Some(hit), _) | (None, [hit]) => hit,
+        (Some(hit), _) => hit,
+        (None, [hit]) if fits(hit) => hit,
         (None, []) => return Err(missing()),
         (None, several) => {
             let paths: Vec<&str> = several
@@ -267,7 +286,7 @@ fn entry(root: &Root, item: &std::fs::DirEntry) -> Option<Entry> {
     })
 }
 
-pub fn list(asked: &str, most: usize) -> Result<(String, Vec<Entry>, usize), String> {
+pub fn list(asked: &str) -> Result<(String, Vec<Entry>), String> {
     let (root, folder) = at(asked, Some(true))?;
     let mut found: Vec<Entry> = std::fs::read_dir(&folder)
         .map_err(|e| format!("Could not open that folder: {e}"))?
@@ -279,12 +298,10 @@ pub fn list(asked: &str, most: usize) -> Result<(String, Vec<Entry>, usize), Str
             .cmp(&a.folder)
             .then_with(|| b.changed.cmp(&a.changed))
     });
-    let total = found.len();
-    found.truncate(most);
     if folder == root.path && !root.lead.is_empty() {
         found.splice(0..0, bench::papers());
     }
-    Ok((root.shown(&folder), found, total))
+    Ok((root.shown(&folder), found))
 }
 
 pub fn read(asked: &str, part: usize) -> Result<Page, String> {
@@ -312,7 +329,8 @@ pub fn read_whole(asked: &str) -> Result<Text, String> {
         return Err("That is a folder. List it instead".into());
     }
     known::note(&root.shown(&path), &path);
-    if let Some(found) = crate::documents::text(&path, chars) {
+    let written = meta.len() <= READ_CHARS as u64 && names::page(&path);
+    if let Some(found) = crate::documents::text(&path, chars).filter(|_| !written) {
         let (body, cut) = found?;
         return Ok(Text {
             path: root.shown(&path),
@@ -439,16 +457,13 @@ pub fn open(asked: &str) -> Result<String, String> {
         "heic", "bmp", "tif", "tiff", "mp3", "m4a", "wav", "flac", "aac", "ogg", "mp4", "mov",
         "m4v", "mkv", "avi", "webm",
     ];
-    let (root, mut path) = at(asked, None)?;
-    if cfg!(target_os = "android") && !root.lead.is_empty() {
-        path = home().unwrap_or_default().join(bring_home(&path)?);
-    }
+    let path = outside(asked, None)?;
     let kind = path
         .extension()
         .map(|end| end.to_string_lossy().to_lowercase());
     let safe = match kind {
         Some(kind) => path.is_file() && KINDS.contains(&kind.as_str()),
-        None => path.is_dir() && !cfg!(target_os = "android"),
+        None => path.is_dir(),
     };
     if !safe {
         return Err(
@@ -456,17 +471,53 @@ pub fn open(asked: &str) -> Result<String, String> {
                 .into(),
         );
     }
+    show(&path)
+}
+
+pub fn open_folder(asked: &str) -> Result<String, String> {
+    let path = outside(asked, None)?;
+    let folder = if path.is_dir() { path } else { path.parent().ok_or("That file has no folder")?.to_path_buf() };
+    show(&folder)
+}
+
+fn outside(asked: &str, folder: Option<bool>) -> Result<PathBuf, String> {
+    let (root, path) = at(asked, folder)?;
+    if cfg!(target_os = "android") && !root.lead.is_empty() {
+        return Ok(home().unwrap_or_default().join(bring_home(&path)?));
+    }
+    Ok(path)
+}
+
+fn show(path: &Path) -> Result<String, String> {
     #[cfg(any(target_os = "android", target_os = "ios"))]
-    if !crate::platform::intents::open_file(&path.to_string_lossy()) {
-        return Err("No app on this phone can open that file".into());
+    {
+        let place = path.to_string_lossy();
+        let (shown, thing) = if path.is_dir() {
+            (crate::platform::intents::open_folder(&place), "folder")
+        } else {
+            (crate::platform::intents::open_file(&place), "file")
+        };
+        if !shown {
+            return Err(format!("No app on this phone can open that {thing}"));
+        }
     }
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    open::that_detached(&path).map_err(|e| format!("Could not open that file: {e}"))?;
+    open::that_detached(path).map_err(|e| format!("Could not open that file: {e}"))?;
     Ok(path
         .file_name()
         .unwrap_or_default()
         .to_string_lossy()
         .into_owned())
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+pub fn send(asked: &str) -> Result<String, String> {
+    let path = outside(asked, Some(false))?;
+    if crate::platform::intents::share_file(&path.to_string_lossy()) {
+        Ok("Choose where to send it".into())
+    } else {
+        Err("No app on this phone can send that file".into())
+    }
 }
 
 pub fn wanted(prompt: &str) -> bool {

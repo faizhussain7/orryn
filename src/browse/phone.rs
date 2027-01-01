@@ -11,8 +11,8 @@ pub fn go(url: &str) -> Result<(), String> {
         "webGo",
         json!({
             "url": url,
-            "guard": include_str!("guard.js"),
-            "part": include_str!("part.js").replace("EXPLORE", super::EXPLORE),
+            "guard": super::GUARD,
+            "part": include_str!("page/part.js").replace("EXPLORE", super::EXPLORE),
             "keep": crate::state::shared_state().read().settings.keep_logins,
         }),
     )

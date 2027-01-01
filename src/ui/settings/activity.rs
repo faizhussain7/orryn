@@ -98,7 +98,7 @@ fn learned(app: &App, pal: &Pal, kit: &Kit, state: &OrrynState) -> El {
         pal,
         kit,
         "Remember what works",
-        "A task that went well is done the same way next time, without working it out again",
+        "A task that went well is done the same way next time, in your apps and on websites. Only on this device",
         state.settings.learn_tasks,
         |s| s.learn_tasks = !s.learn_tasks,
     )];
@@ -113,6 +113,19 @@ fn learned(app: &App, pal: &Pal, kit: &Kit, state: &OrrynState) -> El {
             let clear = button(pal, "tasks-forget", "Forget all", Kind::Secondary)
                 .on_press(|app: &mut App| app.state.write().forget_tasks());
             col().w_full().children(tasks).child(row().w_full().pt(8.0).justify_end().child(clear))
+        }));
+    }
+    if !state.ways.is_empty() {
+        rows.push(fold(app, pal, "Ways on websites", state.ways.len().to_string(), || {
+            let ways = state.ways.iter().enumerate().map(|(at, way)| {
+                let gone = way.clone();
+                let remove = icon_button(pal, format!("way-forget-{at}"), &icons::TRASH, "Forget this way")
+                    .on_press(move |app: &mut App| app.state.write().forget_way(&gone));
+                line(pal, &icons::WEB, format!("{}: {}", way.site, way.asked), way.outline(), Some(remove)).px(0.0)
+            });
+            let clear = button(pal, "ways-forget", "Forget all", Kind::Secondary)
+                .on_press(|app: &mut App| app.state.write().forget_ways());
+            col().w_full().children(ways).child(row().w_full().pt(8.0).justify_end().child(clear))
         }));
     }
     group(pal, "", "", rows)

@@ -109,6 +109,7 @@ pub(super) fn check_change((path, old, new, all): (&str, &str, &str, bool), acce
         always: (!outside).then(|| Always::beside(&change.path)),
         rest: true,
         choices: Vec::new(),
+        steps: Vec::new(),
     })
 }
 

@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use serde_json::{Map, Value, json};
 
-use super::calls::{LONGEST_JOB, fitted_to, loose_json};
+use super::calls::{fitted_to, loose_json};
 use super::registry::{ON_PHONE, TOOLS};
 use super::code::{self, CODE};
 use super::missing::{self, Missing, TOOL as MISSING};
@@ -610,7 +610,7 @@ impl Added {
         if job.is_empty() {
             return Err(format!("Nothing was done. {DEVICE} needs the job, written out in full."));
         }
-        Ok(ToolCall::AskDevice { id: one.id.clone(), name: one.name.clone(), job: job.chars().take(LONGEST_JOB).collect() })
+        Ok(ToolCall::AskDevice { id: one.id.clone(), name: one.name.clone(), job: job.to_string() })
     }
 
     fn unknown(&self, name: &str) -> String {
@@ -736,6 +736,7 @@ pub fn check(one: &Use, rule: Rule, access: Access, mixed: bool) -> Check {
         always: (rule == Rule::Ask && !mixed).then(|| Always::Tool { server: one.server.clone(), tool: one.tool.clone() }),
         rest: true,
         choices: Vec::new(),
+        steps: Vec::new(),
     })
 }
 

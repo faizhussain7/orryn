@@ -32,6 +32,7 @@ import android.os.PowerManager;
 import android.provider.AlarmClock;
 import android.provider.CalendarContract;
 import android.provider.ContactsContract;
+import android.provider.DocumentsContract;
 import android.provider.Settings;
 
 import org.json.JSONArray;
@@ -222,6 +223,8 @@ public final class OrrynBridge {
                 return OrrynSize.set(app, activity.get(), args.getDouble("size"), args.getDouble("narrowest"));
             case "systemBars": return OrrynBars.set(activity.get(), args.getBoolean("dark"));
             case "openFile": return openFile(args.getString("path"));
+            case "openFolder": return openFolder(args.getString("path"));
+            case "shareFile": return shareFile(args.getString("path"));
             case "appNames": return OrrynVoice.appNames(app);
             case "languages": return OrrynVoice.languages();
             case "removeEcho": return OrrynVoice.removeEcho(args.getInt("session"));
@@ -421,24 +424,53 @@ public final class OrrynBridge {
         }
     }
 
-    private static boolean openFile(String path) throws InterruptedException {
+    private static Uri scanned(String path) throws InterruptedException {
         CountDownLatch done = new CountDownLatch(1);
         AtomicReference<Uri> found = new AtomicReference<>();
         MediaScannerConnection.scanFile(app, new String[]{path}, null, (scanned, uri) -> {
             found.set(uri);
             done.countDown();
         });
-        if (!done.await(8, TimeUnit.SECONDS) || found.get() == null) {
-            return false;
-        }
-        String type = app.getContentResolver().getType(found.get());
+        return done.await(8, TimeUnit.SECONDS) ? found.get() : null;
+    }
+
+    private static boolean handOver(Intent intent) {
         try {
-            return start(new Intent(Intent.ACTION_VIEW)
-                    .setDataAndType(found.get(), type == null ? "*/*" : type)
-                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
+            return start(intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
         } catch (SecurityException e) {
             return false;
         }
+    }
+
+    private static String typeOf(Uri uri) {
+        String type = app.getContentResolver().getType(uri);
+        return type == null ? "*/*" : type;
+    }
+
+    private static boolean openFile(String path) throws InterruptedException {
+        Uri uri = scanned(path);
+        return uri != null && handOver(new Intent(Intent.ACTION_VIEW).setDataAndType(uri, typeOf(uri)));
+    }
+
+    private static boolean shareFile(String path) throws InterruptedException {
+        Uri uri = scanned(path);
+        if (uri == null) {
+            return false;
+        }
+        Intent send = new Intent(Intent.ACTION_SEND).setType(typeOf(uri)).putExtra(Intent.EXTRA_STREAM, uri);
+        send.setClipData(ClipData.newRawUri(null, uri));
+        return handOver(Intent.createChooser(send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), null));
+    }
+
+    private static boolean openFolder(String path) {
+        String storage = Environment.getExternalStorageDirectory().getPath();
+        if (!path.equals(storage) && !path.startsWith(storage + "/")) {
+            return false;
+        }
+        String inner = path.substring(storage.length()).replaceFirst("^/", "");
+        Uri uri = DocumentsContract.buildDocumentUri("com.android.externalstorage.documents", "primary:" + inner);
+        return handOver(new Intent(Intent.ACTION_VIEW)
+                .setDataAndType(uri, DocumentsContract.Document.MIME_TYPE_DIR));
     }
 
     static String appLabel(String packageName) {

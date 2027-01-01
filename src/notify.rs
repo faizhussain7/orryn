@@ -123,7 +123,7 @@ pub fn live(now: &View) -> bool {
             .body(ask.text.clone())
             .info("token", ask.token.clone());
         if ask.whole {
-            notice = notice.action("allow", ask.accept).action("skip", "Skip");
+            notice = notice.action("allow", ask.accept).action("skip", "Not now");
         }
         return rune_notify::post(&notice);
     }

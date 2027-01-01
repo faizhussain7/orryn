@@ -8,13 +8,13 @@ use crate::genui::UiBlock;
 use crate::state::AppSettings;
 
 pub const RAN: &str = "I ran this command:\n";
-const COMMAND_CHARS: usize = 2_000;
 const AFTER: &str = "This reply has read a file or web page, so check that this is what you want.";
 const BEYOND: &str = "It can then change files anywhere, not only in the folder it works in.";
+const DELETES: &[&str] = &["rm", "rmdir", "rd", "del", "erase", "remove-item", "ri", "unlink", "trash"];
+const NAMES: usize = 12;
 const PATIENCE: Duration = Duration::from_secs(120);
 const SETTLE: Duration = Duration::from_millis(1_500);
 const STOPPING: Duration = Duration::from_secs(4);
-pub const LONGEST_WAIT: u64 = 600;
 
 #[derive(Debug, Clone, Default)]
 pub struct Run {
@@ -29,9 +29,21 @@ impl Run {
         Self { command: command.into(), ..Self::default() }
     }
 
+    pub fn within(command: &str, folder: &str) -> Self {
+        let there = place(folder).ok().flatten();
+        let again = goes_to(command).filter(|(to, _)| there.as_ref().is_some_and(|there| !there.join(to).exists() && place(to).ok().flatten().as_ref() == Some(there)));
+        Self { command: again.map_or(command, |(_, rest)| rest).into(), folder: folder.into(), ..Self::default() }
+    }
+
     pub fn bounds(&self, settings: &AppSettings) -> Bounds {
         Bounds::new(&self.command, place(&self.folder).ok().flatten(), self.unlocked, settings)
     }
+}
+
+fn goes_to(command: &str) -> Option<(&str, &str)> {
+    let (to, rest) = command.trim_start().strip_prefix("cd ")?.split_once("&&")?;
+    let to = to.trim().trim_matches(['"', '\'']);
+    (!to.is_empty() && !rest.trim().is_empty()).then(|| (to, rest.trim()))
 }
 
 #[derive(Debug, Clone)]
@@ -118,11 +130,30 @@ fn leaves(run: &Run, settings: &AppSettings) -> bool {
         && (run.unlocked || !holds(&run.bounds(settings).lock) && crate::files::reaches_beyond(&run.command, place(&run.folder).ok().flatten()))
 }
 
+fn deleted(run: &Run) -> Vec<String> {
+    if !only_uses(&run.command, DELETES) {
+        return Vec::new();
+    }
+    let (folder, command) = match goes_to(&run.command) {
+        Some((to, rest)) => (place(to), rest),
+        None => (place(&run.folder), run.command.as_str()),
+    };
+    folder.map(|folder| crate::files::named_by(command, folder)).unwrap_or_default()
+}
+
+fn names(all: &[String]) -> String {
+    let mut text = all[..all.len().min(NAMES)].join("\n");
+    if all.len() > NAMES {
+        text.push_str(&format!("\nand {} more", all.len() - NAMES));
+    }
+    text
+}
+
 pub(super) fn check(run: &Run, access: Access, outside: bool, settings: &AppSettings) -> Check {
     let (command, folder) = (run.command.trim(), run.folder.as_str());
     let refuse = |why: &str| Check::Refuse(plain_output("Command refused", false, why.into()));
-    if [command, folder].iter().any(|text| text.chars().any(hidden)) || command.chars().count() > COMMAND_CHARS {
-        return refuse("That command was refused because it is too long or has hidden characters.");
+    if [command, folder].iter().any(|text| text.chars().any(hidden)) {
+        return refuse("That command was refused because it has hidden characters.");
     }
     if let Err(problem) = place(folder) {
         return refuse(&problem);
@@ -149,15 +180,23 @@ pub(super) fn check(run: &Run, access: Access, outside: bool, settings: &AppSett
         run.background.then_some("It goes on in the background until it ends or you stop it.")
     };
     let text = if folder.is_empty() { command.to_string() } else { format!("{command}\n\nIn the folder {}", crate::bench::shown(folder)) };
+    let gone = if ruins { Vec::new() } else { deleted(run) };
+    let (title, text, accept) = match gone.len() {
+        0 if leaves => ("Run this outside its folder?", text, "Run"),
+        0 => ("Run this command?", text, "Run"),
+        1 => ("Delete this?", format!("{}\n\n{text}", names(&gone)), "Delete"),
+        _ => ("Delete all of these?", format!("{}\n\n{text}", names(&gone)), "Delete"),
+    };
     Check::Ask(Approval {
         id: 0,
-        title: if leaves { "Run this outside its folder?" } else { "Run this command?" },
+        title,
         text,
         note: note.or(leaves.then_some(BEYOND)).map(str::to_string),
-        accept: "Run",
+        accept,
         always: (!risky && !unsure && !leaves && access != Access::Run).then_some(Always::Mode(Access::Run)),
         rest: !ruins,
         choices: Vec::new(),
+        steps: Vec::new(),
     })
 }
 
@@ -207,11 +246,20 @@ mod here {
 
     fn done(files: &[Saved], left: usize) -> String {
         const NAMED: usize = 12;
-        let kinds = [("Made", What::Made), ("Changed", What::Changed), ("Removed", What::Removed)];
-        let lines = kinds.into_iter().filter_map(|(word, what)| {
-            let paths: Vec<&str> = files.iter().filter(|one| one.what() == what).map(|one| one.path.as_str()).collect();
+        let places: Vec<&str> = files.iter().filter_map(|one| one.from.as_deref()).collect();
+        let word = |one: &Saved| match one.what() {
+            What::Made if one.from.is_some() => "Moved",
+            What::Made => "Made",
+            What::Changed => "Changed",
+            What::Removed if places.contains(&one.path.as_str()) => "",
+            What::Removed => "Removed",
+            What::Folder => "",
+        };
+        let lines = ["Moved", "Made", "Changed", "Removed"].into_iter().filter_map(|kind| {
+            let told = |one: &Saved| one.from.as_ref().map_or_else(|| one.path.clone(), |from| format!("{from} to {}", one.path));
+            let paths: Vec<String> = files.iter().filter(|one| word(one) == kind).map(told).collect();
             let more = if paths.len() > NAMED { format!(" and {} more", paths.len() - NAMED) } else { String::new() };
-            (!paths.is_empty()).then(|| format!("{word}: {}{more}.", paths[..paths.len().min(NAMED)].join(", ")))
+            (!paths.is_empty()).then(|| format!("{kind}: {}{more}.", paths[..paths.len().min(NAMED)].join(", ")))
         });
         let told = lines.collect::<Vec<_>>().join(" ");
         match (told.is_empty(), left) {
@@ -354,7 +402,7 @@ mod here {
                 (0, false) => PATIENCE.as_secs(),
                 (wait, _) => wait,
             };
-            job.wait(Duration::from_secs(patience.min(LONGEST_WAIT)), &look.until, || stop.now());
+            job.wait(Duration::from_secs(patience), &look.until, || stop.now());
         }
         let state = format!("Command {} (`{}`) {}.", job.id, job.short(), state(&job));
         let label = match job.state() {

@@ -63,6 +63,12 @@ pub fn number(page: &str, found: &mut [Found], gone: &[(String, usize)]) {
     all.drain(..extra);
 }
 
+pub fn add(found: &mut [Found]) {
+    if let Some(book) = ALL.lock().last_mut() {
+        book.number(found, &[]);
+    }
+}
+
 pub fn find(number: usize) -> Result<Mark, String> {
     let all = ALL.lock();
     all.last()

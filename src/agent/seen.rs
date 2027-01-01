@@ -116,7 +116,7 @@ mod tests {
 
     #[test]
     fn a_result_that_is_no_longer_in_view_can_be_fetched_at_once() {
-        let call = ToolCall::ListFolder { path: "Documents".into() };
+        let call = ToolCall::ListFolder { path: "Documents".into(), part: 1 };
         let mut seen = Seen::default();
         seen.refuses("list", &call, &[]);
         seen.gave("list", "a.txt", &[]);

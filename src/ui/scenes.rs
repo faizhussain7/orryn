@@ -1,10 +1,14 @@
 
+use std::sync::Arc;
+
+use super::glimpse::Seen;
 use super::settings::Page;
 use super::{App, Sheet, Tab};
 use crate::agent::{AgentStep, StepKind};
 use crate::chat::Message;
 use crate::cloud::{Account, Cost, Limits, Model, Plan, Service};
 use crate::compare::{Side, Stage};
+use crate::files::{Line, Mark};
 use crate::genui::{ChartBar, ChecklistItem, MetricItem, UiBlock};
 use crate::link::Device;
 use crate::link::find::Found;
@@ -338,6 +342,7 @@ pub const SCENES: &[Scene] = &[
                 always: Some(crate::tools::Always::Cloud(crate::cloud::Kind::Memories)),
                 rest: false,
                 choices: Vec::new(),
+                steps: Vec::new(),
             });
         }
     }),
@@ -354,6 +359,7 @@ pub const SCENES: &[Scene] = &[
             always: None,
             rest: false,
             choices: Vec::new(),
+            steps: ["Make the folder Documents/Trips/Rome", "Move the 14 tickets and bookings from Downloads into it", "Write a list of them in Rome.md"].map(String::from).to_vec(),
         });
     }),
     ("chat-changed", |app| {
@@ -362,15 +368,17 @@ pub const SCENES: &[Scene] = &[
             path: path.into(),
             written: written.unwrap_or_default().into(),
             before: before.map(String::from),
+            from: None,
         };
+        let moved = |path: &str, mark: &str, from: &str| crate::files::Saved { from: Some(from.into()), ..saved(path, Some(mark), None) };
         let message = &mut app.chat.messages[1];
         message.body = "The tickets are in Documents/Trips/Rome, and Rome.md lists them.".into();
         message.blocks = vec![
             UiBlock::Changed {
                 command: "mv Downloads/*.pdf Documents/Trips/Rome/".into(),
                 files: vec![
-                    saved("Documents/Trips/Rome/train.pdf", Some("a"), None),
-                    saved("Documents/Trips/Rome/hotel.pdf", Some("b"), None),
+                    moved("Documents/Trips/Rome/train.pdf", "a", "Downloads/train.pdf"),
+                    moved("Documents/Trips/Rome/hotel.pdf", "b", "Downloads/hotel.pdf"),
                     saved("Downloads/train.pdf", None, Some("c")),
                     saved("Downloads/hotel.pdf", None, Some("d")),
                     saved("Documents/Trips/list.txt", Some("e"), Some("f")),
@@ -383,6 +391,18 @@ pub const SCENES: &[Scene] = &[
     ("chat-trial", |app| {
         conversation(app);
         tried(app);
+        let lines = [(Mark::Gap, ""), (Mark::Same, ".menu {"), (Mark::Gone, "  color: #444;"), (Mark::New, "  color: #1f3a4d;"), (Mark::New, "  background: #eef3f6;"), (Mark::Same, "}")];
+        let lines = lines.map(|(mark, text)| Line { mark, text: text.into() }).to_vec();
+        app.glimpses.put("lines:Website/css/site.css", Seen::Lines(lines));
+        app.picks.insert(format!("msg-{}-2-b0-css/site.css-lines", app.chat.session_id), 1);
+    }),
+    ("chat-found", |app| {
+        conversation(app);
+        let path = "~/Documents/Home/Lease 2026.pdf";
+        if let Some(message) = app.chat.messages.last_mut() {
+            message.body = format!("```ui\ncard\n  file \"{path}\" \"Ends 30 June 2027, 2 months notice\"\n  facts \"More about it\"\n    \"Rent\": 1,240 a month\n    \"Landlord\": Northwind Homes\n    \"Pages\": 6\n```");
+        }
+        app.glimpses.put(&format!("page:{path}"), Seen::Page(paper()));
     }),
     ("bench", |app| {
         conversation(app);
@@ -684,12 +704,25 @@ pub const SCENES: &[Scene] = &[
         }
     }),
     ("chat-page", |app| {
-        conversation(app);
-        page(None);
+        browsing(app);
+        page(Some(false), false);
     }),
     ("chat-page-open", |app| {
+        browsing(app);
+        page(Some(true), false);
+    }),
+    ("chat-page-yours", |app| {
+        browsing(app);
+        page(Some(true), true);
+    }),
+    ("chat-page-done", |app| {
         conversation(app);
-        page(Some(true));
+        page(Some(true), false);
+        crate::browse::change(|view| {
+            view.busy = false;
+            view.doing.clear();
+            view.tabs.clear();
+        });
     }),
     ("chat-steer", |app| {
         steered(app);
@@ -702,6 +735,15 @@ pub const SCENES: &[Scene] = &[
         app.composer = rune::TextEdit::new("Copy me in too");
     }),
     ("chat-steered", steered),
+    ("chat-trouble", |app| {
+        conversation(app);
+        if let Some(message) = app.chat.messages.last_mut() {
+            message.steps.clear();
+            message.blocks.clear();
+            message.model_tag = Some("Nemotron".into());
+            message.body = "No answer from the cloud model. OpenRouter does not offer this model any more. Choose another one in Settings, Cloud models.".into();
+        }
+    }),
     ("chat-helper", |app| {
         conversation(app);
         let step = |kind, label: &str, detail: &str| AgentStep::finished(kind, label, Some(detail.into()), true, Some(4_200));
@@ -815,6 +857,7 @@ pub const SCENES: &[Scene] = &[
             always: None,
             rest: false,
             choices: Vec::new(),
+            steps: Vec::new(),
         };
         show::ask(&work.0, &ask, |_| {});
         std::mem::forget(work);
@@ -859,7 +902,7 @@ pub const SCENES: &[Scene] = &[
     }),
     ("work-undo", |_| {
         let work = at_work();
-        let saved = crate::files::Saved { path: "Documents/Report.docx".into(), written: String::new(), before: None };
+        let saved = crate::files::Saved { path: "Documents/Report.docx".into(), written: String::new(), before: None, from: None };
         let end = show::End::told("The numbers are in your report. It is in Documents.", true);
         show::finish(&work.0, end.with(vec![saved]));
         std::thread::sleep(std::time::Duration::from_millis(700));
@@ -892,6 +935,7 @@ pub const SCENES: &[Scene] = &[
                 always: None,
                 rest: false,
                 choices: Vec::new(),
+                steps: Vec::new(),
             });
         }
     }),
@@ -1524,6 +1568,18 @@ fn samples(app: &App) -> Vec<Side> {
         .collect()
 }
 
+fn paper() -> Arc<[u8]> {
+    const SIZE: [u32; 2] = [420, 594];
+    let picture = image::RgbImage::from_fn(SIZE[0], SIZE[1], |x, y| {
+        let line = y > 90 && y < 480 && y % 26 < 7 && x > 48 && x < 372 - (y / 26 * 37) % 120;
+        let head = (48..68).contains(&y) && (48..230).contains(&x);
+        image::Rgb(if head { [70, 70, 74] } else if line { [176, 176, 172] } else { [250, 249, 246] })
+    });
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    let _ = picture.write_to(&mut bytes, image::ImageFormat::Jpeg);
+    bytes.into_inner().into()
+}
+
 fn sunset(name: &str) -> crate::genui::Picture {
     const SIZE: [u32; 2] = [960, 640];
     let picture = image::RgbImage::from_fn(SIZE[0], SIZE[1], |x, y| {
@@ -1581,14 +1637,29 @@ fn sample_facts(app: &mut App) {
     );
 }
 
-fn page(shown: Option<bool>) {
+fn browsing(app: &mut App) {
+    conversation(app);
+    let step = |label: &str, detail: &str| AgentStep::finished(StepKind::Web, label, Some(detail.into()), true, Some(900));
+    app.chat.messages[0].body = "Book an eye test for Sara Khan on 12 January".into();
+    let message = &mut app.chat.messages[1];
+    message.blocks.clear();
+    message.body.clear();
+    message.streaming = true;
+    message.steps = vec![step("Opened clinic.example", "Harbour Clinic"), step("Read the free times", "3 on 12 January")];
+    message.steps.push(AgentStep::running(StepKind::Web, "Filling in the form on clinic.example", None));
+}
+
+fn page(shown: Option<bool>, held: bool) {
     crate::browse::change(|view| {
         view.live = true;
         view.shown = shown;
-        view.busy = true;
-        view.url = "https://www.lisbon-trams.example/line-28".into();
-        view.title = "Tram 28: times and stops".into();
-        view.doing = "Reading the page".into();
+        view.busy = !held;
+        (view.held, view.yours) = (held, held);
+        view.url = "https://www.clinic.example/book".into();
+        view.title = "Harbour Clinic: book a visit".into();
+        view.doing = if held { String::new() } else { "Filling in the form on clinic.example".into() };
+        view.tabs = ["Harbour Clinic", "Free times in January", "How to find us"].map(String::from).to_vec();
+        view.tab = 0;
     });
 }
 

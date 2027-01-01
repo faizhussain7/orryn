@@ -6,6 +6,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use super::inside::away;
 use super::kept::{copy, make_room, mark_of, new_name, older};
+use super::pattern::{self, Pattern};
 use super::{Saved, allowed, private, root, shown};
 
 const PHONE: bool = cfg!(target_os = "android");
@@ -98,6 +99,29 @@ pub fn reaches_beyond(command: &str, folder: Option<PathBuf>) -> bool {
     let folder = folder.map_or_else(|| root.clone(), |folder| folder.canonicalize().unwrap_or(folder));
     let paths = pieces(command).into_iter().map(|piece| plainly(&meant(&root, &folder, &piece)));
     paths.into_iter().any(|path| path.starts_with(&root) && !path.starts_with(&folder))
+}
+
+pub fn named_by(command: &str, folder: Option<PathBuf>) -> Vec<String> {
+    root().map(|root| named_under(&root, command, folder)).unwrap_or_default()
+}
+
+fn named_under(root: &Path, command: &str, folder: Option<PathBuf>) -> Vec<String> {
+    let base = folder.map_or_else(|| root.to_path_buf(), |folder| folder.canonicalize().unwrap_or(folder));
+    let mut named = BTreeSet::new();
+    for piece in pieces(command) {
+        let path = plainly(&meant(root, &base, &piece));
+        if let Some((folder, name)) = path.parent().zip(path.file_name())
+            && pattern::is(&name.to_string_lossy())
+        {
+            let fits = Pattern::new(&name.to_string_lossy(), true);
+            let items = std::fs::read_dir(folder).into_iter().flatten().flatten().map(|item| item.file_name().to_string_lossy().into_owned());
+            named.extend(items.filter(|item| !item.starts_with('.') && fits.fits(item)).map(|item| folder.join(item)));
+        } else if path.symlink_metadata().is_ok() {
+            named.insert(path);
+        }
+    }
+    let line = |path: &PathBuf| format!("{}{}", shown(root, path), if path.is_dir() { " and everything in it" } else { "" });
+    named.iter().map(line).collect()
 }
 
 pub(super) fn built(folder: &Path) -> bool {
@@ -283,7 +307,7 @@ impl Before {
     pub fn changes(self) -> Changes {
         let (fresh, folders, mut left) = self.fresh();
         let place = |path: &Path| shown(&self.root, path);
-        let (mut changed, mut gone, mut spare) = (Vec::new(), Vec::new(), HashSet::new());
+        let (mut changed, mut gone, mut spare, mut lost) = (Vec::new(), Vec::new(), HashSet::new(), HashMap::new());
         let mut known: Vec<(&PathBuf, &Seen)> = self.files.iter().collect();
         known.sort_by_key(|(path, _)| *path);
         for (path, seen) in known {
@@ -312,10 +336,13 @@ impl Before {
                 continue;
             }
             let list = if written.is_empty() { &mut gone } else { &mut changed };
-            list.push(Saved { path: place(path), written, before: Some(name.clone()) });
+            if written.is_empty() {
+                lost.entry(was.clone()).or_insert_with(Vec::new).push(place(path));
+            }
+            list.push(Saved { path: place(path), written, before: Some(name.clone()), from: None });
             spare.insert(was);
         }
-        let folders = folders.iter().map(|path| Saved { path: place(path), written: String::new(), before: None });
+        let folders = folders.iter().map(|path| Saved { path: place(path), written: String::new(), before: None, from: None });
         let mut files: Vec<Saved> = folders.collect();
         for path in fresh {
             let made = path.metadata().ok().filter(|meta| meta.len() <= READ).and_then(|meta| {
@@ -324,7 +351,10 @@ impl Before {
                 (new || spare.contains(&written)).then_some(written)
             });
             match made {
-                Some(written) => files.push(Saved { path: place(&path), written, before: None }),
+                Some(written) => {
+                    let from = lost.get_mut(&written).and_then(|places| came_from(places, &path));
+                    files.push(Saved { path: place(&path), written, before: None, from });
+                }
                 None => left += 1,
             }
         }
@@ -335,6 +365,13 @@ impl Before {
         files.extend(gone);
         Changes { files, left }
     }
+}
+
+fn came_from(places: &mut Vec<String>, now: &Path) -> Option<String> {
+    let name = now.file_name()?.to_string_lossy();
+    let same = places.iter().position(|place| place.rsplit('/').next() == Some(&*name));
+    let at = same.or(if places.is_empty() { None } else { Some(0) })?;
+    Some(places.remove(at))
 }
 
 impl Drop for Before {
@@ -379,6 +416,11 @@ mod tests {
             Before::within(self.root.clone(), self.older.clone(), command, folder.as_deref()).unwrap()
         }
 
+        fn named(&self, command: &str, folder: &str) -> Vec<String> {
+            let folder = Some(self.root.join(folder)).filter(|_| !folder.is_empty());
+            named_under(&self.root, command, folder)
+        }
+
         fn all(&self) -> Vec<(String, String)> {
             let mut left = vec![self.root.clone()];
             let mut found = Vec::new();
@@ -403,6 +445,17 @@ mod tests {
     }
 
     #[test]
+    fn a_command_tells_every_file_it_names() {
+        let home = Home::new(&[("Downloads/invoice-march.txt", "a"), ("Downloads/invoice-april.txt", "b"), ("Downloads/photo.jpg", "c"), ("Old/notes.txt", "d")]);
+        let both = ["Downloads/invoice-april.txt", "Downloads/invoice-march.txt"];
+        assert_eq!(home.named("rm Downloads/invoice-*.txt", ""), both);
+        assert_eq!(home.named("rm -f invoice-march.txt 'invoice-april.txt'", "Downloads"), both);
+        assert_eq!(home.named("rm ~/Downloads/invoice-march.txt", "Old"), both[1..]);
+        assert_eq!(home.named("rm -r Old", ""), ["Old and everything in it"]);
+        assert!(home.named("rm missing.txt", "").is_empty());
+    }
+
+    #[test]
     fn all_that_a_command_did_in_its_folder_can_be_put_back() {
         let home = Home::new(&[("work/a.txt", "a"), ("work/b.txt", "b"), ("work/old/c.txt", "c"), ("work/same.txt", "s")]);
         let was = home.all();
@@ -424,7 +477,7 @@ mod tests {
         );
         assert_eq!(changes.left, 0);
         let outcomes = super::super::kept::undo_in(&home.root, &changes.files, &home.older);
-        assert!(outcomes.iter().all(|(_, outcome)| outcome.is_ok()), "{outcomes:?}");
+        assert!(outcomes.iter().all(|one| one.outcome.is_ok()));
         assert_eq!(home.all(), was);
         assert!(std::fs::read_dir(home.older.join("held")).unwrap().next().is_none());
     }
@@ -448,6 +501,8 @@ mod tests {
             ("log.txt", What::Made),
         ];
         assert_eq!(found, expected);
+        let from: Vec<&str> = changes.files.iter().filter_map(|one| one.from.as_deref()).collect();
+        assert_eq!(from, ["Docs/my plan.txt"]);
     }
 
     #[test]

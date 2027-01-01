@@ -73,6 +73,7 @@ impl Worker {
                             always: None,
                             rest: false,
                             choices: Vec::new(),
+                            steps: Vec::new(),
                         });
                     }
                 }

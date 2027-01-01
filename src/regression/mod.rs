@@ -55,6 +55,11 @@ impl Run {
         self.finish()
     }
 
+    pub fn change(&mut self, change: crate::chat::Change) -> &str {
+        assert!(self.chat.change(change, &self.state, Arc::new(|| {})));
+        self.finish()
+    }
+
     pub fn hear(&mut self, prompt: &str, facts: Option<&str>) -> &str {
         self.hear_in(prompt, facts, "en", false)
     }

@@ -7,7 +7,6 @@ use crate::files::{Entry, Hit};
 use crate::sandbox::Tool;
 
 pub const CODE: &str = "run_code";
-const LISTED: usize = 5_000;
 const INSIDE: &[&str] = &[
     "device_info",
     "find_contacts",
@@ -175,12 +174,12 @@ fn events(days: i64) -> Found {
 
 pub fn data(call: &ToolCall) -> Option<Found> {
     Some(match call {
-        ToolCall::FindFiles { query } => files("", || {
-            let found = crate::files::find(query, LISTED)?;
+        ToolCall::FindFiles { query, .. } => files("", || {
+            let found = crate::files::find(query)?;
             Ok((format!("Found {} files", found.len()), listed(&found)))
         }),
-        ToolCall::ListFolder { path } => files(path, || {
-            let (folder, found, _) = crate::files::list(path, LISTED)?;
+        ToolCall::ListFolder { path, .. } => files(path, || {
+            let (folder, found) = crate::files::list(path)?;
             Ok((format!("Listed {}", if folder.is_empty() { "your files" } else { &folder }), listed(&found)))
         }),
         ToolCall::ReadFile { path, part: 0 } => whole_file(path).map(|(path, text)| (format!("Read {path}"), text.into())),

@@ -3,7 +3,6 @@ use parking_lot::Mutex;
 use super::{PHONE, Request, VIEW, change, host, look, open_fresh};
 use crate::screen::Screen;
 
-const MOST: usize = 6;
 const LIVE: usize = if PHONE { 3 } else { 4 };
 
 struct Tab {
@@ -60,6 +59,11 @@ impl Tabs {
         resting
     }
 
+    fn names(&self) -> Vec<String> {
+        let name = |tab: &Tab| if tab.title.is_empty() { super::host_of(&tab.url) } else { super::short(&tab.title, 60) };
+        self.all.iter().map(name).collect()
+    }
+
     fn listing(&self) -> String {
         let line = |(at, tab): (usize, &Tab)| {
             let here = if at == self.at { "*" } else { "" };
@@ -75,6 +79,33 @@ pub fn forget() {
     tabs.recent.clear();
     tabs.at = 0;
     tabs.last = 0;
+    drop(tabs);
+    tell();
+}
+
+fn tell() {
+    let (names, at) = {
+        let tabs = TABS.lock();
+        (tabs.names(), tabs.at)
+    };
+    change(|view| {
+        view.tabs = names;
+        view.tab = at;
+    });
+}
+
+pub fn turn(at: usize) {
+    if chosen(at + 1).is_ok() {
+        let _ = turn_to(at);
+        tell();
+    }
+}
+
+pub fn leave(at: usize) {
+    if chosen(at + 1).is_ok() {
+        let _ = close(at);
+        tell();
+    }
 }
 
 pub fn rest() {
@@ -107,8 +138,21 @@ fn turn_to(at: usize) -> Result<(Screen, &'static str), String> {
     Ok((open_fresh(&url, "")?, "It was loaded again."))
 }
 
+struct Told;
+
+impl Drop for Told {
+    fn drop(&mut self) {
+        tell();
+    }
+}
+
 pub fn run(request: &Request) -> Result<(Screen, String), String> {
-    if !VIEW.lock().live && request.action != "tab_open" {
+    let _told = Told;
+    act(request)
+}
+
+fn act(request: &Request) -> Result<(Screen, String), String> {
+    if !VIEW.lock().live {
         return Err("The browser is closed. Use browse to open a page".into());
     }
     match request.action {
@@ -120,7 +164,6 @@ pub fn run(request: &Request) -> Result<(Screen, String), String> {
             };
             Ok((look()?, format!("Tabs (* is open now):\n{text}")))
         }
-        "tab_open" => open(request.text),
         "tab_switch" => {
             let at = chosen(request.item)?;
             let (screen, how) = turn_to(at)?;
@@ -137,24 +180,18 @@ fn chosen(number: usize) -> Result<usize, String> {
     number.checked_sub(1).filter(|at| *at < tabs.all.len()).ok_or_else(|| "There is no tab with that number".into())
 }
 
-fn open(link: &str) -> Result<(Screen, String), String> {
-    let url = super::address(link).ok_or("Give a public web address to open")?;
-    if !VIEW.lock().live {
-        return Ok((super::open(&url, "")?, String::new()));
-    }
+pub fn open(url: &str, find: &str) -> Result<(Screen, String), String> {
+    let _told = Told;
     {
         let mut tabs = TABS.lock();
         tabs.keep_current();
-        if tabs.all.len() >= MOST {
-            return Err(format!("There are already {MOST} tabs. Close one first"));
-        }
         tabs.last += 1;
         let id = tabs.last;
-        tabs.all.push(Tab { id, url: url.clone(), title: String::new(), live: true });
+        tabs.all.push(Tab { id, url: url.to_string(), title: String::new(), live: true });
         let at = tabs.all.len() - 1;
         show(at, &mut tabs);
     }
-    let screen = open_fresh(&url, "")?;
+    let screen = open_fresh(url, find)?;
     let mut tabs = TABS.lock();
     tabs.keep_current();
     Ok((screen, format!("Opened in a new tab.\n{}", tabs.listing())))

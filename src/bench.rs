@@ -339,7 +339,8 @@ pub fn told(chat: &str) -> Told {
         (format!("Your notes in this chat ({NAME}/{NOTES}):\n{text}"), paper.own)
     });
     let more = if left > 0 { format!(" and {left} more") } else { String::new() };
-    let files = if names.is_empty() { String::new() } else { format!("In {NAME} now: {}{more}.", names.join(", ")) };
+    let real = if copies.is_empty() { "" } else { " A copy is only for what the user wants tried out. When they name the real folder, work in the real one." };
+    let files = if names.is_empty() { String::new() } else { format!("In {NAME} now: {}{more}.{real}", names.join(", ")) };
     Told { notes, files }
 }
 

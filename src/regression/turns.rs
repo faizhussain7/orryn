@@ -122,6 +122,18 @@ fn a_second_question_in_a_chat_sees_the_first() {
 const BATTERY: &str = "<tool_call>{\"name\":\"device_info\",\"arguments\":{\"about\":\"storage\"}}</tool_call>";
 
 #[test]
+fn an_answer_is_written_again_the_way_the_user_wants_and_both_stay() {
+    let mut run = Run::with(&["The lease ends in June and the deposit is 1,350 euros.", "June, 1,350 euros."]);
+    run.ask("What is in my lease?");
+    assert_eq!(run.change(crate::chat::Change::Shorter), "June, 1,350 euros.");
+    let asked = run.model.script.seen(1).last_user().to_string();
+    assert!(asked.contains("What is in my lease?") && asked.contains("the deposit is 1,350 euros") && asked.contains("a third of its length"), "{asked}");
+    let reply = run.chat.messages.last().unwrap().id;
+    assert_eq!(run.chat.version(reply).map(|(_, all)| all), Some(2));
+    assert_eq!(run.chat.messages.iter().filter(|message| message.user).count(), 1);
+}
+
+#[test]
 fn a_reminder_after_a_tool_result_is_not_a_new_user_message() {
     let mut run = Run::with(&[BATTERY, "Now I check the rest.", BATTERY, "You have room."]);
     run.model.script.judge(&[true]);
@@ -168,6 +180,15 @@ fn a_claim_of_work_that_never_happened_is_corrected() {
     run.model.script.judge(&[true; 4]);
     let answer = run.ask("Install Alfred").to_string();
     assert!(answer.contains("Nothing was done on this device"), "{answer}");
+    assert_eq!(run.model.script.calls(), 3);
+}
+
+#[test]
+fn a_long_claim_of_work_that_never_happened_is_corrected_too() {
+    let claim = format!("The routine is set. {}", "It looks at the folder and tells you what is new. ".repeat(20));
+    let mut run = Run::with(&[&claim, BATTERY, "Now it is done."]);
+    run.model.script.judge(&[true]);
+    assert_eq!(run.ask("Tell me when something new lands in my Downloads folder"), "Now it is done.");
     assert_eq!(run.model.script.calls(), 3);
 }
 

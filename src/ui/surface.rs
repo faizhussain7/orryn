@@ -1,22 +1,30 @@
 mod blocks;
+mod charts;
+mod clocks;
 pub mod file;
+mod inputs;
+mod order;
+mod quiz;
+mod table;
+
+pub(super) use blocks::letters;
 
 use std::cell::Cell;
 use std::collections::HashMap;
 
-use rune::{El, TextEdit, Tx, col, el, row};
-use rune_kit::{Kit, ProgressCircle, Slider, Switch, TextInput};
+use rune::{El, Tx, col, el, row};
+use rune_kit::{Kit, Skeleton};
 
-use super::motion::{chevron, step, unfold};
+use super::bits::{SPACE, bar, bar_fits, fold};
+use super::motion::{MOVE, step, unfold};
 use super::theme::{Kind as Look, Pal, bullet, button, chip, display, divider, label, panel, pill, strong};
 use super::{App, cards};
 use crate::genui::{GenUiAction, Picture};
-use crate::surface::{
-    Action, Kind, Node, blank_unfilled, defaults, fill, grouped, holds, live, number, repeat_values,
-    repeats,
-};
+use crate::surface::{Action, Kind, Node, blank_unfilled, defaults, fill, holds, live, number, repeat_values, repeats};
 
 const GAP: f32 = 8.0;
+const APART: f32 = 16.0;
+const FEW: usize = 2;
 
 struct Scene<'a> {
     app: &'a App,
@@ -29,6 +37,8 @@ struct Scene<'a> {
     repeating: bool,
     tiled: Cell<Option<f32>>,
     main: Cell<bool>,
+    inside: Cell<bool>,
+    growing: Cell<bool>,
 }
 
 pub fn view(
@@ -39,6 +49,7 @@ pub fn view(
     scope: &str,
     width: f32,
     pictures: &[Picture],
+    growing: bool,
 ) -> El {
     let mut values = HashMap::new();
     defaults(nodes, &mut values);
@@ -62,43 +73,64 @@ pub fn view(
         repeating: false,
         tiled: Cell::new(None),
         main: Cell::new(false),
+        inside: Cell::new(false),
+        growing: Cell::new(growing),
         values,
     };
-    col()
-        .key(scope)
-        .w_full()
-        .gap(12.0)
-        .shrink()
-        .children(scene.list(nodes, scope, width))
+    let parts = scene.list(nodes, scope, width);
+    let rest = scene.growing.get().then(|| scene.coming(scope, width));
+    col().key(scope).w_full().gap(12.0).shrink().children(parts).children(rest)
 }
 
 impl Scene<'_> {
+    fn coming(&self, key: &str, width: f32) -> El {
+        let bar = |name: &str, share: f32| {
+            Skeleton::new().width((width * share).floor()).height(12.0).build(self.kit).key(format!("{key}-{name}"))
+        };
+        col().key(format!("{key}-coming")).w_full().py(4.0).gap(10.0).child(bar("wide", 0.72)).child(bar("short", 0.44)).transition(step())
+    }
+
     fn list(&self, nodes: &[Node], path: &str, width: f32) -> Vec<El> {
+        self.run(nodes, &self.order(nodes), path, width)
+    }
+
+    fn run(&self, nodes: &[Node], order: &[usize], path: &str, width: f32) -> Vec<El> {
+        let growing = self.growing.replace(false);
         let mut elements = Vec::new();
-        let mut at = 0;
-        while at < nodes.len() {
-            let key = format!("{path}.{at}");
+        let mut place = 0;
+        while place < order.len() {
+            let at = order[place];
             let node = &nodes[at];
-            if matches!(node.kind, Kind::Step | Kind::Check) && node.when.is_none() {
-                let run = nodes[at..].iter().take_while(|n| n.kind == node.kind && n.when.is_none()).count();
-                let nodes = &nodes[at..at + run];
+            let key = format!("{path}.{at}");
+            let joins = |other: &Node| match node.kind {
+                Kind::Step | Kind::Check | Kind::Timer => other.kind == node.kind && other.when.is_none(),
+                _ => order::quiz(other),
+            };
+            if node.when.is_none() && (matches!(node.kind, Kind::Step | Kind::Check | Kind::Timer) || order::quiz(node)) {
+                let set: Vec<&Node> = order[place..].iter().map(|at| &nodes[*at]).take_while(|other| joins(other)).collect();
+                place += set.len();
                 elements.push(match node.kind {
-                    Kind::Step => self.steps(nodes, &key),
-                    _ => self.checks(nodes, &key, width),
+                    Kind::Step => self.steps(&set, &key),
+                    Kind::Check => self.checks(&set, &key),
+                    Kind::Timer => self.timers(&set, &key),
+                    _ if set.len() > 1 => self.quizzes(&set, &key, width),
+                    _ => self.quiz(node, &key, node.right.as_deref().unwrap_or_default()),
                 });
-                at += run;
                 continue;
             }
-            at += 1;
-            if node.kind == Kind::Each {
-                if node.when.as_deref().is_none_or(|c| holds(c, &self.values)) {
-                    elements.extend(self.repeat(node, &key, width));
-                }
-                continue;
-            }
+            place += 1;
+            self.growing.set(growing && at + 1 == nodes.len());
             if node.when.as_deref().is_none_or(|c| holds(c, &self.values)) {
-                elements.push(self.node(node, &key, width).transition(step()));
+                match node.kind {
+                    Kind::Each => elements.extend(self.repeat(node, &key, width)),
+                    Kind::Facts if node.lines.len() > FEW && nodes[..at].iter().any(|before| before.kind == Kind::File) => elements.push(self.details(node, &key, width)),
+                    _ => elements.push(self.node(node, &key, width).transition(step())),
+                }
             }
+        }
+        let last = nodes.last().map(|last| last.kind);
+        if nodes.is_empty() || growing && matches!(last, Some(Kind::Step | Kind::Check | Kind::Timer | Kind::Choose)) {
+            self.growing.set(growing);
         }
         elements
     }
@@ -123,6 +155,8 @@ impl Scene<'_> {
                 repeating: true,
                 tiled: Cell::new(self.tiled.get()),
                 main: Cell::new(self.main.get()),
+                inside: Cell::new(self.inside.get()),
+                growing: Cell::new(false),
             };
             elements.extend(scene.list(&node.children, &format!("{key}.e{at}"), width));
         }
@@ -143,15 +177,45 @@ impl Scene<'_> {
     }
 
     fn card(&self, node: &Node, key: &str, width: f32) -> El {
+        let pal = self.pal;
         let title = self.text(node.arg(0));
-        let mut card = panel(self.pal).key(key).shrink().gap(14.0);
+        let boxed = self.inside.replace(true);
+        let (mut card, width) = match boxed {
+            true => (col().key(key).w_full().shrink().gap(12.0), width),
+            false => (panel(pal).key(key).shrink().gap(16.0).motion(MOVE), width - 34.0),
+        };
+        let nodes = &node.children;
+        let writing = self.growing.get();
+        let note = order::aside(nodes).filter(|_| !writing && !title.is_empty() && !boxed);
         if !title.is_empty() {
-            card = card.child(display(title, 19.0, self.pal.text).w_full().wrap_anywhere());
+            let words = if boxed { strong(title, 15.0, pal.text) } else { display(title, 20.0, pal.text) };
+            let note = note.map(|at| label(self.text(nodes[at].arg(0)), 12.5, pal.muted).shrink());
+            card = card.child(row().w_full().gap(SPACE).center_y().child(words.grow(1.0).min_w(0.0).wrap_anywhere()).children(note));
         }
-        let buttons = node.children.iter().filter(|child| child.kind == Kind::Button).count();
-        let before = self.main.replace(buttons == 1 && controls(&node.children));
-        let card = card.children(self.list(&node.children, key, width - 34.0));
+        let buttons = nodes.iter().filter(|child| child.kind == Kind::Button).count();
+        let before = self.main.replace(buttons == 1 && controls(nodes));
+        let order = self.order(&nodes[..note.unwrap_or(nodes.len())]);
+        let card = match order::sides(nodes, &order, width) {
+            Some(sides) => {
+                let half = ((width - order::BETWEEN) / 2.0).floor();
+                let last = usize::from(!nodes.is_empty() && sides[1].contains(&(nodes.len() - 1)));
+                let sides = sides.iter().enumerate().map(|(side, order)| {
+                    self.growing.set(writing && side == last);
+                    let parts = self.run(nodes, order, key, half);
+                    let coming = self.growing.replace(false).then(|| self.coming(key, half));
+                    col().key(format!("{key}-side{side}")).w(half).shrink().gap(16.0).children(parts).children(coming)
+                });
+                let sides: Vec<El> = sides.collect();
+                card.child(row().w_full().gap(order::BETWEEN).items_start().children(sides))
+            }
+            None => {
+                let parts = self.run(nodes, &order, key, width);
+                let coming = self.growing.replace(false).then(|| self.coming(key, width));
+                card.children(parts).children(coming)
+            }
+        };
         self.main.set(before);
+        self.inside.set(boxed);
         card
     }
 
@@ -161,7 +225,7 @@ impl Scene<'_> {
         match node.kind {
             Kind::Card => self.card(node, key, width),
             Kind::Deck => self.deck(node, key, width),
-            Kind::Timer => self.timer(node, key, width),
+            Kind::Timer => self.timers(&[node], key),
             Kind::Countdown => self.countdown(node, key),
             Kind::Column | Kind::Tab => self.column(node, key, width),
             Kind::Row => {
@@ -205,66 +269,17 @@ impl Scene<'_> {
             Kind::Section => {
                 let id = format!("{key}-open");
                 let open = self.app.checked.contains(&id);
-                let head = row()
-                    .key(id.clone())
-                    .role("button")
-                    .label(first.clone())
-                    .focusable(true)
-                    .w_full()
-                    .min_h(40.0)
-                    .gap(GAP)
-                    .center_y()
-                    .child(strong(first, 13.5, pal.text).grow(1.0).min_w(0.0).wrap_anywhere())
-                    .child(chevron(pal, key, open))
-                    .on_press(move |app: &mut App| {
-                        if !app.checked.remove(&id) {
-                            app.checked.insert(id.clone());
-                        }
-                    });
-                let mut section = col().key(key).w_full().gap(GAP).shrink().child(head);
-                if open {
-                    section = section.child(
-                        col()
-                            .key(format!("{key}-inside"))
-                            .w_full()
-                            .gap(10.0)
-                            .children(self.list(&node.children, key, width))
-                            .transition(unfold()),
-                    );
-                }
-                section
+                let head = super::bits::flips(fold(pal, id.clone(), first, open), id);
+                let inside = open.then(|| {
+                    let parts = self.list(&node.children, key, width);
+                    col().key(format!("{key}-inside")).w_full().gap(12.0).pb(4.0).children(parts).transition(unfold())
+                });
+                col().key(key).w_full().gap(4.0).shrink().child(head).children(inside)
             }
-            Kind::Tabs => {
-                let group = format!("{key}-tabs");
-                let picked = self.app.picks.get(&group).copied().unwrap_or(0);
-                let picked = picked.min(node.children.len().saturating_sub(1));
-                let mut bar = row().w_full().gap(6.0).flex_wrap();
-                for (index, tab) in node.children.iter().enumerate() {
-                    let group = group.clone();
-                    bar = bar.child(
-                        pill(
-                            pal,
-                            format!("{key}-tab{index}"),
-                            self.text(tab.arg(0)),
-                            index == picked,
-                        )
-                        .on_press(move |app: &mut App, tx: &mut Tx| {
-                            app.card_action(GenUiAction::SelectTab(group.clone(), index), tx)
-                        }),
-                    );
-                }
-                let mut tabs = col().key(key).w_full().gap(12.0).shrink().child(bar);
-                if let Some(tab) = node.children.get(picked) {
-                    let body = format!("{key}-body{picked}");
-                    let inside = self.column(tab, &format!("{body}.0"), self.inner(key, width));
-                    let inside = inside.gap(10.0).transition(step());
-                    tabs = tabs.child(self.framed(key, inside));
-                }
-                tabs
-            }
+            Kind::Tabs => self.tabs(node, key, width),
             Kind::Title => display(first, 17.0, pal.text).key(key).w_full().wrap_anywhere(),
-            Kind::Text => label(first, 13.5, pal.text).key(key).w_full().wrap_anywhere(),
-            Kind::Note => label(first, 12.0, pal.muted).key(key).w_full().wrap_anywhere(),
+            Kind::Text => label(first, 14.5, pal.text).key(key).w_full().wrap_anywhere(),
+            Kind::Note => label(first, 13.0, pal.muted).key(key).w_full().wrap_anywhere(),
             Kind::Badge => {
                 let color = self.tone(&node.tone);
                 chip(first, color, pal.raised).key(key).min_w(48.0).justify_center().shrink()
@@ -276,77 +291,27 @@ impl Scene<'_> {
                     .nth(1)
                     .and_then(|rest| rest.split('/').next())
                     .unwrap_or_default();
-                let name = format!("{first} ({host})");
+                let name = if first.contains(host) { first } else { format!("{first}, {host}") };
                 row()
                     .key(key)
                     .role("link")
                     .label(name.clone())
                     .focusable(true)
                     .py(2.0)
-                    .child(label(name, 13.0, pal.accent).min_w(0.0).wrap_anywhere())
+                    .child(label(name, 14.0, pal.accent).min_w(0.0).wrap_anywhere())
                     .on_press(move |app: &mut App, tx: &mut Tx| {
                         app.card_action(GenUiAction::OpenUrl(url.clone()), tx)
                     })
             }
             Kind::Stat => self.stat(node, key, width),
-            Kind::Progress => {
-                let percent = self.percent(node);
-                let color = match node.tone.as_str() {
-                    "" => pal.accent,
-                    tone => self.tone(tone),
-                };
-                col()
-                    .key(key)
-                    .w_full()
-                    .gap(7.0)
-                    .child(
-                        row()
-                            .w_full()
-                            .gap(GAP)
-                            .items_end()
-                            .child(label(first, 13.0, pal.text).grow(1.0).min_w(0.0).wrap_anywhere())
-                            .child(self.figure(key, format!("{percent:.0}%"), 13.0, pal.text).shrink()),
-                    )
-                    .child(self.track(key, percent, width, 8.0, color))
-            }
-            Kind::Ring => {
-                let percent = self.percent(node);
-                let mut tint = self.kit.clone();
-                tint.c.icon_muted = match node.tone.as_str() {
-                    "" => pal.accent,
-                    tone => self.tone(tone),
-                };
-                row()
-                    .key(key)
-                    .w_full()
-                    .grow(1.0)
-                    .px(14.0)
-                    .py(12.0)
-                    .gap(12.0)
-                    .center_y()
-                    .radius(14.0)
-                    .fill(pal.raised)
-                    .child(
-                        ProgressCircle::new(percent / 100.0)
-                            .size(42.0)
-                            .build(&tint)
-                            .shrink(),
-                    )
-                    .child(
-                        col()
-                            .grow(1.0)
-                            .min_w(0.0)
-                            .gap(2.0)
-                            .child(self.figure(key, format!("{percent:.0}%"), 18.0, pal.text))
-                            .child(label(first, 12.0, pal.muted).w_full().wrap_anywhere()),
-                    )
-            }
+            Kind::Progress => self.progress(node, key, width, pal.accent),
+            Kind::Ring => self.ring(node, key),
             Kind::Rating => self.rating(node, key),
             Kind::Callout => self.callout(node, key),
             Kind::Chart | Kind::Line => self.chart(node, key, width),
             Kind::Share => self.share(node, key, width),
             Kind::Table => self.table(node, key, width),
-            Kind::Step => self.steps(std::slice::from_ref(node), key),
+            Kind::Step => self.steps(&[node], key),
             Kind::Facts => self.facts(node, key, width),
             Kind::File => self.file(node, key),
             Kind::Plan => self.plan(node, key),
@@ -378,156 +343,54 @@ impl Scene<'_> {
                 }
             }
             Kind::Bullet => bullet(pal, first).key(key),
-            Kind::Check => self.checks(std::slice::from_ref(node), key, width),
+            Kind::Check => self.checks(&[node], key),
             Kind::Divider => divider(pal).key(key),
             Kind::Button => self.button(node, key, first),
-            Kind::Input => {
-                let state = self.state_key(&node.id);
-                let field = self.app.fields.get(&state).unwrap_or(&self.app.blank);
-                let name = self.text(node.args.first().unwrap_or(&node.id));
-                let input = TextInput::new(field)
-                    .label(name.clone())
-                    .placeholder(match node.arg(1) {
-                        "" => format!("Enter {}", name.to_lowercase()),
-                        hint => self.text(hint),
-                    })
-                    .on_edit(move |app: &mut App| {
-                        app.fields
-                            .entry(state.clone())
-                            .or_insert_with(|| TextEdit::new(""))
-                    })
-                    .build(self.kit)
-                    .key(format!("{key}-field"))
-                    .w_full();
-                col()
-                    .key(key)
-                    .w_full()
-                    .gap(5.0)
-                    .child(label(name, 13.0, pal.secondary).w_full().wrap_anywhere())
-                    .child(input)
-            }
-            Kind::Slider => {
-                let min = node.arg(1).parse().unwrap_or(0.0f32);
-                let max = node.arg(2).parse().unwrap_or(100.0f32).max(min + 1.0);
-                let value = self
-                    .values
-                    .get(&node.id)
-                    .and_then(|v| v.parse().ok())
-                    .unwrap_or(min);
-                let step = node.args.get(4).and_then(|s| s.parse().ok());
-                let step = step.unwrap_or(if max - min > 20.0 { 1.0 } else { 0.5f32 });
-                let step = if (max - min).fract() == 0.0 && max - min >= 4.0 {
-                    step.max(1.0)
-                } else {
-                    step
-                };
-                let state = self.state_key(&node.id);
-                let name = self.text(node.arg(0));
-                col()
-                    .key(key)
-                    .w_full()
-                    .gap(4.0)
-                    .child(
-                        row()
-                            .w_full()
-                            .gap(GAP)
-                            .items_end()
-                            .child(
-                                label(name.clone(), 13.0, pal.secondary)
-                                    .grow(1.0)
-                                    .min_w(0.0)
-                                    .wrap_anywhere(),
-                            )
-                            .child(self.figure(key, self.amount(node, value), 16.0, pal.text).shrink()),
-                    )
-                    .child(
-                        Slider::new(format!("{key}-slide"), value)
-                            .range(min..=max)
-                            .step(step)
-                            .label(name)
-                            .hide_label()
-                            .width(width)
-                            .on_change(move |app: &mut App, value, _| {
-                                let rounded = (f64::from(value) * 100.0).round() / 100.0;
-                                app.values.insert(state.clone(), rounded.to_string());
-                            })
-                            .build(self.kit),
-                    )
-            }
-            Kind::Toggle => {
-                let on = self.on(&node.id);
-                let state = self.state_key(&node.id);
-                let name = self.text(node.args.first().unwrap_or(&node.id));
-                row()
-                    .key(key)
-                    .w_full()
-                    .gap(GAP)
-                    .center_y()
-                    .child(
-                        label(name.clone(), 13.5, pal.text)
-                            .grow(1.0)
-                            .min_w(0.0)
-                            .wrap_anywhere(),
-                    )
-                    .child(
-                        Switch::new(on)
-                            .label(name)
-                            .hide_label()
-                            .on_toggle(move |app: &mut App| {
-                                app.values.insert(state.clone(), u8::from(!on).to_string());
-                            })
-                            .build(self.kit)
-                            .key(format!("{key}-switch")),
-                    )
-            }
-            Kind::Choose if node.right.is_some() => {
-                self.quiz(node, key, node.right.as_deref().unwrap_or_default())
-            }
-            Kind::Choose => {
-                let state = self.state_key(&node.id);
-                let picked = self.values.get(&node.id).cloned().unwrap_or_default();
-                let mut options = row().w_full().gap(6.0).flex_wrap();
-                for (index, option) in node.args.iter().skip(1).enumerate() {
-                    let state = state.clone();
-                    let value = option.clone();
-                    options = options.child(
-                        pill(
-                            pal,
-                            format!("{key}-opt{index}"),
-                            self.text(option),
-                            *option == picked,
-                        )
-                        .on_press(move |app: &mut App| {
-                            app.values.insert(state.clone(), value.clone());
-                        }),
-                    );
-                }
-                col()
-                    .key(key)
-                    .w_full()
-                    .gap(5.0)
-                    .child(
-                        label(self.text(node.arg(0)), 13.0, pal.secondary)
-                            .w_full()
-                            .wrap_anywhere(),
-                    )
-                    .child(options)
-            }
+            Kind::Input => self.input(node, key),
+            Kind::Slider => self.slider(node, key, width),
+            Kind::Toggle => self.toggle(node, key),
+            Kind::Choose => match &node.right {
+                Some(right) => self.quiz(node, key, right),
+                None => self.choose(node, key, width),
+            },
         }
     }
 
+    fn tabs(&self, node: &Node, key: &str, width: f32) -> El {
+        let pal = self.pal;
+        let group = format!("{key}-tabs");
+        let picked = self.app.picks.get(&group).copied().unwrap_or(0).min(node.children.len().saturating_sub(1));
+        let names: Vec<String> = node.children.iter().map(|tab| self.text(tab.arg(0))).collect();
+        let width = self.inner(key, width);
+        let turn = |part: El, at: usize| blocks::act(part, GenUiAction::SelectTab(group.clone(), at));
+        let head = if bar_fits(&names, width) {
+            bar(pal, &format!("{key}-bar"), &names, Some(picked), width, turn)
+        } else {
+            let pills = names.iter().enumerate().map(|(at, name)| turn(pill(pal, format!("{key}-tab{at}"), name.clone(), at == picked), at));
+            row().key(format!("{key}-pills")).w_full().gap(6.0).scroll_x().children(pills)
+        };
+        let boxed = self.inside.replace(true);
+        let body = node.children.get(picked).map(|tab| {
+            let body = format!("{key}-body{picked}");
+            self.column(tab, &format!("{body}.0"), width).gap(12.0).transition(step())
+        });
+        self.inside.set(boxed);
+        self.framed(key, col().key(key).w_full().gap(16.0).shrink().child(head).children(body))
+    }
+
     fn tiles(&self, node: &Node, key: &str, width: f32, wanted: usize, least: f32) -> El {
-        let fit = (((width + GAP) / (least + GAP)).floor() as usize).max(1);
+        if node.children.len() > 1 && node.children.iter().all(|child| child.kind == Kind::Ring && child.when.is_none()) {
+            let lines = node.children.iter().enumerate().map(|(at, child)| self.progress(child, &format!("{key}.{at}"), width, self.pal.border_strong));
+            return col().key(key).w_full().gap(14.0).children(lines);
+        }
+        let fit = (((width + APART) / (least + APART)).floor() as usize).max(1);
         let columns = wanted.clamp(1, 4).min(fit);
-        let tile = ((width - GAP * (columns - 1) as f32) / columns as f32).floor();
-        let mut grid = row().key(key).w_full().gap(GAP).flex_wrap().items_stretch();
+        let tile = ((width - APART * (columns - 1) as f32) / columns as f32).floor();
         let before = self.tiled.replace(Some(self.tile_size(&node.children, tile)));
         let children = self.list(&node.children, key, tile);
         self.tiled.set(before);
-        for (index, child) in children.into_iter().enumerate() {
-            grid = grid.child(col().key(format!("{key}-cell{index}")).w(tile).child(child));
-        }
-        grid
+        let cells = children.into_iter().enumerate().map(|(at, child)| col().key(format!("{key}-cell{at}")).w(tile).child(child));
+        row().key(key).w_full().gap(APART).flex_wrap().items_stretch().children(cells)
     }
 
     fn tone(&self, tone: &str) -> rune::Color {
@@ -553,17 +416,6 @@ impl Scene<'_> {
             .clamp(0.0, 100.0)
     }
 
-    fn amount(&self, node: &Node, value: f32) -> String {
-        let shown = self.text(&format!("{{{}}}", node.id));
-        let shown = if value >= 1000.0 { grouped(&shown) } else { shown };
-        match node.unit.chars().next() {
-            None => shown,
-            Some('$' | '€' | '£' | '₹' | '¥') => format!("{}{shown}", node.unit),
-            Some('%' | '°') => format!("{shown}{}", node.unit),
-            _ => format!("{shown} {}", node.unit),
-        }
-    }
-
     fn button(&self, node: &Node, key: &str, name: String) -> El {
         let look = if node.tone == "primary" || self.main.get() {
             Look::Primary
@@ -585,9 +437,10 @@ impl Scene<'_> {
             Some(Action::Ask(prompt)) => GenUiAction::SendPrompt(self.ask(prompt)),
             None => GenUiAction::SendPrompt(self.ask(&name)),
         };
-        button(self.pal, key, name, look)
-            .shrink()
-            .on_press(move |app: &mut App, tx: &mut Tx| app.card_action(action.clone(), tx))
+        let wide = look == Look::Primary;
+        let made = button(self.pal, key, name, look);
+        let made = if wide { made.w_full() } else { made.shrink() };
+        made.on_press(move |app: &mut App, tx: &mut Tx| app.card_action(action.clone(), tx))
     }
 
     fn ask(&self, prompt: &str) -> String {

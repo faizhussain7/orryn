@@ -37,11 +37,19 @@ pub struct Found {
     pub doc: String,
 }
 
+#[derive(Deserialize)]
+struct Told {
+    items: Vec<Item>,
+    doc: String,
+}
+
 #[derive(Default)]
 struct Gathered {
     found: Vec<Found>,
     gone: Vec<(String, usize)>,
     used: usize,
+    said: Vec<String>,
+    failed: Vec<String>,
 }
 
 pub fn all() -> Vec<Part> {
@@ -60,13 +68,10 @@ pub fn place(outer: [i32; 4], inner: [i32; 4]) -> [i32; 4] {
     [outer[0] + across(inner[0]), outer[1] + down(inner[1]), across(inner[2]), down(inner[3])]
 }
 
-fn page(part: u64, op: &str, find: &str) -> Result<Page, String> {
-    let mut request = limits(op, find);
-    if part > 0 {
-        request["op"] = json!("look");
-        request["most"] = json!(if PHONE { 14 } else { 30 });
-        request["chars"] = json!(if PHONE { 700 } else { 1800 });
-    }
+fn inner_page(part: u64) -> Result<Page, String> {
+    let mut request = limits("look", "");
+    request["most"] = json!(if PHONE { 14 } else { 30 });
+    request["chars"] = json!(super::letters() * 3 / 10);
     serde_json::from_value(ask(part, &request)?).map_err(|e| e.to_string())
 }
 
@@ -80,9 +85,18 @@ fn named(frame: &Item, site: &str) -> String {
     format!("[A part{title}{from} inside this page:]")
 }
 
+struct Around<'a> {
+    site: &'a str,
+    place: Option<[i32; 4]>,
+    section: &'a str,
+}
+
 impl Gathered {
-    fn add(&mut self, page: Page, part: u64, path: &[usize], site: &str, around: Option<[i32; 4]>, parts: &[Part]) {
+    fn add(&mut self, page: Page, part: u64, path: &[usize], around: &Around, parts: &[Part]) {
+        let Around { site, place: around, section } = *around;
         let doc = page.doc;
+        self.said.extend(page.screen.said);
+        self.failed.extend(page.screen.failed);
         asked::heard(part, page.asked);
         self.gone.extend(page.gone.into_iter().map(|id| (doc.clone(), id)));
         let mut inner = self.inside(&page.screen.items, path, parts);
@@ -92,6 +106,10 @@ impl Gathered {
                 (Some(_), None) => None,
                 (None, place) => place,
             };
+            if part > 0 {
+                item.section = section.to_string();
+                item.entry = 0;
+            }
             if item.kind != FRAME {
                 item.site = site.to_string();
                 self.found.push(Found { item, part, doc: doc.clone() });
@@ -105,9 +123,10 @@ impl Gathered {
             };
             let from = host_of(&one.url);
             let from = if one.url.starts_with("http") && from != site { from } else { site.to_string() };
-            self.found.push(Found { item: line(named(&item, &from)), part, doc: doc.clone() });
-            self.add(page, one.id, &one.path, &from, item.place, parts);
-            self.found.push(Found { item: line("[That part ends here.]".into()), part, doc: doc.clone() });
+            let edge = |label: String| Found { item: Item { section: item.section.clone(), ..line(label) }, part, doc: doc.clone() };
+            self.found.push(edge(named(&item, &from)));
+            self.add(page, one.id, &one.path, &Around { site: &from, place: item.place, section: &item.section }, parts);
+            self.found.push(edge("[That part ends here.]".into()));
         }
     }
 
@@ -129,7 +148,7 @@ impl Gathered {
         std::thread::scope(|scope| {
             let asked: Vec<_> = wanted
                 .into_iter()
-                .map(|(tag, one)| (tag, scope.spawn(move || page(one.id, "look", "").map(|page| (one, page)))))
+                .map(|(tag, one)| (tag, scope.spawn(move || inner_page(one.id).map(|page| (one, page)))))
                 .collect();
             asked
                 .into_iter()
@@ -142,8 +161,26 @@ impl Gathered {
     }
 }
 
+pub fn told(part: u64, request: &serde_json::Value) -> Result<Vec<Item>, String> {
+    let told: Told = serde_json::from_value(ask(part, request)?).map_err(|e| e.to_string())?;
+    let mut found: Vec<Found> = told.items.into_iter().map(|item| Found { item, part, doc: told.doc.clone() }).collect();
+    marks::add(&mut found);
+    Ok(found.into_iter().map(|one| one.item).collect())
+}
+
 pub fn read(op: &str, find: &str) -> Result<Screen, String> {
-    let mut page = page(0, op, find)?;
+    read_with(limits(op, find), find)
+}
+
+pub fn read_section(key: &str, words: &str, from: usize) -> Result<Screen, String> {
+    let mut request = limits("look", words);
+    request["section"] = json!(key);
+    request["from"] = json!(from.max(1));
+    read_with(request, words)
+}
+
+fn read_with(request: serde_json::Value, find: &str) -> Result<Screen, String> {
+    let mut page: Page = serde_json::from_value(ask(0, &request)?).map_err(|e| e.to_string())?;
     if page.paper {
         return paper::read(&page.screen.url, find);
     }
@@ -152,8 +189,10 @@ pub fn read(op: &str, find: &str) -> Result<Screen, String> {
     let mut gathered = Gathered::default();
     let doc = std::mem::take(&mut page.doc);
     page.doc.clone_from(&doc);
-    gathered.add(page, 0, &[], "", None, &parts);
+    gathered.add(page, 0, &[], &Around { site: "", place: None, section: "" }, &parts);
     marks::number(&doc, &mut gathered.found, &gathered.gone);
+    screen.said = gathered.said;
+    screen.failed = gathered.failed;
     screen.items = gathered.found.into_iter().map(|one| one.item).collect();
     Ok(screen)
 }

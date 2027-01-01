@@ -15,7 +15,7 @@ step "Real renders of the main screens and every generated-interface scene (dark
 cargo build --quiet
 SHOTS=$(mktemp -d)
 export SHOTS
-for scene in home input-more input-light input-slash input-files shares share-fill input-set home-setup home-first home-again home-again-light home-largest chats chat-options project project-empty project-new project-home chat-edit chat-versions chat-branch chat-largest compare compare-answers compare-pick photo-ready photo-file photo-blind photo-chat photo-model set-personalize set-personalize-light set-personalize-none set-person photo-open home-me chat-my-photo set-paper-new set-paper-reading paper-open nudge nudge-light nudge-cloud set-alerts set-updates set-backup set-backup-file palette-meaning palette-offer translate notes-start notes notes-strip set-routines set-routine-new set-routine-change set-cloud set-cloud-key set-cloud-door set-cloud-sign-in set-cloud-open set-cloud-think set-cloud-plan set-devices set-devices-none set-devices-phone set-devices-new set-devices-code set-devices-find set-devices-lost devices-pick cloud-pick cloud-ask chat-choices chat-plan-first chat-changed chat-trial bench bench-empty notebook set-rules set-mcp set-mcp-open set-mcp-sign-in set-mcp-client set-mcp-program set-mcp-found set-skills set-skill-limits set-skill-write set-skill-add set-bundle set-bundle-make set-helpers chat-helper chat-page chat-page-open set-activity set-voice voice voice-pair models models-new models-saved models-nothing palette-find panel panel-idle panel-watch panel-ask panel-type panel-pair panel-fills ui-compare ui-budget ui-quiz ui-trip ui-charts ui-tabs ui-plan ui-dashboard ui-form ui-messy ui-trend ui-long ui-files ui-streaming ui-light work work-ask work-note work-yours work-lost work-done work-undo work-small; do
+for scene in home input-more input-light input-slash input-files shares share-fill input-set home-setup home-first home-again home-again-light home-largest chats chat-options project project-empty project-new project-home chat-edit chat-versions chat-branch chat-largest compare compare-answers compare-pick photo-ready photo-file photo-blind photo-chat photo-model set-personalize set-personalize-light set-personalize-none set-person photo-open home-me chat-my-photo set-paper-new set-paper-reading paper-open nudge nudge-light nudge-cloud set-alerts set-updates set-backup set-backup-file palette-meaning palette-offer translate notes-start notes notes-strip set-routines set-routine-new set-routine-change set-cloud set-cloud-key set-cloud-door set-cloud-sign-in set-cloud-open set-cloud-think set-cloud-plan set-devices set-devices-none set-devices-phone set-devices-new set-devices-code set-devices-find set-devices-lost devices-pick cloud-pick cloud-ask chat-choices chat-plan-first chat-changed chat-trial bench bench-empty notebook set-rules set-mcp set-mcp-open set-mcp-sign-in set-mcp-client set-mcp-program set-mcp-found set-skills set-skill-limits set-skill-write set-skill-add set-bundle set-bundle-make set-helpers chat-helper chat-page chat-page-open chat-page-yours chat-page-done chat-app chat-found chat-lesson chat-steer chat-steered chat-trouble set-activity set-voice voice voice-pair models models-new models-saved models-nothing palette-find panel panel-idle panel-watch panel-ask panel-type panel-pair panel-fills ui-compare ui-budget ui-quiz ui-quiz-done ui-timer ui-trip ui-charts ui-tabs ui-plan ui-dashboard ui-form ui-messy ui-trend ui-long ui-files ui-streaming ui-light work work-ask work-note work-yours work-lost work-done work-undo work-small; do
   for size in 360x800 900x800; do
     echo "$scene $size"
   done
@@ -34,10 +34,20 @@ done | xargs -P 4 -L 1 sh -c '
 rm -rf "$SHOTS"
 echo "ok"
 
-step "Page runtime is valid JavaScript"
-node --check src/page/runtime.js 2>/dev/null || {
+step "Page scripts are valid JavaScript"
+if command -v node >/dev/null; then
+  node --check src/page/runtime.js
+  SCRIPTS=$(mktemp -d)
+  (
+    cd src/browse/page
+    { echo '(request => {'; cat watch.js; echo 'const kept = window.__orryn;'; cat read.js sections.js reach.js jobs.js acts.js; echo '})'; } > "$SCRIPTS/page.js"
+  )
+  node --check "$SCRIPTS/page.js" && node --check src/browse/page/guard.js && node --check src/browse/page/part.js
+  rm -rf "$SCRIPTS"
+  echo "ok"
+else
   echo "node not found, skipped"
-}
+fi
 
 step "Java sources (every file except those that need the Rune library, the scan reader or AndroidX)"
 JAR=$(ls -d "$HOME"/Library/Android/sdk/platforms/android-*/android.jar 2>/dev/null | tail -1)

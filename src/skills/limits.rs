@@ -85,7 +85,7 @@ pub fn needs(call: &ToolCall, on_web: bool) -> &'static [Power] {
         | ToolCall::Browser { .. }
         | ToolCall::FindPictures { .. } => &[Power::Web],
         ToolCall::ReadFile { path, .. }
-        | ToolCall::ListFolder { path }
+        | ToolCall::ListFolder { path, .. }
         | ToolCall::OpenFile { path }
         | ToolCall::SearchText { place: path, .. }
         | ToolCall::FindName { place: path, .. }

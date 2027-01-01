@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -23,7 +24,8 @@ struct Desk {
     in_page: bool,
     sent: Vec<String>,
     page: String,
-    field: String,
+    filled: BTreeMap<u64, String>,
+    focus: u64,
     log: Vec<String>,
 }
 
@@ -65,7 +67,7 @@ impl Drop for Stage {
 
 fn item(kind: &str, label: &str, value: &str) -> Value {
     let edit = kind == "field" || kind == "password";
-    json!({ "kind": kind, "label": label, "value": value, "tap": kind == "button", "edit": edit, "tag": "", "place": [100, 100, 200, 40] })
+    json!({ "kind": kind, "label": label, "value": value, "tap": kind == "button" || kind == "link", "edit": edit, "tag": "", "place": [100, 100, 200, 40] })
 }
 
 fn login(address: &str, typed: &str) -> Vec<Value> {
@@ -76,6 +78,8 @@ fn login(address: &str, typed: &str) -> Vec<Value> {
             item("password", "Password", ""),
             item("button", "Log in", ""),
         ]
+    } else if address.ends_with("help.example") {
+        vec![item("link", "E-417: the machine stops", ""), item("link", "Opening hours", "")]
     } else if address.contains("wikipedia") {
         vec![item("text", "The Eiffel Tower is a wrought-iron tower in Paris. It was built from 1887 to 1889 and is 330 metres tall.", "")]
     } else {
@@ -83,8 +87,19 @@ fn login(address: &str, typed: &str) -> Vec<Value> {
     }
 }
 
-fn on_the_web(address: &str, typed: &str) -> Vec<Value> {
-    let mut items = login(address, typed);
+fn booking() -> Vec<Value> {
+    let tick = json!({ "kind": "checkbox", "label": "This is my first visit", "value": "off", "tap": true, "edit": false, "tag": "", "place": [100, 300, 200, 40] });
+    let mut all = vec![item("field", "Full name", ""), item("field", "Email", ""), tick, item("button", "Book the visit", ""), item("button", "Prices", "")];
+    all.iter_mut().for_each(|item| item["tap"] = json!(true));
+    all
+}
+
+fn on_the_web(desk: &Desk) -> Vec<Value> {
+    let first = desk.filled.values().next().map_or("", String::as_str);
+    let mut items = if desk.page.contains("clinic") { booking() } else { login(&desk.page, first) };
+    for (at, text) in desk.filled.iter().filter(|_| desk.page.contains("clinic")) {
+        items[*at as usize - 1]["value"] = json!(text);
+    }
     for (at, item) in items.iter_mut().enumerate() {
         if item["tap"] == true || item["edit"] == true {
             item["no"] = json!(at + 1);
@@ -101,26 +116,42 @@ fn answer(desk: &mut Desk, request: &Value) -> Value {
         "landed" => json!({ "hit": true, "doc": desk.page }),
         "keyed" => json!({ "clear": true, "doc": desk.page }),
         "type" => {
-            desk.field = request["text"].as_str().unwrap_or_default().into();
-            desk.log.push(format!("orryn's browser, typed: {}", desk.field));
+            let text = request["text"].as_str().unwrap_or_default();
+            desk.filled.insert(request["item"].as_u64().unwrap_or_default(), text.into());
+            desk.log.push(format!("orryn's browser, typed: {text}"));
             json!({})
         }
+        "check" => {
+            let on = if request["on"] == true { "on" } else { "off" };
+            desk.filled.insert(request["item"].as_u64().unwrap_or_default(), on.into());
+            desk.log.push(format!("orryn's browser, ticked: {on}"));
+            json!({})
+        }
+        "got" => json!({ "value": desk.filled.get(&request["item"].as_u64().unwrap_or_default()), "problem": "" }),
+        "tell" => only(desk, |item| item["no"] == request["item"]),
+        "focused" => only(desk, |item| item["no"] == desk.focus),
+        "link" => json!({ "url": format!("{}/page-{}", desk.page, request["item"]) }),
         _ => json!({
             "id": browse::ID,
             "name": title,
             "title": title,
             "url": desk.page,
             "doc": desk.page,
-            "items": on_the_web(&desk.page, &desk.field),
+            "items": on_the_web(desk),
         }),
     }
+}
+
+fn only(desk: &Desk, fits: impl Fn(&Value) -> bool) -> Value {
+    json!({ "items": on_the_web(desk).into_iter().filter(fits).collect::<Vec<_>>(), "doc": desk.page })
 }
 
 fn touched(desk: &mut Desk, touch: Touch) {
     let done = match touch {
         Touch::Click(at) => {
-            let items = on_the_web(&desk.page, &desk.field);
+            let items = on_the_web(desk);
             let item = items.iter().find(|item| item["no"].as_f64() == Some(at.y));
+            desk.focus = at.y as u64;
             format!("clicked: {}", item.and_then(|item| item["label"].as_str()).unwrap_or("nothing"))
         }
         Touch::Enter => "pressed: Enter".into(),
@@ -137,7 +168,8 @@ fn serve(order: Order) {
         Order::Go(url) => {
             desk.log.push(format!("orryn's browser: {url}"));
             desk.page = url;
-            desk.field.clear();
+            desk.filled.clear();
+            desk.focus = 0;
         }
         Order::Run(_, script, reply) => {
             let request = script.rsplit_once(")(").map_or("", |(_, last)| last.trim_end_matches(')'));

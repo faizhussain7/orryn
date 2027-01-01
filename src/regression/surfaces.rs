@@ -324,7 +324,7 @@ fn a_file_keeps_its_whole_path_however_it_is_written() {
 #[test]
 fn how_to_show_a_file_is_told_once_and_only_when_files_were_found() {
     use crate::tools::{ToolCall, file_guide};
-    let find = ToolCall::FindFiles { query: "lease".into() };
+    let find = ToolCall::FindFiles { query: "lease".into(), part: 1 };
     let guide = file_guide(&find, "- Documents/lease.pdf (2 MB)", |_| false).unwrap();
     assert!(file_guide(&find, "- Documents/lease.pdf (2 MB)", |told| told == guide).is_none());
     assert!(file_guide(&find, "Nothing was found.", |_| false).is_none());

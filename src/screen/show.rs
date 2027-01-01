@@ -676,7 +676,7 @@ mod tests {
     const PLACE: Place = Place { display: 1, area: [900.0, 600.0, 96.0, 32.0], room: [1440.0, 900.0] };
 
     fn asking(id: u64) -> Approval {
-        Approval { id, title: "Press “Send”?", text: "In Mail".into(), note: None, accept: "Send", always: None, rest: true, choices: Vec::new() }
+        Approval { id, title: "Press “Send”?", text: "In Mail".into(), note: None, accept: "Send", always: None, rest: true, choices: Vec::new(), steps: Vec::new() }
     }
 
     fn working() -> (Show, Stop) {
@@ -799,7 +799,7 @@ mod tests {
     }
 
     fn file(path: &str) -> Saved {
-        Saved { path: path.into(), written: "mark".into(), before: None }
+        Saved { path: path.into(), written: "mark".into(), before: None, from: None }
     }
 
     #[test]

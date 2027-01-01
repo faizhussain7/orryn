@@ -7,11 +7,11 @@ use parking_lot::Mutex;
 
 use crate::projects::Paper;
 
+const READABLE: &str = "text/markdown,text/html;q=0.9,text/plain;q=0.8";
 const MAX_PAGE_BYTES: u64 = 1_500_000;
 const MAX_PAPER_BYTES: u64 = 30 << 20;
 const MAX_PAPER_CHARS: usize = 1_500_000;
 const PAPERS_KEPT: usize = 4;
-const LINKS: usize = 8;
 const MAX_REDIRECTS: usize = 4;
 const MAX_BLOCK_CHARS: usize = 600;
 const SKIPPED: &[&str] = &[
@@ -48,7 +48,6 @@ pub fn urls_in(text: &str) -> Vec<String> {
                 .trim_end_matches(['.', ',', '!', '?', ';', ':'])
         })
         .filter(|word| word.starts_with("https://") || word.starts_with("http://"))
-        .take(LINKS)
         .map(str::to_string)
         .collect()
 }
@@ -124,6 +123,7 @@ static PAPERS: Mutex<Vec<Paper>> = Mutex::new(Vec::new());
 
 pub const PAGE: usize = if cfg!(any(target_os = "android", target_os = "ios")) { 700 } else { 1800 };
 const LOST: &str = "The page could not be read";
+const AT_ONCE: usize = 6;
 
 pub enum Opened {
     Page(String),
@@ -157,16 +157,24 @@ fn bytes(response: ureq::Response, most: u64) -> Option<Vec<u8>> {
     Some(bytes)
 }
 
-fn words(response: ureq::Response) -> Option<String> {
+fn words(response: ureq::Response) -> Option<Vec<String>> {
     let kind = response.content_type().to_ascii_lowercase();
     if !(kind.starts_with("text/") || kind.contains("xhtml") || kind.contains("json")) {
         return None;
     }
-    Some(String::from_utf8_lossy(&bytes(response, MAX_PAGE_BYTES)?).into_owned())
+    Some(written(&kind, &String::from_utf8_lossy(&bytes(response, MAX_PAGE_BYTES)?)))
 }
 
-fn fetch(url: &str) -> Option<String> {
-    words(get(&AGENT, url, "text/html,text/plain")?)
+fn written(kind: &str, text: &str) -> Vec<String> {
+    if kind.contains("html") || kind.contains("xml") {
+        return blocks(text);
+    }
+    let bare = text.strip_prefix("---\n").and_then(|rest| rest.split_once("\n---\n")).map_or(text, |(_, rest)| rest);
+    bare.lines().map(str::trim).filter(|line| !line.is_empty()).map(str::to_string).collect()
+}
+
+fn fetch(url: &str) -> Option<Vec<String>> {
+    words(get(&AGENT, url, READABLE)?)
 }
 
 pub fn paper(url: &str) -> Result<Paper, String> {
@@ -195,22 +203,28 @@ pub fn paper(url: &str) -> Result<Paper, String> {
 pub type Links = Vec<Result<Opened, String>>;
 
 pub fn open_all(urls: &[String], query: &str) -> Links {
-    let share = PAGE * 3 / urls.len().clamp(1, 3);
-    std::thread::scope(|scope| {
-        let all: Vec<_> = urls.iter().map(|url| scope.spawn(move || open(url, query, share))).collect();
-        all.into_iter().map(|one| one.join().unwrap_or_else(|_| Err(LOST.into()))).collect()
-    })
+    let share = match urls.len() {
+        many if many > AT_ONCE => PAGE * AT_ONCE / many,
+        few => PAGE * 3 / few.clamp(1, 3),
+    };
+    let together = |urls: &[String]| {
+        std::thread::scope(|scope| {
+            let all: Vec<_> = urls.iter().map(|url| scope.spawn(move || open(url, query, share))).collect();
+            all.into_iter().map(|one| one.join().unwrap_or_else(|_| Err(LOST.into()))).collect::<Links>()
+        })
+    };
+    urls.chunks(AT_ONCE).flat_map(together).collect()
 }
 
 fn open(url: &str, query: &str, budget: usize) -> Result<Opened, String> {
     if PAPERS.lock().iter().any(|(name, _)| name == url) {
         return paper(url).map(Opened::Paper);
     }
-    let response = get(&AGENT, url, "text/html,text/plain,application/pdf").ok_or(LOST)?;
+    let response = get(&AGENT, url, &format!("{READABLE},application/pdf;q=0.8")).ok_or(LOST)?;
     if response.content_type().eq_ignore_ascii_case("application/pdf") {
         return paper(url).map(Opened::Paper);
     }
-    let found = words(response).map(|html| best_passages(&blocks(&html), &crate::web::keywords(query), budget));
+    let found = words(response).map(|lines| best_passages(&lines, &crate::web::keywords(query), budget));
     found.filter(|text| !text.is_empty()).map(Opened::Page).ok_or_else(|| LOST.into())
 }
 
@@ -219,7 +233,7 @@ pub fn plain(html: &str) -> String {
 }
 
 pub fn lines(url: &str) -> Option<Vec<String>> {
-    fetch(url).map(|html| blocks(&html))
+    fetch(url)
 }
 
 fn blocks(html: &str) -> Vec<String> {
@@ -301,8 +315,7 @@ fn best_passages(blocks: &[String], terms: &[String], budget: usize) -> String {
 }
 
 pub fn read_page(url: &str, query: &str, budget: usize) -> Option<String> {
-    let html = fetch(url)?;
-    let passages = best_passages(&blocks(&html), &crate::web::keywords(query), budget);
+    let passages = best_passages(&fetch(url)?, &crate::web::keywords(query), budget);
     (!passages.is_empty()).then_some(passages)
 }
 
@@ -320,6 +333,14 @@ pub fn read_pages(urls: &[&str], query: &str, budget: usize) -> Vec<Option<Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_site_that_offers_markdown_is_read_as_it_is_written() {
+        let text = "---\ntitle: Setup\n---\n# Setup\n\nRun `make <target>` once.\n";
+        assert_eq!(written("text/markdown", text), ["# Setup", "Run `make <target>` once."]);
+        assert_eq!(written("text/html", "<h1>Setup</h1><p>Run it &amp; wait.</p>"), ["Setup", "Run it & wait."]);
+        assert!(READABLE.starts_with("text/markdown"));
+    }
 
     #[test]
     fn private_addresses_are_refused() {

@@ -2,7 +2,7 @@ use crate::genui::{Picture, UiBlock};
 use crate::thinking::Thinking;
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::cloud::{self, Account, Service, Spent};
@@ -19,7 +19,7 @@ use crate::paths;
 use crate::personal::Personal;
 use crate::notes::Meeting;
 use crate::projects::Project;
-use crate::screen::{learned::Task, steps::Step};
+use crate::screen::{learned::Task, steps::Step, ways::Way};
 use crate::skills::limits::{Limits, Power};
 use crate::skills::{Origin, Skill, served};
 use crate::storage;
@@ -28,12 +28,16 @@ use crate::nudges::Nudges;
 use crate::suggest::Starters;
 
 mod personal;
+mod reach;
 mod together;
+
+pub use reach::Reach;
 
 pub use personal::Joined;
 pub use together::Brought;
 
 const TASKS: usize = 60;
+const WAYS: usize = 120;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppSettings {
@@ -349,6 +353,8 @@ pub struct ChatSession {
     pub pinned: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub off: BTreeSet<Reach>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parted: Option<Parted>,
 }
@@ -392,6 +398,7 @@ pub struct OrrynState {
     pub ahead: Ahead,
     pub nudges: Nudges,
     pub tasks: Vec<Task>,
+    pub ways: Vec<Way>,
     pub servers: Vec<Server>,
     pub clouds: Vec<Account>,
     pub spent: Vec<Spent>,
@@ -466,6 +473,7 @@ impl OrrynState {
         let ahead = storage::load_vault::<Ahead>(&dir, storage::AHEAD_ENC, storage::AHEAD_PLAIN, &key);
         let nudges = storage::load_vault::<Nudges>(&dir, storage::NUDGES_ENC, storage::NUDGES_PLAIN, &key);
         let tasks = storage::load_vault::<Task>(&dir, storage::TASKS_ENC, storage::TASKS_PLAIN, &key);
+        let ways = storage::load_vault::<Way>(&dir, storage::WAYS_ENC, storage::WAYS_PLAIN, &key);
         let servers = storage::load_vault::<Server>(&dir, storage::SERVERS_ENC, storage::SERVERS_PLAIN, &key);
         let clouds = storage::load_vault::<Account>(&dir, storage::CLOUDS_ENC, storage::CLOUDS_PLAIN, &key);
         let spent = storage::load_vault::<Spent>(&dir, storage::SPENT_ENC, storage::SPENT_PLAIN, &key);
@@ -483,6 +491,7 @@ impl OrrynState {
             ahead: ahead.items.into_iter().next().unwrap_or_default(),
             nudges: nudges.items.into_iter().next().unwrap_or_default(),
             tasks: tasks.items,
+            ways: ways.items,
             servers_locked: servers.locked,
             servers: servers.items,
             clouds_locked: clouds.locked,
@@ -535,6 +544,7 @@ impl OrrynState {
             ahead: Ahead::default(),
             nudges: Nudges::default(),
             tasks: Vec::new(),
+            ways: Vec::new(),
             servers: Vec::new(),
             clouds: Vec::new(),
             spent: Vec::new(),
@@ -795,6 +805,40 @@ impl OrrynState {
     fn write_tasks(&mut self) {
         if !self.ephemeral {
             let result = write_vault(false, storage::TASKS_ENC, &self.tasks);
+            self.note_save(&result);
+        }
+    }
+
+    pub fn known_ways(&self) -> Vec<Way> {
+        if self.settings.learn_tasks { self.ways.clone() } else { Vec::new() }
+    }
+
+    pub fn learn_ways(&mut self, new: Vec<Way>) {
+        if !self.settings.learn_tasks || new.is_empty() {
+            return;
+        }
+        for mut way in new {
+            way.used += self.ways.iter().filter(|old| way.replaces(old)).map(|old| old.used).max().unwrap_or(0);
+            self.ways.retain(|old| !way.replaces(old));
+            self.ways.insert(0, way);
+        }
+        self.ways.truncate(WAYS);
+        self.write_ways();
+    }
+
+    pub fn forget_way(&mut self, gone: &Way) {
+        self.ways.retain(|way| way != gone);
+        self.write_ways();
+    }
+
+    pub fn forget_ways(&mut self) {
+        self.ways.clear();
+        self.write_ways();
+    }
+
+    fn write_ways(&mut self) {
+        if !self.ephemeral {
+            let result = write_vault(false, storage::WAYS_ENC, &self.ways);
             self.note_save(&result);
         }
     }
@@ -1065,6 +1109,7 @@ impl OrrynState {
             let known = self.sessions.remove(pos);
             session.pinned = known.pinned;
             session.folder = known.folder;
+            session.off = known.off;
             session.named = known.named;
             if known.named {
                 session.title = known.title;
@@ -1225,12 +1270,15 @@ impl OrrynState {
     }
 
     pub fn delete_session(&mut self, id: &str) {
+        self.take_session(id);
+        self.clear_bench(id);
+    }
+
+    pub fn clear_bench(&self, id: &str) {
         if !self.ephemeral {
             let chat = id.to_string();
             std::thread::spawn(move || crate::bench::clear(&chat));
         }
-        self.lose(&Key::new(Kind::Chat, id));
-        self.save_sessions();
     }
 
     pub fn save_catalog_cache(&self) {

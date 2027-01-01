@@ -206,6 +206,7 @@ impl Worker {
             always: Some(tools::Always::Cloud(kind)),
             rest: false,
             choices: Vec::new(),
+            steps: Vec::new(),
         });
         let talk = self.talk(to, kind);
         if sure {

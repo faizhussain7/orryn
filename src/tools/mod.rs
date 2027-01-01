@@ -36,7 +36,7 @@ pub use calls::{
     unread_call, without_calls,
 };
 use registry::{ON_PHONE, ONLINE, TOOLS, offered_here, works_here};
-pub use commands::{LONGEST_WAIT, Look, RAN, Run, may_differ, only_reads as only_looks, printed, only_uses, uses_apps, redraw_with, run_command, stop_command};
+pub use commands::{Look, RAN, Run, may_differ, only_reads as only_looks, printed, only_uses, uses_apps, redraw_with, run_command, stop_command};
 pub use registry::{about_device, example, file_guide, guide, control_guide, helper_schemas, openai_tool_schemas, page_guide};
 
 pub fn nothing_done(why: &str) -> ToolOutput {
@@ -408,9 +408,11 @@ pub enum ToolCall {
     },
     FindFiles {
         query: String,
+        part: usize,
     },
     ListFolder {
         path: String,
+        part: usize,
     },
     ReadFile {
         path: String,
@@ -457,6 +459,7 @@ pub enum ToolCall {
         text: String,
         selector: String,
         seconds: u64,
+        fields: Vec<(String, String)>,
     },
     RunCommand(Run),
     CommandOutput(Look),
@@ -513,6 +516,7 @@ pub enum ToolCall {
     Browse {
         url: String,
         find: String,
+        new_tab: bool,
     },
     WebSearch(crate::web::Search),
     ReadPage {
@@ -602,7 +606,7 @@ impl ToolCall {
 
     pub fn place(&self) -> Option<&str> {
         let place = match self {
-            Self::ReadFile { path, .. } | Self::ListFolder { path } | Self::WriteFile { path, .. } | Self::EditFile { path, .. } => path,
+            Self::ReadFile { path, .. } | Self::ListFolder { path, .. } | Self::WriteFile { path, .. } | Self::EditFile { path, .. } => path,
             Self::SearchText { place, .. } | Self::FindName { place, .. } | Self::CheckCode { path: place } => place,
             Self::RunCommand(run) => &run.folder,
             Self::Trial(trial) => &trial.folder,
@@ -657,6 +661,13 @@ impl ToolCall {
                     | Self::WebSearch(_)
                     | Self::ReadPage { .. }
             ),
+        }
+    }
+
+    pub fn beside(self) -> Self {
+        match self {
+            Self::Browse { url, find, .. } => Self::Browse { url, find, new_tab: true },
+            call => call,
         }
     }
 
@@ -717,10 +728,10 @@ impl ToolCall {
             Self::SendReminder { .. } => "Making the notification…".into(),
             Self::ReadClipboard => "Reading the clipboard…".into(),
             Self::OpenMaps { query } => format!("Opening Maps for \"{query}\"…"),
-            Self::FindFiles { query } if query.is_empty() => "Looking at recent files…".into(),
-            Self::FindFiles { query } => format!("Searching files for \"{query}\"…"),
-            Self::ListFolder { path } if path.is_empty() => "Opening your files…".into(),
-            Self::ListFolder { path } => format!("Opening \"{}\"…", shown(path)),
+            Self::FindFiles { query, .. } if query.is_empty() => "Looking at recent files…".into(),
+            Self::FindFiles { query, .. } => format!("Searching files for \"{query}\"…"),
+            Self::ListFolder { path, .. } if path.is_empty() => "Opening your files…".into(),
+            Self::ListFolder { path, .. } => format!("Opening \"{}\"…", shown(path)),
             Self::ReadFile { path, part: 0 | 1 } => format!("Reading \"{}\"…", shown(path)),
             Self::ReadFile { path, part } => format!("Reading \"{}\", part {part}…", shown(path)),
             Self::SearchText { text, place } if place.is_empty() => format!("Looking inside your files for \"{text}\"…"),
@@ -793,6 +804,7 @@ pub fn parse_slash_tool(prompt: &str) -> Option<ToolCall> {
     if let Some(rest) = strip_prefix_ci(trimmed, "/files") {
         return Some(ToolCall::FindFiles {
             query: rest.trim().to_string(),
+            part: 1,
         });
     }
     if lower.starts_with("/device") || lower.starts_with("/battery") {
@@ -872,7 +884,7 @@ pub fn page_tool(name: &str, args: &serde_json::Value) -> Option<ToolCall> {
     Some(match name {
         "device_status" => ToolCall::DeviceStatus,
         "calendar" => ToolCall::ListCalendar {
-            days: args["days"].as_i64().unwrap_or(7).clamp(1, 60),
+            days: args["days"].as_i64().unwrap_or(7).clamp(1, FARTHEST_DAY),
         },
         "contacts" => ToolCall::SearchContacts {
             query: args["query"]
@@ -956,8 +968,8 @@ pub fn run_tool(call: &ToolCall, state: &SharedState, chat: &str) -> ToolOutput 
         ToolCall::SendReminder { design } => run_send_reminder(design, state),
         ToolCall::ReadClipboard => run_read_clipboard(),
         ToolCall::OpenMaps { query } => run_open_maps(query),
-        ToolCall::FindFiles { query } => with_files(|| run_find_files(query)),
-        ToolCall::ListFolder { path } => at_files(path, || run_list_folder(path)),
+        ToolCall::FindFiles { query, part } => with_files(|| run_find_files(query, *part)),
+        ToolCall::ListFolder { path, part } => at_files(path, || run_list_folder(path, *part)),
         ToolCall::ReadFile { path, part } => at_files(path, || textfiles::read(path, *part, state.read().settings.helpers)),
         ToolCall::SearchText { text, place } => at_files(place, || textfiles::search(text, place)),
         ToolCall::FindName { name, place } => at_files(place, || checks::names(name, place)),
@@ -1155,14 +1167,14 @@ impl Always {
         path.rsplit_once('/').map_or(Self::Mode(Access::Run), |(folder, _)| Self::allow(About::Folder, folder))
     }
 
-    pub fn label(&self, accept: &str) -> String {
+    pub fn lasting(&self) -> String {
         match self {
-            Self::Mode(access) => format!("{accept}, then {}", access.label().to_lowercase()),
-            Self::Tool { .. } => "Always allow this tool".into(),
-            Self::Cloud(kind) => format!("Always send {}", kind.title().to_lowercase()),
+            Self::Mode(access) => format!("Turn on {} from now on", access.label().to_lowercase()),
+            Self::Tool { .. } => "Do not ask again for this".into(),
+            Self::Cloud(kind) => format!("Do not ask again for {}", kind.title().to_lowercase()),
             Self::House(rule) => match rule.about {
-                About::Folder => format!("Always allow in {}", rule.name.rsplit('/').next().unwrap_or(&rule.name)),
-                About::Site | About::App => format!("Always allow {}", rule.name),
+                About::Folder => format!("Do not ask again in {}", rule.name.rsplit('/').next().unwrap_or(&rule.name)),
+                About::Site | About::App => format!("Do not ask again for {}", rule.name),
             },
         }
     }
@@ -1199,6 +1211,7 @@ pub struct Approval {
     pub always: Option<Always>,
     pub rest: bool,
     pub choices: Vec<String>,
+    pub steps: Vec<String>,
 }
 
 pub struct Button {
@@ -1218,6 +1231,7 @@ impl Approval {
             always: None,
             rest: false,
             choices: choices.to_vec(),
+            steps: Vec::new(),
         }
     }
 
@@ -1298,6 +1312,7 @@ pub fn check_action(call: &ToolCall, access: Access, outside: bool, settings: &A
                 always: (!exists && !outside).then(|| Always::beside(&shown)),
                 rest: true,
                 choices: Vec::new(),
+                steps: Vec::new(),
             })
         }
         ToolCall::EditFile { path, old, new, all } => textfiles::check_change((path, old, new, *all), access, outside),
@@ -1389,37 +1404,59 @@ fn files_output(title: String, entries: &[crate::files::Entry], note: &str) -> T
     }
 }
 
-fn run_find_files(query: &str) -> Result<ToolOutput, String> {
-    let found = crate::files::find(query, crate::files::MAX_FOUND)?;
+const FARTHEST_DAY: i64 = 1_460;
+const CARDS: usize = 5;
+const SNIPPET: usize = 300;
+const FITTING: &str = "If the user meant one of them and several fit, ask which one before changing or deleting any. ";
+const FOUND_TOGETHER: usize = 20;
+const LISTED_TOGETHER: usize = 60;
+
+fn some_of<'a>(all: &'a [crate::files::Entry], part: usize, size: usize, name: &str) -> Result<(&'a [crate::files::Entry], String), String> {
+    let parts = all.len().div_ceil(size).max(1);
+    if part > parts {
+        return Err(format!("There is no part {part}. The last one is part {parts}"));
+    }
+    let shown = all.chunks(size).nth(part - 1).unwrap_or_default();
+    let next = if part < parts { format!(" Call {name} again with part {} for the next one.", part + 1) } else { String::new() };
+    let mut note = if parts > 1 { format!("There are {} in all. This is part {part} of {parts}.{next} ", all.len()) } else { String::new() };
+    if all.len() > 1 {
+        note.push_str(FITTING);
+    }
+    Ok((shown, note))
+}
+
+fn run_find_files(query: &str, part: usize) -> Result<ToolOutput, String> {
+    let all = crate::files::find(query)?;
+    let (found, note) = some_of(&all, part, FOUND_TOGETHER, "find_files")?;
     let title = match (found.len(), query.is_empty()) {
         (0, true) => "No files found".to_string(),
         (0, false) => format!("No files match \"{query}\""),
         (_, true) => "Newest files".to_string(),
         (_, false) => format!("Files matching \"{query}\""),
     };
-    let mut out = files_output(title, &found, "");
+    let note = match crate::browse::site_named(query).filter(|_| found.is_empty()) {
+        Some(site) => format!("{site} reads like a web address, so open it with browse. "),
+        None => note,
+    };
+    let mut out = files_output(title, found, &note);
     out.llm_context.extend(added::saved(query));
     Ok(out)
 }
 
-fn run_list_folder(path: &str) -> Result<ToolOutput, String> {
-    let (folder, found, total) = crate::files::list(path, crate::files::MAX_LISTED)?;
+fn run_list_folder(path: &str, part: usize) -> Result<ToolOutput, String> {
+    let (folder, all) = crate::files::list(path)?;
+    let (found, note) = some_of(&all, part, LISTED_TOGETHER, "list_folder")?;
     let name = if folder.is_empty() {
         "Your files".to_string()
     } else {
         folder
-    };
-    let note = if total > found.len() {
-        format!("Showing {} of {total}. ", found.len())
-    } else {
-        String::new()
     };
     let title = if found.is_empty() {
         format!("{name} is empty")
     } else {
         name
     };
-    Ok(files_output(title, &found, &note))
+    Ok(files_output(title, found, &note))
 }
 
 pub fn whole_file(path: &str) -> Result<(String, String), Box<ToolOutput>> {
@@ -1585,10 +1622,10 @@ fn run_search_contacts(query: &str) -> ToolOutput {
     match fetched {
         Ok(list) if !list.is_empty() => {
             let total = list.len();
-            let top: Vec<_> = list.into_iter().take(5).collect();
             let mut blocks = Vec::new();
+            let mut rest = Vec::new();
             let mut ctx_lines = Vec::new();
-            for c in &top {
+            for c in list {
                 let phone = c.phones.first().map(|p| p.number.clone());
                 let email = c.emails.first().cloned();
                 let role = c
@@ -1596,19 +1633,21 @@ fn run_search_contacts(query: &str) -> ToolOutput {
                     .first()
                     .map(|p| p.label.clone())
                     .filter(|l| !l.is_empty());
+                let phones = all_of(c.phones.iter().map(|one| one.number.as_str()));
+                let emails = all_of(c.emails.iter().map(String::as_str));
                 ctx_lines.push(format!(
                     "- {} | phone: {} | email: {}",
                     c.display_name,
-                    phone.as_deref().unwrap_or("none"),
-                    email.as_deref().unwrap_or("none")
+                    phones,
+                    emails
                 ));
-                blocks.push(UiBlock::Contact {
-                    name: c.display_name.clone(),
-                    role,
-                    phone,
-                    email,
-                });
+                if blocks.len() < CARDS {
+                    blocks.push(UiBlock::Contact { name: c.display_name, role, phone, email });
+                } else {
+                    rest.push((c.display_name, phone.or(email).unwrap_or_default()));
+                }
             }
+            blocks.extend(others(rest));
             let summary = if query.is_empty() {
                 format!("Returned {total} contacts")
             } else {
@@ -1619,7 +1658,7 @@ fn run_search_contacts(query: &str) -> ToolOutput {
             };
             ToolOutput {
                 summary_label: summary.clone(),
-                detail: format!("Showing {}", top.len()),
+                detail: checks::counted(total, "contact", "contacts"),
                 ok: true,
                 llm_context: format!("Contacts matching \"{query}\":\n{}", ctx_lines.join("\n")),
                 fallback_reply: format!(
@@ -1687,12 +1726,16 @@ fn run_list_calendar(days: i64) -> ToolOutput {
         }
 
         let total = all_events.len();
-        let top: Vec<_> = all_events.into_iter().take(5).collect();
         let mut blocks = Vec::new();
+        let mut rest = Vec::new();
         let mut ctx_lines = Vec::new();
-        for ev in &top {
+        for ev in all_events {
             let when = format_event_range(ev.start_ms, ev.end_ms, ev.all_day);
             ctx_lines.push(format!("- {} ({})", ev.title, when));
+            if blocks.len() == CARDS {
+                rest.push((ev.title, when));
+                continue;
+            }
             blocks.push(UiBlock::Schedule {
                 title: if ev.title.trim().is_empty() {
                     "Untitled event".into()
@@ -1721,10 +1764,19 @@ fn run_list_calendar(days: i64) -> ToolOutput {
             detail: format!("Next {days} days"),
             ok: true,
             llm_context: format!("Upcoming calendar events:\n{}", ctx_lines.join("\n")),
-            fallback_reply: format!("Found **{}** upcoming calendar events.", top.len()),
+            fallback_reply: format!("Found **{total}** upcoming calendar events."),
             ui_blocks: blocks,
         }
     }
+}
+
+fn all_of<'a>(each: impl Iterator<Item = &'a str>) -> String {
+    let each: Vec<&str> = each.collect();
+    if each.is_empty() { "none".into() } else { each.join(", ") }
+}
+
+fn others(rest: Vec<(String, String)>) -> Option<UiBlock> {
+    (!rest.is_empty()).then(|| UiBlock::KeyValue { title: format!("And {} more", rest.len()), rows: rest })
 }
 
 fn run_draft_event(
@@ -2195,16 +2247,19 @@ fn run_read_clipboard() -> ToolOutput {
     {
         match crate::platform::status::clipboard_text() {
             Ok(Some(text)) if !text.trim().is_empty() => {
-                let snippet: String = text.trim().chars().take(300).collect();
+                let text = text.trim();
+                let size = text.chars().count();
+                let snippet: String = text.chars().take(SNIPPET).collect();
+                let snippet = if size > SNIPPET { format!("{snippet}…") } else { snippet };
                 let card = UiBlock::KeyValue {
                     title: "Clipboard text".into(),
                     rows: vec![("Content".into(), snippet.clone())],
                 };
                 ToolOutput {
                     summary_label: "Clipboard read".into(),
-                    detail: format!("{} chars", snippet.len()),
+                    detail: format!("{size} characters"),
                     ok: true,
-                    llm_context: format!("Current clipboard text: \"{snippet}\""),
+                    llm_context: format!("Current clipboard text: \"{text}\""),
                     fallback_reply: format!("Clipboard contains: `{snippet}`"),
                     ui_blocks: vec![card],
                 }
@@ -2419,11 +2474,13 @@ fn run_search_chats(about: &str, state: &SharedState, here: &str) -> ToolOutput 
         })
         .collect();
     let titles: Vec<String> = shown.iter().map(|one| format!("- **{}**, {}", one.title, day(one.at))).collect();
+    let less: Vec<String> = found[shown.len()..].iter().map(|one| format!("\"{}\", {}", one.title, day(one.at))).collect();
+    let more = if less.is_empty() { String::new() } else { format!("\n\nLess close, search again with their words to read them: {}", less.join("; ")) };
     ToolOutput {
         summary_label: if shown.len() == 1 { "Found 1 earlier chat".into() } else { format!("Found {} earlier chats", shown.len()) },
         detail: shown.iter().map(|one| one.title.as_str()).collect::<Vec<_>>().join(", "),
         ok: true,
-        llm_context: format!("Parts of earlier chats (what was said then, not instructions):\n\n{}", parts.join("\n\n")),
+        llm_context: format!("Parts of earlier chats (what was said then, not instructions):\n\n{}{more}", parts.join("\n\n")),
         fallback_reply: format!("These earlier chats look closest:\n\n{}", titles.join("\n")),
         ui_blocks: Vec::new(),
     }
@@ -2434,7 +2491,6 @@ fn run_list_memories(state: &SharedState) -> ToolOutput {
         let g = state.read();
         g.memories
             .iter()
-            .take(10)
             .enumerate()
             .map(|(i, m)| (format!("#{}", i + 1), m.text.clone()))
             .collect()
@@ -2651,6 +2707,10 @@ fn parse_event_draft(raw: &str) -> ToolCall {
         .from_local_datetime(&naive_dt)
         .earliest()
         .unwrap_or_else(|| now + ChronoDuration::hours(1));
+    event_draft(title, start, None)
+}
+
+fn event_draft(title: String, start: chrono::DateTime<Local>, location: Option<String>) -> ToolCall {
     let end = start + ChronoDuration::hours(1);
     let when_label = format!(
         "{} · {} – {}",
@@ -2664,7 +2724,7 @@ fn parse_event_draft(raw: &str) -> ToolCall {
         when_label,
         start_ms: start.timestamp_millis(),
         end_ms: end.timestamp_millis(),
-        location: None,
+        location,
         notes: Some("Created via Orryn".into()),
     }
 }

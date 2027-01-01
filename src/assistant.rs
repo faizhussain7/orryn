@@ -198,7 +198,7 @@ impl<'a> Sight<'a> {
                 title: ask.title.into(),
                 text: ask.text.clone(),
                 note: ask.note.clone().unwrap_or_default(),
-                buttons: ask.buttons("Skip").into_iter().map(Button::from).collect(),
+                buttons: ask.buttons("Not now").into_iter().map(Button::from).collect(),
             }),
             pair: self.voice.pair.as_ref().map(|(a, b)| format!("{} and {}", named(a), named(b))).unwrap_or_default(),
             fills: self.voice.fills && finished,

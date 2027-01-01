@@ -140,7 +140,7 @@ impl Desk {
             .with_bounds(bounds(self.size))
             .with_focused(false)
             .with_accept_first_mouse(true)
-            .with_initialization_script_for_main_only(include_str!("../../browse/guard.js"), false)
+            .with_initialization_script_for_main_only(crate::browse::GUARD, false)
             .with_permission_handler(|_| PermissionResponse::Deny)
             .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
             .with_download_started_handler(|url, path| crate::browse::downloading(&url, path))

@@ -94,13 +94,17 @@ pub fn press_at(x: u16, y: u16) -> Result<(), String> {
     ask(0, &request("poke")).map(|_| ())
 }
 
-pub fn write(mark: &Mark, text: &str) -> Result<(), String> {
+pub fn write(mark: &Mark, text: &str) -> Result<bool, String> {
     if mark.part > 0 {
         clicked(mark)?;
     }
-    ask(mark.part, &json!({ "op": "type", "item": mark.id, "text": text }))?;
+    let day = crate::personal::dates::coming(text, chrono::Local::now().date_naive()).map(|day| day.to_string());
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let clock = words.iter().filter(|word| word.contains(':') || words.len() == 1).find_map(|word| crate::routines::minutes(word));
+    let clock = clock.map(|at| format!("{:02}:{:02}", at / 60, at % 60));
+    let typed = ask(mark.part, &json!({ "op": "type", "item": mark.id, "text": text, "day": day, "clock": clock }))?;
     *FIELD.lock() = Some(mark.clone());
-    Ok(())
+    Ok(typed["offers"] == true)
 }
 
 pub fn enter() -> Result<(), String> {

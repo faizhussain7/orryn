@@ -120,7 +120,7 @@ impl App {
         };
         self.state.write().change_nudges(|nudges| nudges.shown_at = now());
         self.reminder.open = Some(nudge);
-        self.drawer = open_drawer();
+        self.drawer = open_drawer(super::DRAWER);
         self.sheet = Some(Sheet::Nudge(nudge));
         tx.blur();
         true

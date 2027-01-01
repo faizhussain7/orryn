@@ -33,6 +33,10 @@ const SHOWN_USED: usize = 24;
 const AROUND: usize = 10;
 const LETTERS: usize = 200;
 
+pub fn page(path: &Path) -> bool {
+    path.extension().is_some_and(|kind| ["html", "htm", "xhtml"].iter().any(|page| kind.eq_ignore_ascii_case(page)))
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Spot {
     pub path: String,

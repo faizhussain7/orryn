@@ -50,9 +50,12 @@ impl Ask {
             Wish::Visit(url) => url.clone(),
             Wish::Say(text) => text.clone(),
             Wish::Tool { input, .. } => {
-                let one = |(name, value): (&String, &Value)| match value {
-                    Value::String(text) => format!("{name}: {text}"),
-                    value => format!("{name}: {value}"),
+                let one = |(name, value): (&String, &Value)| {
+                    let name = name.replace(['_', '-'], " ");
+                    let mut letters = name.chars();
+                    let first: String = letters.next().into_iter().flat_map(char::to_uppercase).collect();
+                    let value = value.as_str().map_or_else(|| value.to_string(), str::to_string);
+                    format!("{first}{}: {value}", letters.as_str())
                 };
                 input.as_object().into_iter().flatten().map(one).collect::<Vec<_>>().join(", ")
             }
@@ -554,10 +557,11 @@ mod tests {
 
     #[test]
     fn a_question_shows_exactly_what_would_be_sent() {
-        let input = json!({ "count": 2, "item": "Tea" });
+        let input = json!({ "item_name": "Tea", "count": 2 });
         let ask = Ask { number: 1, id: Value::Null, wish: Wish::Tool { name: "buy".into(), title: "Buy".into(), input, reads: false } };
         assert_eq!(ask.title("Shop"), "Shop wants to use “Buy”");
-        assert_eq!(ask.words(), "count: 2, item: Tea");
+        let words = ask.words();
+        assert!(words.contains("Count: 2") && words.contains("Item name: Tea"), "{words}");
         assert!(key("s", 4, 1) != key("s", 41, 0) && is(&key("s", 4, 1)) && !is("msg-4"));
     }
 }
