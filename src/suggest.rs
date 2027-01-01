@@ -176,10 +176,6 @@ impl Suggestions {
             .unwrap_or_default()
     }
 
-    pub fn thinking(&self) -> bool {
-        self.shown.is_empty() && self.running()
-    }
-
     pub fn changed(&self) -> bool {
         self.job
             .as_ref()

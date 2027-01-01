@@ -363,10 +363,6 @@ impl Added {
         self.code.iter().flatten().cloned().chain(services).collect()
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.tools.is_empty() && self.skills.is_empty() && self.devices.is_empty() && self.papers.is_empty() && self.missing.is_empty()
-    }
-
     fn listed_skills(&self) -> (String, usize) {
         let each = (SKILL_ROOM / self.skills.len().max(1)).clamp(60, 300);
         let mut text = String::new();

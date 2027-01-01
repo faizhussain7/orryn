@@ -193,10 +193,6 @@ pub fn door(link: &str, challenge: &Challenge) -> Option<Door> {
 }
 
 impl Door {
-    pub fn issuer(&self) -> &str {
-        &self.keeper.issuer
-    }
-
     fn client(&self, known: Option<&Client>, port: u16) -> Result<Client, Fault> {
         if let Some(known) = known.filter(|known| {
             known.issuer == self.keeper.issuer && (known.typed || known.port == port)

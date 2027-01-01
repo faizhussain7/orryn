@@ -256,23 +256,6 @@ pub enum Step {
 }
 
 impl Step {
-    pub fn targets(&self) -> Vec<&Target> {
-        match self {
-            Self::Tap { on, .. }
-            | Self::Pick { from: on, .. }
-            | Self::Type { into: on, .. }
-            | Self::Scroll { on, .. }
-            | Self::Swipe { on, .. }
-            | Self::Zoom { on, .. }
-            | Self::Point { on, .. } => vec![on],
-            Self::Drag { from, to, app } => {
-                let here = app.is_empty().then_some(to);
-                std::iter::once(from).chain(here).collect()
-            }
-            _ => Vec::new(),
-        }
-    }
-
     pub fn targets_mut(&mut self) -> Vec<&mut Target> {
         match self {
             Self::Tap { on, .. }

@@ -47,9 +47,9 @@ pub use crate::models::parts::{Files, Setup};
 pub use orders::{Media, Order, Volume};
 pub use powers::{Glance, ends_pair, glance, pair};
 pub use router::{Quick, alike, look_up, quick};
-pub use speak::{VOICES, aloud, language};
+pub use speak::{VOICES, language};
 use speak::{Mouth, Say};
-pub use words::{LANGUAGES, Language, name};
+pub use words::{LANGUAGES, name};
 
 #[cfg(not(any(test, target_os = "android", target_os = "macos", target_os = "windows")))]
 use none::Sound;

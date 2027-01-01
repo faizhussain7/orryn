@@ -69,7 +69,7 @@ use crate::state::SharedState;
 
 pub use echo::EchoEngine;
 #[cfg(feature = "llm")]
-pub use llama::{Aside, set_aside};
+pub use llama::set_aside;
 
 #[cfg(not(feature = "llm"))]
 pub struct Aside;

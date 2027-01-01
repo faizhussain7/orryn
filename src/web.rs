@@ -245,7 +245,6 @@ fn agent() -> ureq::Agent {
 #[derive(Debug, Clone)]
 pub struct WebResult {
     pub title: String,
-    pub domain: String,
     pub url: String,
     pub snippet: String,
 }

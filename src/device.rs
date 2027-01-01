@@ -5,12 +5,10 @@ use crate::paths;
 #[derive(Debug, Clone)]
 pub struct DeviceProfile {
     pub model: String,
-    pub manufacturer: String,
     pub ram_bytes: u64,
     pub ram_tier_gb: u64,
     pub free_disk_bytes: u64,
     pub total_disk_bytes: u64,
-    pub arch: String,
     pub max_model_bytes: u64,
     pub max_params_b: f32,
 }
@@ -21,7 +19,6 @@ impl DeviceProfile {
         let ram_bytes = all_memory().unwrap_or(6 * GB);
         let ram_tier_gb = snap_ram_tier_gb(ram_bytes);
         let (free_disk_bytes, total_disk_bytes) = disk_space_best().unwrap_or((8 * GB, 64 * GB));
-        let arch = std::env::consts::ARCH.to_string();
 
         let max_model_bytes = (limit_of(ram_bytes).saturating_sub(600 * MB) / 11 * 10)
             .min(free_disk_bytes.saturating_mul(7) / 10)
@@ -39,12 +36,10 @@ impl DeviceProfile {
 
         Self {
             model,
-            manufacturer: String::new(),
             ram_bytes,
             ram_tier_gb,
             free_disk_bytes,
             total_disk_bytes,
-            arch,
             max_model_bytes,
             max_params_b,
         }
@@ -53,12 +48,10 @@ impl DeviceProfile {
     pub fn sample() -> Self {
         Self {
             model: "This Mac".into(),
-            manufacturer: String::new(),
             ram_bytes: 16 * GB,
             ram_tier_gb: 16,
             free_disk_bytes: 128 * GB,
             total_disk_bytes: 512 * GB,
-            arch: "aarch64".into(),
             max_model_bytes: 5 * GB,
             max_params_b: 9.0,
         }
@@ -72,25 +65,8 @@ impl DeviceProfile {
         self.ram_bytes / 100 * if PHONE { 38 } else { 55 }
     }
 
-    pub fn summary(&self) -> String {
-        format!(
-            "{} · {} GB RAM · {} free · ≤{}",
-            self.model,
-            self.ram_tier_gb,
-            human_bytes(self.free_disk_bytes),
-            human_bytes(self.max_model_bytes),
-        )
-    }
-
     pub fn short_summary(&self) -> String {
         format!("{} · {} GB RAM", self.model, self.ram_tier_gb)
-    }
-
-    pub fn storage_free_ratio(&self) -> f32 {
-        if self.total_disk_bytes == 0 {
-            return 0.5;
-        }
-        (self.free_disk_bytes as f32 / self.total_disk_bytes as f32).clamp(0.05, 1.0)
     }
 }
 

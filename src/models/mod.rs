@@ -8,13 +8,13 @@ pub mod sight;
 
 pub use catalog::{
     CatalogFilter, CatalogPage, CatalogQuery, CatalogSort, ModelCategory, ModelSeries,
-    ModelVariant, fallback_catalog, fetch_catalog, fetch_catalog_page, fetch_repo_variants,
-    find_in, is_runnable_gguf, local_model, query_catalog, refresh_compat, sanitize_model,
+    ModelVariant, fallback_catalog, fetch_catalog_page, fetch_repo_variants, is_runnable_gguf,
+    local_model, query_catalog, sanitize_model,
 };
 pub use download::{DownloadProgress, Handle, configure, download_file, download_model, resumable};
-pub use fit::{Fit, explain, fit, memory_needed};
+pub use fit::{Fit, explain, fit};
 pub use gguf::{supports_tools, template_calls_tools};
-pub use hub::{Hub, RepoCard, RepoFacts, check_supported, owner};
+pub use hub::{Hub, RepoFacts, check_supported, owner};
 
 use serde::{Deserialize, Serialize};
 

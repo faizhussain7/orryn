@@ -346,7 +346,6 @@
       said: fresh ? (kept.said.splice(0), []) : kept.said.splice(0).map(one => one.text),
       failed: fresh ? (kept.failed.splice(0), []) : kept.failed.splice(0),
       asked: asked ? asked.said.splice(0) : [],
-      at: root.scrollHeight > root.clientHeight ? Math.round(100 * root.scrollTop / Math.max(1, root.scrollHeight - root.clientHeight)) : 100,
     });
   };
 

@@ -220,10 +220,6 @@ impl Meaning {
         self.files.ready()
     }
 
-    pub fn left(&self) -> u64 {
-        self.files.left()
-    }
-
     pub fn get(&'static self, state: SharedState, wake: crate::agent::Wake) {
         self.files.get(std::sync::Arc::new(move || {
             self.learn(&state);

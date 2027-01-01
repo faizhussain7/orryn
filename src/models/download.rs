@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use parking_lot::Mutex;
 
 use crate::device::human_bytes;
-use crate::models::{ModelId, ModelInfo, safe_filename};
+use crate::models::{ModelInfo, safe_filename};
 use crate::net::{self, Failure, LOST};
 use crate::paths;
 
@@ -55,13 +55,10 @@ pub struct Handle {
 
 #[derive(Debug, Clone)]
 pub struct DownloadProgress {
-    pub model: ModelId,
     pub downloaded: u64,
     pub total: u64,
     pub done: bool,
-    pub error: Option<String>,
     pub speed_bps: u64,
-    pub cancelled: bool,
     pub waiting: bool,
     pub connections: usize,
 }

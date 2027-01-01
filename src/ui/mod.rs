@@ -1394,10 +1394,8 @@ pub struct Layout {
     pub width: f32,
     pub content_w: f32,
     pub height: f32,
-    pub touch: bool,
     pub under_bar: f32,
     pub over_dock: f32,
-    pub margin: f32,
     pub strip: bool,
 }
 
@@ -1482,14 +1480,12 @@ fn view(app: &App, cx: &mut Cx<App>) -> El {
         width: width - left - right,
         content_w,
         height: height - top - bottom,
-        touch: cx.touch_controls(),
         under_bar: if glass { TOP_BAR + top } else { 0.0 },
         over_dock: if !wide && !rail && keyboard <= 0.0 {
             DOCK + 4.0 + bottom.max(10.0)
         } else {
             0.0
         },
-        margin: top.max(bottom).max(bar) + 8.0,
         strip: browser == browse::Place::Strip,
     };
 

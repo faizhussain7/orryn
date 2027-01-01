@@ -20,10 +20,10 @@ mod pattern;
 mod ways;
 
 pub use before::{Before, Changes, named_by, reaches_beyond};
-pub use change::{Change, change, preview};
+pub use change::{change, preview};
 pub use copy::{COPIES, Copied, Differs, bring_home, copies, copy_in, copy_named, difference, differs, forget, keep_from};
 pub use find::find;
-pub use inside::{Hit, Looked, search};
+pub use inside::{Hit, search};
 pub use kept::{Saved, What, comes_back, redo, save, told, told_again, undo, undone};
 pub use known::unsure;
 pub use lines::{Line, Mark};
